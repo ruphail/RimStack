@@ -358,6 +358,7 @@ impl Downloads {
                 .body(body);
             cards.push(card.render(theme, None).into_any_element());
         }
+        cards.push(self.pack_card(theme, width, window, cx));
         if !side {
             cards.push(self.add_mods(theme, width, window, cx).into_any_element());
         }

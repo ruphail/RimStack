@@ -1,6 +1,7 @@
 mod changed;
 mod copies;
 pub mod list;
+mod pack;
 mod pane;
 mod screen;
 mod side;
@@ -101,6 +102,7 @@ pub struct Downloads {
     changed_keys: gpui::FocusHandle,
     changed_at: usize,
     changed_drawn: Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
+    pack: pack::PackCard,
 }
 
 /// The button under a list cut at `first`: the rest, or back to `first` once `open`.
@@ -207,9 +209,11 @@ impl Downloads {
             changed_keys: cx.focus_handle().tab_stop(true),
             changed_at: 0,
             changed_drawn: Rc::default(),
+            pack: pack::PackCard::new(&theme, cx),
         };
         downloads.read(cx);
         if !demo {
+            downloads.check_pack(cx);
             downloads.hear(cx);
             downloads.heard(Changes::LIBRARY | Changes::SETTINGS, cx);
             downloads.keep_time(cx);
@@ -287,6 +291,7 @@ impl Downloads {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
+        self.pack_tick(cx);
         if !self.by_itself(cx) || self.updates_busy {
             return;
         }
