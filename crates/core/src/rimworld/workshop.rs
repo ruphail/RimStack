@@ -304,7 +304,7 @@ pub fn fetch_details(ids: &[String]) -> Result<Vec<Details>, Error> {
     Ok(all)
 }
 
-const COLLECTIONS_URL: &str =
+pub const COLLECTIONS_URL: &str =
     "https://api.steampowered.com/ISteamRemoteStorage/GetCollectionDetails/v1/";
 
 pub fn parse_collections(json: &str) -> Result<Vec<(String, Vec<String>)>, Error> {
