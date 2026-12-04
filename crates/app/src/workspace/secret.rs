@@ -6,6 +6,7 @@ use std::time::Duration;
 
 const SERVICE: &str = "RimStack";
 const NAME: &str = "Steam Web API key";
+const DISCORD: &str = "Discord bot token";
 
 /// Longer than a keyring takes to be unlocked by its owner; shorter than a missing service that
 /// never answers.
@@ -95,14 +96,21 @@ fn open() -> keyring_core::Result<Arc<keyring_core::api::CredentialStore>> {
     ))
 }
 
-fn entry() -> keyring_core::Result<keyring_core::Entry> {
-    open()?.build(SERVICE, NAME, None)
+fn entry(name: &str) -> keyring_core::Result<keyring_core::Entry> {
+    open()?.build(SERVICE, name, None)
 }
 
 /// The system's: Secret Service, Keychain or Credential Manager. Each ask runs on a thread of its
 /// own, so a store that never answers costs a wait and not the window.
-#[derive(Default)]
-pub struct System;
+pub struct System {
+    name: &'static str,
+}
+
+impl Default for System {
+    fn default() -> Self {
+        Self { name: NAME }
+    }
+}
 
 fn within<T: Send + 'static>(
     ask: impl FnOnce() -> Result<T, Sentence> + Send + 'static,
@@ -134,7 +142,8 @@ fn failed(problem: &keyring_core::Error) -> Sentence {
 
 impl Vault for System {
     fn get(&self) -> Result<Option<String>, Sentence> {
-        within(|| match entry().and_then(|e| e.get_password()) {
+        let name = self.name;
+        within(move || match entry(name).and_then(|e| e.get_password()) {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(problem) => Err(failed(&problem)),
@@ -142,23 +151,31 @@ impl Vault for System {
     }
 
     fn set(&self, secret: &str) -> Result<(), Sentence> {
-        let secret = secret.to_string();
+        let (secret, name) = (secret.to_string(), self.name);
         within(move || {
-            let kept = entry().and_then(|e| e.set_password(&secret));
+            let kept = entry(name).and_then(|e| e.set_password(&secret));
             kept.map_err(|problem| failed(&problem))
         })
     }
 
     fn delete(&self) -> Result<(), Sentence> {
-        within(|| match entry().and_then(|e| e.delete_credential()) {
-            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-            Err(problem) => Err(failed(&problem)),
-        })
+        let name = self.name;
+        within(
+            move || match entry(name).and_then(|e| e.delete_credential()) {
+                Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+                Err(problem) => Err(failed(&problem)),
+            },
+        )
     }
 }
 
 pub fn system() -> Arc<dyn Vault> {
-    Arc::new(System)
+    Arc::new(System::default())
+}
+
+/// The token of the player's own Discord bot, kept apart from the Steam key.
+pub fn discord() -> Arc<dyn Vault> {
+    Arc::new(System { name: DISCORD })
 }
 
 #[cfg(test)]
