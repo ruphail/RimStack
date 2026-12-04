@@ -1,0 +1,47 @@
+name: windows build (fork)
+
+# Builds the Windows installer and zip for this fork's branch and keeps them as the run's
+# artifacts. Unlike release.yml it publishes nothing: no release, no tag, no signing.
+
+on:
+  push:
+    branches: [progression-pack-sync]
+  workflow_dispatch:
+
+concurrency:
+  group: fork-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_STRIP: "true"
+  RIMSTACK_PROFILE: release
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Inno Setup, for the installer, when the runner lacks it
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+      - name: Package
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Program Files (x86)\Inno Setup 6;$env:PATH"
+          packaging\windows\package.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rimstack-windows
+          path: target/packages/*
+          if-no-files-found: error
+      - name: The modpack sync's tests, on Windows
+        run: cargo test --release -p rimstack-core --lib sources::pack
