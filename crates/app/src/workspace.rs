@@ -29,6 +29,7 @@ pub mod load_order;
 pub mod logs;
 mod mod_facts;
 mod notes;
+pub mod pack;
 mod prefs;
 mod records;
 pub mod saves;
@@ -134,6 +135,7 @@ pub struct App {
     browse_open: AtomicBool,
     fixture: bool,
     vault: Arc<dyn secret::Vault>,
+    discord_vault: Arc<dyn secret::Vault>,
     transport: Arc<dyn Transport>,
     watch: Arc<key::Watch>,
     keyed: Mutex<key::Chosen>,
@@ -179,7 +181,9 @@ impl App {
             .browsing_fixture(made_up);
         match checking {
             true => app,
-            false => app.with_vault(secret::system()),
+            false => app
+                .with_vault(secret::system())
+                .with_discord_vault(secret::discord()),
         }
     }
 
@@ -228,6 +232,7 @@ impl App {
             browse_open: AtomicBool::new(false),
             fixture: false,
             vault: Arc::new(secret::Memory::default()),
+            discord_vault: Arc::new(secret::Memory::default()),
             transport: web.clone(),
             watch: Arc::new(key::Watch::new(web)),
             keyed: Mutex::default(),
@@ -284,6 +289,17 @@ impl App {
             true => self.home.join(".local/share/RimSort"),
             false => self.data_dir.with_file_name("RimSort"),
         }
+    }
+
+    pub fn with_discord_vault(self, vault: Arc<dyn secret::Vault>) -> Self {
+        Self {
+            discord_vault: vault,
+            ..self
+        }
+    }
+
+    pub(crate) fn discord_vault(&self) -> &Arc<dyn secret::Vault> {
+        &self.discord_vault
     }
 
     pub fn data_dir(&self) -> &Path {
