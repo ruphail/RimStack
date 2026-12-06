@@ -134,6 +134,10 @@ pub struct App {
     sweeper: sweep::Sweeper,
     browse_open: AtomicBool,
     fixture: bool,
+    /// Steam is asked about the modpack at the start and every half hour. Off unless the
+    /// program is started for a player: a test or a made-up install asks the network nothing
+    /// by itself.
+    pack_by_itself: bool,
     vault: Arc<dyn secret::Vault>,
     discord_vault: Arc<dyn secret::Vault>,
     transport: Arc<dyn Transport>,
@@ -178,7 +182,8 @@ impl App {
         let checking = std::env::args().any(|a| a.starts_with("--shot") || a == "--demo");
         let app = Self::new(home, &settings, &data, paths::Overrides::from_env())
             .speaking(sys_locale::get_locales().collect())
-            .browsing_fixture(made_up);
+            .browsing_fixture(made_up)
+            .following_pack(!made_up && !checking);
         match checking {
             true => app,
             false => app
@@ -231,6 +236,7 @@ impl App {
             sweeper: sweep::Sweeper::default(),
             browse_open: AtomicBool::new(false),
             fixture: false,
+            pack_by_itself: false,
             vault: Arc::new(secret::Memory::default()),
             discord_vault: Arc::new(secret::Memory::default()),
             transport: web.clone(),
@@ -289,6 +295,17 @@ impl App {
             true => self.home.join(".local/share/RimSort"),
             false => self.data_dir.with_file_name("RimSort"),
         }
+    }
+
+    pub fn following_pack(self, by_itself: bool) -> Self {
+        Self {
+            pack_by_itself: by_itself,
+            ..self
+        }
+    }
+
+    pub fn pack_by_itself(&self) -> bool {
+        self.pack_by_itself
     }
 
     pub fn with_discord_vault(self, vault: Arc<dyn secret::Vault>) -> Self {
