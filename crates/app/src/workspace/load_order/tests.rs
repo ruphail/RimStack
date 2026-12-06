@@ -687,6 +687,48 @@ fn mods_activated_together_each_load_after_what_they_follow() {
     assert!(order.list(Side::Inactive).mods().is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_packs_change_is_one_step_that_moves_no_mod_it_does_not_name() {
+    let (tmp, app) = crate::ui::made_up::made_up();
+    let mut order = LoadOrder::read(&app, true, None);
+    let before = app.session().current().to_vec();
+    let folder = |n: u32| {
+        let mods = tmp.path().join("fx/game/Mods");
+        mods.join(format!("fixture-{n:03}"))
+    };
+    // 5 and 6 leave the list; 41 and 42 join it, and 42 has to load after 41.
+    let off = order.in_folders(&app, Side::Active, &[folder(5), folder(6), folder(77)]);
+    assert_eq!(off.len(), 2, "77 is not in the list");
+    let on = order.in_folders(&app, Side::Inactive, &[folder(42), folder(41), folder(5)]);
+    assert_eq!(on.len(), 2, "5 is not out of the list");
+    let ids = |found: &[(ModId, std::path::PathBuf)]| -> Vec<ModId> {
+        found.iter().map(|f| f.0).collect()
+    };
+    order.exchange(&app, &ids(&off), &ids(&on));
+    let now = app.session().current().to_vec();
+    let at = |id: &str| now.iter().position(|x| x == id);
+    assert_eq!((at("fixture.mod005"), at("fixture.mod006")), (None, None));
+    assert!(at("fixture.mod042") > at("fixture.mod041") && at("fixture.mod041").is_some());
+    let named = [
+        "fixture.mod005",
+        "fixture.mod006",
+        "fixture.mod041",
+        "fixture.mod042",
+    ];
+    let others = |list: &[String]| -> Vec<String> {
+        let kept = list.iter().filter(|x| !named.contains(&x.as_str()));
+        kept.cloned().collect()
+    };
+    assert_eq!(others(&now), others(&before), "no other mod moved");
+    assert_eq!(now.len(), before.len());
+    let inactive = order.list(Side::Inactive).mods();
+    assert!(inactive.iter().any(|m| m.id == "fixture.mod005"));
+    assert!(order.undo(&app), "one step");
+    assert_eq!(app.session().current(), before);
+    assert!(!app.session().is_dirty());
+}
+
 #[test]
 #[ignore = "reads this machine's own install; RIMSTACK_TIME_HOME names a scratch folder"]
 fn times_the_mods_tab_on_this_machines_install() {

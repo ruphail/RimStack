@@ -4,7 +4,8 @@ use rimstack_core::base::error::Error;
 use rimstack_core::mods::library::ModId;
 use rimstack_core::mods::list::{Category, Mod, Row, edge_of_run};
 use rimstack_core::mods::rules::Rule;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 impl LoadOrder {
     pub fn move_mod(&mut self, app: &App, side: Side, from: usize, to: usize) {
@@ -88,6 +89,56 @@ impl LoadOrder {
         self.settle_all(app, &placed);
         self.list_mut(from).let_go();
         self.list_mut(into).let_go();
+        self.batching = false;
+        self.settle(app);
+    }
+
+    /// The mods of `side` whose folders are among `folders`, in the list's order.
+    pub fn in_folders(&self, app: &App, side: Side, folders: &[PathBuf]) -> Vec<(ModId, PathBuf)> {
+        let loaded = self.reading(app);
+        let Ok((library, _)) = &*loaded else {
+            return Vec::new();
+        };
+        let wanted: HashSet<&Path> = folders.iter().map(PathBuf::as_path).collect();
+        let mods = self.list(side).mods().iter().filter_map(|m| m.installed);
+        mods.filter_map(|id| {
+            let path = &library.get(id)?.path;
+            wanted.contains(path.as_path()).then(|| (id, path.clone()))
+        })
+        .collect()
+    }
+
+    /// One change that one undo takes back: `off` leave the load order and `on` join it, each
+    /// where its category and rules put it, as a mod activated by hand is placed. Nothing else
+    /// moves.
+    pub fn exchange(&mut self, app: &App, off: &[ModId], on: &[ModId]) {
+        self.end_preview();
+        self.batching = true;
+        self.active.hold();
+        self.inactive.hold();
+        for &id in off {
+            let Some(at) = self.active.position_of(id) else {
+                continue;
+            };
+            if let Some(m) = self.active.remove(at) {
+                self.put(app, Side::Inactive, m, None);
+            }
+        }
+        let mut on: Vec<ModId> = on.to_vec();
+        on.sort_by_key(|&id| self.inactive.position_of(id));
+        let mut placed = Vec::new();
+        for id in on {
+            let Some(at) = self.inactive.position_of(id) else {
+                continue;
+            };
+            if let Some(m) = self.inactive.remove(at) {
+                self.active.insert_in_category(m);
+                placed.push(id);
+            }
+        }
+        self.settle_all(app, &placed);
+        self.active.let_go();
+        self.inactive.let_go();
         self.batching = false;
         self.settle(app);
     }
