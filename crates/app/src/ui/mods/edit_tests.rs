@@ -97,6 +97,76 @@ fn a_mod_moved_across_comes_back_with_undo_and_goes_again_with_redo() {
 }
 
 #[test]
+fn a_packs_change_is_one_step_in_the_load_order_and_waits_while_the_folders_are_read() {
+    let (tmp, mut cx, mods) = opened();
+    let folder = |n: u32| {
+        let mods = tmp.path().join("fx/game/Mods");
+        mods.join(format!("fixture-{n:03}"))
+    };
+    let (out, joins) = ("Fixture Mod 005".to_string(), "Fixture Mod 041".to_string());
+    cx.update(|cx| {
+        mods.update(cx, |mods, cx| {
+            let (active, inactive) = (
+                names(mods, Side::Active, cx),
+                names(mods, Side::Inactive, cx),
+            );
+            assert!(active.contains(&out) && inactive.contains(&joins));
+            // 200 is not installed: it is waited for, and the rest is done.
+            mods.take_pack(vec![folder(5)], vec![folder(41), folder(200)], cx);
+            let now = names(mods, Side::Active, cx);
+            assert!(!now.contains(&out) && now.contains(&joins));
+            assert_eq!(now.len(), active.len());
+            assert!(crate::ui::app(cx).session().is_dirty());
+            mods.undo(cx);
+            assert_eq!(names(mods, Side::Active, cx), active, "one step");
+            assert_eq!(names(mods, Side::Inactive, cx), inactive);
+            // Asked while the mod folders are read: nothing moves until they are.
+            mods.edit_list(cx, |list, _| list.rescanning = true);
+            mods.take_pack(vec![folder(5)], vec![folder(41)], cx);
+            assert_eq!(names(mods, Side::Active, cx), active);
+            mods.edit_list(cx, |list, _| list.rescanning = false);
+            mods.take_pack_waiting(cx);
+            let now = names(mods, Side::Active, cx);
+            assert!(!now.contains(&out) && now.contains(&joins));
+            // What waited was taken once: nothing is left to take again.
+            mods.undo(cx);
+            mods.take_pack_waiting(cx);
+            assert_eq!(names(mods, Side::Active, cx), active);
+            // Asked while a sort is on show, it waits for the sort to be kept or dropped:
+            // taken at once, it would keep the sort unasked.
+            mods.preview_sort(cx);
+            assert!(mods.list.read(cx).order.previewing());
+            mods.take_pack(vec![folder(5)], vec![folder(41)], cx);
+            assert!(mods.list.read(cx).order.previewing());
+            mods.end_sort(false, cx);
+            let now = names(mods, Side::Active, cx);
+            assert!(!now.contains(&out) && now.contains(&joins));
+            let others = |list: &[String]| -> Vec<String> {
+                let kept = list.iter().filter(|name| **name != out && **name != joins);
+                kept.cloned().collect()
+            };
+            assert_eq!(others(&now), others(&active), "the sort was dropped");
+        });
+    });
+    // The list as it was before each of the three changes is kept for the history, off this
+    // thread; a snapshot's file is named by its kind without the `@`.
+    let history = cx.update(|cx| crate::ui::app(cx).snapshots_dir());
+    let started = Instant::now();
+    let kept = loop {
+        let kept = std::fs::read_dir(&history).map_or(0, |dir| {
+            let names =
+                dir.filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned()));
+            names.filter(|name| name.contains("pack ")).count()
+        });
+        if kept == 3 || started.elapsed() > Duration::from_secs(10) {
+            break kept;
+        }
+        crate::ui::made_up::step(&cx);
+    };
+    assert_eq!(kept, 3);
+}
+
+#[test]
 fn a_drop_moves_one_mod_or_the_mods_chosen_together() {
     let (_tmp, mut cx, mods) = opened();
     cx.update(|cx| {

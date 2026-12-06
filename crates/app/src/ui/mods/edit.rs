@@ -287,13 +287,15 @@ impl Mods {
         let app = super::super::app(cx);
         if !keep {
             self.edit_list(cx, |list, _| list.order.drop_sort(&app));
-            return self.show(cx);
+            self.show(cx);
+            return self.take_pack_waiting(cx);
         }
         let Some(sorted) = self.edit_list(cx, |list, _| list.order.keep_sort_noted(&app)) else {
             return;
         };
         self.changed(cx);
         self.done_said(sorted, cx);
+        self.take_pack_waiting(cx);
     }
 }
 

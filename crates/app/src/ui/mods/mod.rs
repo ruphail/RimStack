@@ -19,6 +19,7 @@ mod list;
 mod list_state;
 mod menus;
 mod notes;
+mod pack;
 mod panes;
 mod problems;
 mod rows;
@@ -135,6 +136,8 @@ pub struct Mods {
     left_off: left_off::LeftOff,
     /// How far each list, active then inactive, is scrolled sideways.
     sideways: [Entity<sideways::Sideways>; 2],
+    /// A modpack's change asked for while the mod folders were being read.
+    pack_waiting: pack::Waiting,
 }
 
 impl Mods {
@@ -244,6 +247,7 @@ impl Mods {
                 false => left_off::LeftOff::Waiting,
             },
             sideways,
+            pack_waiting: Default::default(),
         };
         mods.show(cx);
         if !demo {
@@ -478,6 +482,7 @@ impl Mods {
                 give_back_freed();
                 mods.read_files(cx);
                 mods.restore_left_off(cx);
+                mods.take_pack_waiting(cx);
                 cx.emit(Progress::ListRead);
                 if let Some(started) = crate::STARTED.get() {
                     rimstack_core::note!("mods_shown_ms={}", started.elapsed().as_millis());

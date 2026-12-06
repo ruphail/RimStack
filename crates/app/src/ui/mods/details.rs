@@ -323,6 +323,16 @@ impl DetailsView {
                 Asked::Section(crate::ui::section::Section::Downloads)
             }));
         }
+        if counts.pack > 0 {
+            let said = put(&say_n!(
+                counts.pack,
+                "{} change in the modpack",
+                "{} changes in the modpack"
+            ));
+            body.push(line("review-pack", said, || {
+                Asked::Section(crate::ui::section::Section::Downloads)
+            }));
+        }
         if replacements > 0 {
             let said = put(&say_n!(
                 replacements,
