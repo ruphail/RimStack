@@ -8,34 +8,47 @@ This fork adds a **Modpack** card to the Downloads tab. It follows a modpack kep
 | The Progression Content (2/3) | `3521319712` |
 | The Progression Cosmetics (3/3) | `3637541646` |
 
-If you don't use one of them, remove its id under **Set up**.
+If you don't use one of them, remove its id under **Set up**. Changing the collections starts over: the new set is a first look, not a change to the old one.
 
-## What it does
+## What you see
 
-- **Reads the collections.** It reads the collections, plus any collections nested inside them, through Steam's public API. No key is needed.
-- **Compares against the last look.** Changes are sorted into three groups:
-  - **Left the pack:** mods that were in the pack and are still in your list. These start ticked.
-  - **New in the pack:** these start ticked.
-  - **In the pack, not in your list:** these start unticked, since you may have switched them off on purpose.
-- **Adds the author's notes from #pack-updates (optional).** Each change shows its note, plus a chip when the note says whether the change is safe mid-save. A change marked as not safe mid-save starts unticked.
-- **Never touches your own mods.** Only mods that were in the pack are ever proposed for removal, so your own patch mods (ProgressionLoadGuard and the like) are safe.
-- **Recognises every copy of a mod.** That includes a Workshop folder, a link to one in the game's Mods folder (as in a copy of the game outside Steam), a SteamCMD download, and a local copy that notes its id in `About/PublishedFileId.txt`.
-- **Apply edits the list inside RimStack only.** Sort it, then press Save, as with any other edit. Undo works.
-- **Never subscribes or downloads anything by itself.** New mods that aren't installed go on the **Download list**, where you choose what happens:
-  - **Subscribe:** Steam downloads the mod into its Workshop folder. With a copy of the game outside Steam, link it into the game's Mods folder the way your other mods are linked.
-  - **Download with SteamCMD:** the mod goes straight into the game's Mods folder.
+The card sorts what it finds into four groups:
 
-  After that, the next look offers these mods again, ticked, so one more Apply puts them in your list.
-- **Refuses to propose changes when Steam answers only partly.** This covers a collection Steam doesn't return, or a pack that has shrunk to less than half its size. In those cases it proposes nothing, so a Steam hiccup can't look like 500 removals.
-- **Checks on its own.** It checks at startup and every 30 minutes after that. It skips a check while changes are waiting for your review, so your ticks aren't reset.
+- **Left the pack:** mods that left the pack and are still in your list. Ticked.
+- **New in the pack:** mods that came into the pack and are not in your list. Ticked. One that is not installed carries a **Not installed** chip.
+- **In the pack, not in your list:** pack mods you left out before RimStack first looked, or declined since. Unticked; tick one to add it.
+- **In your list, not in the pack:** Workshop mods in your list that the pack does not hold, folded until you press Show. These are your own additions, or mods that left the pack before RimStack first looked. Unticked, and they stay unless you tick them.
 
-## How looks are remembered
+Only the first two groups count as changes. Their number is shown on the Downloads tab and in the Mods tab's review list, and a notice tells you once when it grows.
 
-- **First look.** With no earlier look, only changes announced on Discord in the past week are ticked. The pack as it stands is kept straight away, so later looks have something to compare with.
-- **Nothing to decide.** A look with nothing to decide is kept by itself.
-- **Apply.** Apply keeps the look you applied. Announcements you've already dealt with, whether ticked or not, only show their notes from then on. They never ask again.
+With Discord set up, each change also shows the pack author's note from #pack-updates, with a chip when the note says whether the change is safe mid-save. A change marked as not safe mid-save starts unticked.
+
+## What Apply does
+
+- **Ticked changes are made in the load order, in one step.** Mods that leave are deactivated. Mods that join are placed where their category and the load-order rules put them, the way a mod you activate by hand is placed. No other mod moves, and no Sort is needed.
+- **Nothing reaches the game before Save.** Undo takes the whole step back, and the list as it was is kept in the history ("Before the modpack's changes").
+- **A ticked mod that is not installed goes on the Download list,** and RimStack asks whether to download it with SteamCMD into the game's Mods folder (or to install SteamCMD first). You can also subscribe in Steam instead. Either way, the mod joins the load order by itself as soon as it is installed; there is no second Apply.
+- **Unticked changes are declined.** They are not asked again and move to the two lower groups, where you can still tick them later.
+
+## What it will not do
+
+- **It never removes a mod the pack did not hold** unless you tick it yourself in the last group. Your own patch mods that are not from the Workshop never appear at all.
+- **It never loses a change.** A change waits until the *saved* list holds it or you decline it. If you apply and then close without saving, it is proposed again.
+- **It never treats a Steam hiccup as a change.** If Steam does not return a collection, or the pack has shrunk to less than half its size, it proposes nothing and says why. What it found at the last good look stays on the card.
+- **It never subscribes or downloads without asking.**
+
+## How it keeps track
+
+- **First look.** The pack as it is then is the starting point: nothing is ticked, because what your list already differs by may be your choice. From then on, whatever the pack adds or drops is a change.
+- **Later looks.** At startup, every 30 minutes, and when you press **Check now**. Your ticks are kept from one look to the next. When mod folders change on disk, the card looks at them again without asking Steam.
+- **Your own later edits are yours.** A pack mod you deactivate by hand after saving it is not proposed again; it shows under "In the pack, not in your list".
+- **Every copy of a mod counts.** A Workshop folder, a link to one in the game's Mods folder (as in a copy of the game outside Steam), a SteamCMD download, and a local copy that notes its id in `About/PublishedFileId.txt` are all recognised.
+
+Each look writes one line to `diagnostics.log` in RimStack's data folder, starting with `modpack look`, with the counts it found.
 
 ## Discord setup (optional, about 5 minutes)
+
+The collections alone drive everything above. Discord only adds the author's notes, and catches changes announced in the week before your first read.
 
 Discord only lets bots read channels in servers where the bot is a member. Using your own account login would break Discord's terms, so this needs a bot in a server you own:
 
@@ -46,21 +59,27 @@ Discord only lets bots read channels in servers where the bot is a member. Using
 5. **Copy the channel id.** In Discord, go to Settings → Advanced and turn on **Developer Mode**. Then right-click your follow channel and choose **Copy Channel ID**.
 6. **Enter the details in RimStack.** Go to Downloads → Modpack → **Set up**. Paste the channel id and the token, then press Save. The token is stored in Windows Credential Manager, not in a file.
 
-Only posts copied after you follow the channel reach your server. Changes from before that still show up through the collection comparison, just without the author's notes.
+Only posts copied after you follow the channel reach your server.
 
-The parser reads lines such as `➖ "Work History" has been removed from Core`, `➕ Dubs Paint Shop added to Content`, and `"X" was re-added to Core`, each followed by its Workshop link. A line without a link is treated as chat, not as a change.
+The parser reads lines such as `➖ "Work History" has been removed from Core`, `➕ Dubs Paint Shop added to Content`, and `"X" was re-added to Core`, each with its Workshop link on the line, below it, or in the post's embed. A server's own emoji, Markdown links and emphasis are ignored. A line without a link is treated as chat, not as a change. Where an announcement and the collections disagree, the collections win.
+
+The parser was written from one screenshot of #pack-updates and has not been run against the live channel yet. If a post's note does not show up on the card, the wording was not recognised; the change itself still arrives through the collections.
 
 ## Copy of the game outside Steam
 
 To point RimStack at your copy outside Steam, open **Settings** and set the game folder (for example `C:\Users\<you>\Desktop\RimWorld.v1.7.5000\RimWorld`). RimStack then reads that copy's Mods folder, including the links into Steam's Workshop folder. Leave the Workshop folder unset: the game outside Steam only loads what is in its Mods folder.
+
+A mod downloaded with SteamCMD lands in that Mods folder as a real folder named by its Workshop id, next to your links. RimStack keeps such copies up to date itself; Steam does not. If you would rather have the mod linked like the others, subscribe in Steam and link it your usual way instead of confirming the SteamCMD download: RimStack activates it either way once it is there.
 
 ## Files
 
 All of these are kept in RimStack's data folder:
 
 - `pack-setup.json`: the collections and the channel id
-- `pack.json`: the last look kept and the announcements already read
-- `pack-pending.json`: mods you chose to add that are still downloading
+- `pack.json`: the pack as last read, the changes that still wait on you, the mods awaited, and the announcements already read
+- `snapshots/`: the load order as it was before each applied change
+
+A `pack.json` written by the first version of this fork is read as it is. `pack-pending.json` from that version is no longer used.
 
 ## Windows build
 
