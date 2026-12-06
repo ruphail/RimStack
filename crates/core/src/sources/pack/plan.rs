@@ -1,41 +1,55 @@
-//! What a change to the pack asks of the player's list. Nothing here touches the list: the
+//! What the pack asks of the player's list, worked out from what still waits on the player
+//! (see [`super::Snapshot`]) and the list as it is now. Nothing here touches the list: the
 //! player picks from the proposals and the app applies them, unsaved, like any other edit.
 //!
-//! Only mods that were in the pack are ever proposed for removal, so the player's own mods
-//! (fix patches, local copies, extras) are never touched.
+//! Only mods that were in the pack are ever ticked for removal, so the player's own mods (fix
+//! patches, local copies, extras) are never touched unless the player ticks them.
 
 use super::Pack;
-use super::announce::{Announcement, Change, MidSave, older};
-use std::collections::{HashMap, HashSet};
+use super::announce::{Announcement, MidSave};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Why {
-    /// It was in the pack and is no longer.
+    /// It left the pack and is still in the list.
     LeftThePack,
-    /// It came into the pack since the last look, or was announced.
+    /// It came into the pack and is not in the list yet.
     NewInPack,
-    /// In the pack, but not in the player's list; perhaps by choice.
+    /// In the pack, but left out of the list before RimStack looked, or by choice since.
     NotInYourList,
+    /// A Workshop mod in the list that the pack does not hold: the player's own addition, or
+    /// one that left the pack before RimStack looked. Shown to be looked over, never asked.
+    NotInPack,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proposal {
     pub workshop_id: String,
-    /// The installed mod's name, else the announcement's; `None` when neither is known.
+    /// The installed mod's name, else the announcement's or the Workshop's; `None` when none
+    /// is known.
     pub title: Option<String>,
     pub why: Why,
-    /// The collection it is in, or was in.
+    /// The collection it is in, or was in; empty for a mod the pack never held.
     pub collection: String,
     pub installed: bool,
     /// Ticked to start with.
     pub chosen: bool,
+    /// Chosen before and not installed yet: it joins the list by itself once it is.
+    pub awaited: bool,
     /// The newest announcement about this mod, with the author's note.
     pub announcement: Option<Announcement>,
 }
 
 impl Proposal {
+    /// Ticked, it joins the list; otherwise ticked it leaves it.
     pub fn adds(&self) -> bool {
-        self.why != Why::LeftThePack
+        matches!(self.why, Why::NewInPack | Why::NotInYourList)
+    }
+
+    /// A change the pack made that the list has not followed, rather than something shown
+    /// only to be looked over.
+    pub fn asked(&self) -> bool {
+        matches!(self.why, Why::LeftThePack | Why::NewInPack)
     }
 
     pub fn mid_save(&self) -> MidSave {
@@ -47,14 +61,14 @@ impl Proposal {
 
 pub struct Looked<'a> {
     pub now: &'a Pack,
-    /// The pack at the last look; `None` on the first.
-    pub before: Option<&'a Pack>,
-    /// Oldest first.
+    pub fresh: &'a BTreeSet<String>,
+    pub leaving: &'a BTreeMap<String, String>,
+    pub awaited: &'a BTreeSet<String>,
+    /// Oldest first; they lend their notes and titles.
     pub announcements: &'a [Announcement],
-    /// The newest announcement already put to the player at the last look kept. Those up to
-    /// it only lend their notes: what the player did about them then stands.
-    pub seen_up_to: Option<&'a str>,
-    /// Workshop ids of the mods in the player's list (active).
+    /// Workshop titles of mods that are not installed.
+    pub titles: &'a BTreeMap<String, String>,
+    /// Workshop ids of the mods in the player's list as it is now, saved or not.
     pub active: &'a HashSet<String>,
     pub installed: &'a HashSet<String>,
     /// Names of installed mods by Workshop id.
@@ -68,79 +82,106 @@ pub fn plan(looked: &Looked) -> Vec<Proposal> {
             newest.insert(id.as_str(), a);
         }
     }
-    let fresh = |a: &Announcement| {
-        looked
-            .seen_up_to
-            .is_none_or(|seen| older(seen, &a.message_id).is_lt())
-    };
-    let announced = |id: &str, change: Change| {
-        newest
-            .get(id)
-            .is_some_and(|a| a.change == change && fresh(a))
-    };
     let title = |id: &str| {
-        looked
-            .names
-            .get(id)
-            .cloned()
-            .or_else(|| newest.get(id).map(|a| a.title.clone()))
+        let installed = looked.names.get(id).cloned();
+        let announced = || newest.get(id).map(|a| a.title.clone());
+        installed
+            .or_else(announced)
+            .or_else(|| looked.titles.get(id).cloned())
     };
-    let proposal = |id: &str, why: Why, collection: String| {
+    let proposal = |id: &str, why: Why, collection: &str| {
         let announcement = newest.get(id).map(|a| (*a).clone());
         let unsafe_now = announcement
             .as_ref()
             .is_some_and(|a| a.mid_save == MidSave::Unsafe);
+        let installed = looked.installed.contains(id);
+        let adds = matches!(why, Why::NewInPack | Why::NotInYourList);
         Proposal {
             workshop_id: id.to_string(),
             title: title(id),
             why,
-            collection,
-            installed: looked.installed.contains(id),
-            chosen: why != Why::NotInYourList && !unsafe_now,
+            collection: collection.to_string(),
+            installed,
+            chosen: matches!(why, Why::LeftThePack | Why::NewInPack) && !unsafe_now,
+            awaited: adds && !installed && looked.awaited.contains(id),
             announcement,
         }
     };
 
     let mut found = Vec::new();
-    let mut gone: Vec<(String, String)> = looked
-        .before
-        .into_iter()
-        .flat_map(|b| b.members.iter())
-        .filter(|(id, _)| !looked.now.holds(id))
-        .map(|(id, c)| (id.clone(), c.clone()))
-        .collect();
-    for (id, a) in &newest {
-        let missing = !looked.now.holds(id) && !gone.iter().any(|(g, _)| g == id);
-        if a.change == Change::Removed && missing && fresh(a) {
-            gone.push((id.to_string(), a.collection.clone()));
-        }
-    }
-    for (id, collection) in gone {
-        if looked.active.contains(&id) {
-            found.push(proposal(&id, Why::LeftThePack, collection));
+    for (id, collection) in looked.leaving {
+        if looked.active.contains(id) && !looked.now.holds(id) {
+            found.push(proposal(id, Why::LeftThePack, collection));
         }
     }
     for (id, collection) in &looked.now.members {
         if looked.active.contains(id) {
             continue;
         }
-        let new = looked.before.is_some_and(|b| !b.holds(id)) || announced(id, Change::Added);
-        let why = match new {
+        let why = match looked.fresh.contains(id) {
             true => Why::NewInPack,
             false => Why::NotInYourList,
         };
-        found.push(proposal(id, why, collection.clone()));
+        found.push(proposal(id, why, collection));
     }
-    found.sort_by(|a, b| {
-        let named = |p: &Proposal| p.title.clone().unwrap_or_default().to_lowercase();
-        (a.why, &a.collection, named(a)).cmp(&(b.why, &b.collection, named(b)))
-    });
+    for id in looked.active {
+        if !looked.now.holds(id) && !looked.leaving.contains_key(id) {
+            found.push(proposal(id, Why::NotInPack, ""));
+        }
+    }
+    found.sort_by(in_order);
     found
+}
+
+/// By what is asked, then by collection, then by name.
+pub fn in_order(a: &Proposal, b: &Proposal) -> std::cmp::Ordering {
+    let named = |p: &Proposal| p.title.clone().unwrap_or_default().to_lowercase();
+    (a.why, &a.collection, named(a), &a.workshop_id).cmp(&(
+        b.why,
+        &b.collection,
+        named(b),
+        &b.workshop_id,
+    ))
+}
+
+/// The proposals as they stand once the `chosen` ones were applied to the list and the others
+/// declined: what was done goes, what was declined is no longer asked, and a new mod that is
+/// not installed waits for its download.
+pub fn after(proposals: Vec<Proposal>, chosen: &HashSet<String>) -> Vec<Proposal> {
+    let mut left: Vec<Proposal> = proposals
+        .into_iter()
+        .filter_map(|mut p| {
+            match (chosen.contains(&p.workshop_id), p.why) {
+                (true, Why::LeftThePack | Why::NotInPack) => return None,
+                (true, _) if p.installed => return None,
+                (true, _) => {
+                    p.why = Why::NewInPack;
+                    p.awaited = true;
+                    p.chosen = true;
+                }
+                (false, Why::NewInPack) => {
+                    p.why = Why::NotInYourList;
+                    p.awaited = false;
+                    p.chosen = false;
+                }
+                (false, Why::LeftThePack) => {
+                    p.why = Why::NotInPack;
+                    p.collection.clear();
+                    p.chosen = false;
+                }
+                (false, _) => {}
+            }
+            Some(p)
+        })
+        .collect();
+    left.sort_by(in_order);
+    left
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::pack::announce::Change;
 
     fn pack(members: &[(&str, &str)]) -> Pack {
         Pack {
@@ -156,6 +197,16 @@ mod tests {
         ids.iter().map(|s| s.to_string()).collect()
     }
 
+    fn sorted(ids: &[&str]) -> BTreeSet<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn left(ids: &[&str]) -> BTreeMap<String, String> {
+        ids.iter()
+            .map(|s| (s.to_string(), "Core".to_string()))
+            .collect()
+    }
+
     fn announced(id: &str, change: Change, mid_save: MidSave) -> Announcement {
         Announcement {
             message_id: id.to_string(),
@@ -168,153 +219,168 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_mod_that_left_the_pack_is_proposed_for_removal_and_the_players_own_never_are() {
-        let before = pack(&[("1", "Core"), ("2", "Core")]);
-        let now = pack(&[("1", "Core"), ("3", "Core")]);
-        let active = set(&["1", "2", "999"]);
-        let installed = set(&["1", "2", "999"]);
-        let names = HashMap::from([("2".to_string(), "Work History".to_string())]);
-        let p = plan(&Looked {
-            now: &now,
-            before: Some(&before),
-            announcements: &[],
-            seen_up_to: None,
-            active: &active,
-            installed: &installed,
-            names: &names,
-        });
-        let summary: Vec<(&str, Why, bool, bool)> = p
-            .iter()
-            .map(|p| (p.workshop_id.as_str(), p.why, p.chosen, p.installed))
-            .collect();
-        assert_eq!(
-            summary,
-            vec![
-                ("2", Why::LeftThePack, true, true),
-                ("3", Why::NewInPack, true, false)
-            ]
-        );
-        assert_eq!(p[0].title.as_deref(), Some("Work History"));
-        assert!(!p[0].adds() && p[1].adds());
+    struct Case {
+        now: Pack,
+        fresh: BTreeSet<String>,
+        leaving: BTreeMap<String, String>,
+        awaited: BTreeSet<String>,
+        announcements: Vec<Announcement>,
+        titles: BTreeMap<String, String>,
+        active: HashSet<String>,
+        installed: HashSet<String>,
+        names: HashMap<String, String>,
+    }
+
+    impl Case {
+        fn of(now: &[(&str, &str)], active: &[&str]) -> Self {
+            Case {
+                now: pack(now),
+                fresh: BTreeSet::new(),
+                leaving: BTreeMap::new(),
+                awaited: BTreeSet::new(),
+                announcements: Vec::new(),
+                titles: BTreeMap::new(),
+                active: set(active),
+                installed: set(active),
+                names: HashMap::new(),
+            }
+        }
+
+        fn plan(&self) -> Vec<Proposal> {
+            plan(&Looked {
+                now: &self.now,
+                fresh: &self.fresh,
+                leaving: &self.leaving,
+                awaited: &self.awaited,
+                announcements: &self.announcements,
+                titles: &self.titles,
+                active: &self.active,
+                installed: &self.installed,
+                names: &self.names,
+            })
+        }
+    }
+
+    fn summary(p: &[Proposal]) -> Vec<(&str, Why, bool)> {
+        p.iter()
+            .map(|p| (p.workshop_id.as_str(), p.why, p.chosen))
+            .collect()
     }
 
     #[test]
-    fn on_a_first_look_only_announcements_say_what_is_new_and_the_rest_waits_unticked() {
-        let now = pack(&[("1", "Core"), ("3", "Core"), ("4", "Extras")]);
-        let announcements = [
-            announced("3", Change::Added, MidSave::NotSaid),
-            announced("2", Change::Removed, MidSave::Safe),
-        ];
-        let active = set(&["1", "2"]);
-        let p = plan(&Looked {
-            now: &now,
-            before: None,
-            announcements: &announcements,
-            seen_up_to: None,
-            active: &active,
-            installed: &set(&["1", "2"]),
-            names: &HashMap::new(),
-        });
-        let summary: Vec<(&str, Why, bool)> = p
-            .iter()
-            .map(|p| (p.workshop_id.as_str(), p.why, p.chosen))
-            .collect();
+    fn what_left_is_ticked_to_go_what_came_in_to_join_and_the_rest_is_only_shown() {
+        // 2 left the pack; 3 came in; 4 was left out before; 999 is the player's own.
+        let mut case = Case::of(
+            &[("1", "Core"), ("3", "Core"), ("4", "Extras")],
+            &["1", "2", "999"],
+        );
+        case.leaving = left(&["2"]);
+        case.fresh = sorted(&["3"]);
+        case.names
+            .insert("2".to_string(), "Work History".to_string());
+        case.titles.insert("3".to_string(), "Three".to_string());
+        let p = case.plan();
         assert_eq!(
-            summary,
+            summary(&p),
             vec![
                 ("2", Why::LeftThePack, true),
                 ("3", Why::NewInPack, true),
-                ("4", Why::NotInYourList, false)
+                ("4", Why::NotInYourList, false),
+                ("999", Why::NotInPack, false),
             ]
         );
-        assert_eq!(p[0].mid_save(), MidSave::Safe);
-        assert_eq!(p[0].title.as_deref(), Some("Mod 2"));
+        assert_eq!(p[0].title.as_deref(), Some("Work History"));
+        assert_eq!(p[1].title.as_deref(), Some("Three"), "Steam's title");
+        assert!(!p[0].adds() && p[1].adds() && p[2].adds() && !p[3].adds());
+        assert!(p[0].asked() && p[1].asked() && !p[2].asked() && !p[3].asked());
+        assert!(p[0].installed && !p[1].installed);
+        assert_eq!(p[3].collection, "");
     }
 
     #[test]
-    fn a_change_unsafe_in_a_running_save_is_left_unticked_and_a_stale_announcement_is_ignored() {
-        let before = pack(&[("1", "Core"), ("2", "Core")]);
-        let now = pack(&[("2", "Core"), ("5", "Core")]);
-        let announcements = [
+    fn a_change_made_in_the_list_asks_nothing_saved_or_not() {
+        let mut case = Case::of(&[("1", "Core"), ("3", "Core")], &["1", "3"]);
+        case.leaving = left(&["2"]);
+        case.fresh = sorted(&["3"]);
+        assert!(case.plan().is_empty(), "2 is out of the list and 3 in it");
+        // Undone before it was saved: both ask again.
+        case.active = set(&["1", "2"]);
+        assert_eq!(
+            summary(&case.plan()),
+            vec![("2", Why::LeftThePack, true), ("3", Why::NewInPack, true)]
+        );
+    }
+
+    #[test]
+    fn a_change_unsafe_in_a_running_save_is_left_unticked_and_notes_stay_with_their_mods() {
+        let mut case = Case::of(&[("2", "Core"), ("5", "Core")], &["1", "2"]);
+        case.leaving = left(&["1"]);
+        case.fresh = sorted(&["5"]);
+        case.announcements = vec![
             announced("1", Change::Removed, MidSave::Unsafe),
-            // Announced as removed, but it is back in the pack.
-            announced("2", Change::Removed, MidSave::Safe),
             announced("5", Change::Added, MidSave::Unsafe),
         ];
-        let active = set(&["1", "2"]);
-        let p = plan(&Looked {
-            now: &now,
-            before: Some(&before),
-            announcements: &announcements,
-            seen_up_to: None,
-            active: &active,
-            installed: &set(&["1", "2"]),
-            names: &HashMap::new(),
-        });
-        let summary: Vec<(&str, Why, bool)> = p
-            .iter()
-            .map(|p| (p.workshop_id.as_str(), p.why, p.chosen))
-            .collect();
+        let p = case.plan();
         assert_eq!(
-            summary,
+            summary(&p),
             vec![("1", Why::LeftThePack, false), ("5", Why::NewInPack, false)]
         );
+        assert_eq!(p[0].mid_save(), MidSave::Unsafe);
+        assert_eq!(p[1].title.as_deref(), Some("Mod 5"), "the announcement's");
+        // An old note stays beside a mod that is only shown.
+        case.fresh.clear();
+        case.announcements = vec![announced("5", Change::Added, MidSave::Safe)];
+        let p = case.plan();
+        assert_eq!(p[1].why, Why::NotInYourList);
+        assert_eq!(p[1].mid_save(), MidSave::Safe);
     }
 
     #[test]
-    fn announcements_already_put_to_the_player_only_lend_their_notes() {
-        // At the last look the player left 5 out and kept 2, both announced then.
-        let before = pack(&[("1", "Core"), ("5", "Core")]);
-        let now = pack(&[("1", "Core"), ("5", "Core")]);
-        let announcements = [
-            announced("2", Change::Removed, MidSave::Safe),
-            announced("5", Change::Added, MidSave::NotSaid),
-            announced("7", Change::Removed, MidSave::NotSaid),
-        ];
-        let active = set(&["1", "2", "7"]);
-        let looked = |seen_up_to| {
-            plan(&Looked {
-                now: &now,
-                before: Some(&before),
-                announcements: &announcements,
-                seen_up_to,
-                active: &active,
-                installed: &set(&["1", "2", "5", "7"]),
-                names: &HashMap::new(),
-            })
-        };
-        let p = looked(Some("5"));
-        let summary: Vec<(&str, Why, bool)> = p
-            .iter()
-            .map(|p| (p.workshop_id.as_str(), p.why, p.chosen))
-            .collect();
-        // 7 is newer than the last look: it still asks. 2 and 5 do not ask again.
+    fn a_new_mod_chosen_before_and_still_downloading_is_marked_as_awaited() {
+        let mut case = Case::of(&[("1", "Core"), ("3", "Core"), ("4", "Core")], &["1"]);
+        case.fresh = sorted(&["3", "4"]);
+        case.awaited = sorted(&["3", "4"]);
+        case.installed = set(&["1", "4"]);
+        let p = case.plan();
+        assert!(p[0].awaited && !p[0].installed);
+        assert!(!p[1].awaited, "4 is installed: it is no longer waited for");
+    }
+
+    #[test]
+    fn applying_settles_every_proposal_one_way_or_the_other() {
+        let mut case = Case::of(
+            &[("3", "Core"), ("4", "Core"), ("5", "Core"), ("6", "Core")],
+            &["1", "2", "999"],
+        );
+        case.leaving = left(&["1", "2"]);
+        case.fresh = sorted(&["3", "4", "5"]);
+        case.installed = set(&["1", "2", "999", "3", "5"]);
+        let p = case.plan();
+        // Chosen: 1 leaves, 3 (installed) joins, 4 (not installed) is to be downloaded.
+        // Declined: 2 stays, 5 stays out. 6 and 999 were only shown.
+        let chosen = set(&["1", "3", "4"]);
+        let rest = after(p, &chosen);
         assert_eq!(
-            summary,
+            summary(&rest),
             vec![
-                ("7", Why::LeftThePack, true),
-                ("5", Why::NotInYourList, false)
+                ("4", Why::NewInPack, true),
+                ("5", Why::NotInYourList, false),
+                ("6", Why::NotInYourList, false),
+                ("2", Why::NotInPack, false),
+                ("999", Why::NotInPack, false),
             ]
         );
-        assert!(p[1].announcement.is_some(), "the note stays");
-        assert_eq!(looked(None).len(), 3, "unseen, all three ask");
-    }
-
-    #[test]
-    fn removed_and_inactive_or_added_and_active_ask_nothing() {
-        let before = pack(&[("1", "Core")]);
-        let now = pack(&[("2", "Core")]);
-        let active = set(&["2"]);
-        let p = plan(&Looked {
-            now: &now,
-            before: Some(&before),
-            announcements: &[],
-            seen_up_to: None,
-            active: &active,
-            installed: &set(&["2"]),
-            names: &HashMap::new(),
-        });
-        assert!(p.is_empty());
+        assert!(rest[0].awaited);
+        // Ticked among those only shown: 6 is to be downloaded, 999 leaves.
+        let rest = after(rest, &set(&["4", "6", "999"]));
+        assert_eq!(
+            summary(&rest),
+            vec![
+                ("4", Why::NewInPack, true),
+                ("6", Why::NewInPack, true),
+                ("5", Why::NotInYourList, false),
+                ("2", Why::NotInPack, false),
+            ]
+        );
     }
 }

@@ -114,16 +114,29 @@ fn mid_save(note: &str) -> MidSave {
     }
 }
 
-/// Mentions and Markdown's emphasis taken out, so the words can be matched. A single `_`
-/// stays: it is as often part of a mod's name as it is emphasis.
+/// Mentions, a server's own emoji, links' addresses and Markdown's emphasis taken out, so the
+/// words can be matched: `<:minus:123> **["Work History"](https://…)** has been removed from
+/// Core <:core:456>` reads as `"Work History" has been removed from Core`. A single `_` stays:
+/// it is as often part of a mod's name as it is emphasis.
 fn plain(line: &str) -> String {
-    static MENTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[@#][!&]?\d+>").unwrap());
-    let line = MENTION.replace_all(line, "");
+    static MARKUP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<[@#][!&]?\d+>|<a?:\w+:\d+>").unwrap());
+    static LINK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\[([^\]\n]+)\]\(<?https?://[^)\s]+>?\)").unwrap());
+    let line = MARKUP.replace_all(line, "");
+    let line = LINK.replace_all(&line, "$1");
     line.replace("__", "")
         .replace(['*', '`', '~'], "")
         .trim()
+        .trim_start_matches(['>', '#', '-', '•'])
+        .trim()
         .to_string()
 }
+
+/// A line holding one Markdown link and nothing else.
+static ONLY_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[\s>*_-]*\[[^\]\n]+\]\(<?https?://[^)\s]+>?\)[\s*_]*$").unwrap()
+});
 
 fn first_id(text: &str) -> Option<String> {
     workshop::ids_in(text).into_iter().next()
@@ -136,7 +149,8 @@ pub fn parse_message(message: &Value) -> Vec<Announcement> {
         return Vec::new();
     };
     let content = message["content"].as_str().unwrap_or_default();
-    let lines: Vec<String> = content.lines().map(plain).collect();
+    let written: Vec<&str> = content.lines().collect();
+    let lines: Vec<String> = written.iter().map(|l| plain(l)).collect();
     let starts: Vec<(usize, regex::Captures)> = lines
         .iter()
         .enumerate()
@@ -152,14 +166,17 @@ pub fn parse_message(message: &Value) -> Vec<Announcement> {
     for (n, (at, caps)) in starts.iter().enumerate() {
         let until = starts.get(n + 1).map_or(lines.len(), |(next, _)| *next);
         let block = &lines[at + 1..until];
+        let block_written = &written[at + 1..until];
         let title = caps
             .name("quoted")
             .or_else(|| caps.name("bare"))
             .map_or("", |m| m.as_str())
             .trim()
             .to_string();
-        // The link in its own lines; else, for a post with one change, the embed's.
-        let linked = block.iter().find_map(|l| first_id(l));
+        // The link the headline itself carries, as written; else the one in its own lines;
+        // else, for a post with one change, the embed's.
+        let linked =
+            first_id(written[*at]).or_else(|| block_written.iter().find_map(|l| first_id(l)));
         let workshop_id = linked.or_else(|| match starts.len() {
             1 => embeds.first().cloned(),
             _ => embeds.get(n).cloned(),
@@ -168,11 +185,17 @@ pub fn parse_message(message: &Value) -> Vec<Announcement> {
             continue;
         }
         let mut words: Vec<&str> = caps.name("rest").map(|m| m.as_str()).into_iter().collect();
+        // A line that is only the mod's link is not part of the note.
+        let only_link = |written: &str| {
+            first_id(written).is_some()
+                && (written.split_whitespace().count() == 1 || ONLY_LINK.is_match(written))
+        };
         words.extend(
             block
                 .iter()
-                .filter(|l| first_id(l).is_none() || l.split_whitespace().count() > 1)
-                .map(String::as_str),
+                .zip(block_written)
+                .filter(|(_, written)| !only_link(written))
+                .map(|(line, _)| line.as_str()),
         );
         let note = words.join("\n").trim().to_string();
         let added = caps["verb"].to_lowercase().contains("added");
@@ -418,6 +441,35 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn a_servers_own_emoji_and_markdown_links_do_not_hide_a_change() {
+        let m = json!({
+            "id": "12",
+            "content": "<@&1>\n<:minus:1200000000000000001> **[\"Work History\"](https://steamcommunity.com/sharedfiles/filedetails/?id=3727287885)** has been removed from Core <:core:1200000000000000002>\nSafe to remove midsave."
+        });
+        let a = one(&m);
+        assert_eq!(
+            (a.title.as_str(), a.change, a.collection.as_str()),
+            ("Work History", Change::Removed, "Core")
+        );
+        assert_eq!(a.workshop_id.as_deref(), Some("3727287885"));
+        assert_eq!(a.note, "Safe to remove midsave.");
+        assert_eq!(a.mid_save, MidSave::Safe);
+
+        let m = json!({
+            "id": "13",
+            "content": "> <a:plus:1200000000000000003> \"Colonist Bar Dividers\" has been added to Content\n[Workshop page](<https://steamcommunity.com/sharedfiles/filedetails/?id=3612345678>)\nNot safe to add mid-save."
+        });
+        let a = one(&m);
+        assert_eq!(
+            (a.title.as_str(), a.change, a.collection.as_str()),
+            ("Colonist Bar Dividers", Change::Added, "Content")
+        );
+        assert_eq!(a.workshop_id.as_deref(), Some("3612345678"));
+        assert_eq!(a.note, "Not safe to add mid-save.");
+        assert_eq!(a.mid_save, MidSave::Unsafe);
     }
 
     #[test]
