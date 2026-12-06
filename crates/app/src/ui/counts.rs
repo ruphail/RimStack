@@ -7,6 +7,8 @@ use gpui::{App as Cx, AppContext, Context, Entity, Global};
 pub struct Counts {
     pub behind: usize,
     pub changed_since: usize,
+    /// Changes the modpack made that the load order has not followed.
+    pub pack: usize,
 }
 
 struct Held(Entity<Counts>);

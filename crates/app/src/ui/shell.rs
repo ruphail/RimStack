@@ -193,6 +193,12 @@ impl Shell {
                     .mods
                     .update(cx, |mods, cx| mods.use_list(ids, cx));
             }
+            Go::TakePack(off, on) => {
+                let (off, on) = (off.clone(), on.clone());
+                self.sections
+                    .mods
+                    .update(cx, |mods, cx| mods.take_pack(off, on, cx));
+            }
             Go::Distrust(id) => {
                 let id = *id;
                 self.sections
@@ -347,7 +353,10 @@ impl Render for Shell {
                     in_the_way,
                     list_name,
                     dirty,
-                    behind: super::counts::read(cx).behind,
+                    waiting: {
+                        let counts = super::counts::read(cx);
+                        counts.behind + counts.pack
+                    },
                     running: self.game.read(cx).running(),
                     lists_view: self.lists.clone(),
                     keys: self.bar_keys.clone(),
@@ -426,9 +435,11 @@ fn check_release(cx: &mut Context<Shell>) {
                         shell.release = Some((version.clone(), page.clone()));
                         cx.notify();
                         let running = crate::workspace::build_label();
+                        // This build is the fork with the Modpack card: said, so that the
+                        // authors' release is not installed over it unaware.
                         notices::offer(
                             put(&say!(
-                                "RimStack {} is published; this is {}",
+                                "RimStack {} is published by its authors; this build, {}, is a fork that adds the Modpack card, which that release does not have",
                                 version,
                                 running
                             )),

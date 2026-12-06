@@ -60,7 +60,8 @@ fn pick_section(
 }
 
 /// `in_the_way`: what Play warns of, as `Mods::in_the_way` counts it.
-/// The section whose tab counts the active mods with a newer Workshop version.
+/// The section whose tab counts what waits there: the active mods with a newer Workshop
+/// version, and the changes the modpack made.
 const DOWNLOADS: usize = Section::Downloads as usize;
 
 pub struct TopState {
@@ -70,7 +71,7 @@ pub struct TopState {
     /// The kept list the load order came from, empty when none, and whether it changed since.
     pub list_name: String,
     pub dirty: bool,
-    pub behind: usize,
+    pub waiting: usize,
     pub running: bool,
     pub lists_view: gpui::Entity<super::lists::Lists>,
     pub keys: [gpui::FocusHandle; 2],
@@ -83,7 +84,7 @@ pub fn top_bar(state: TopState, window: &Window, cx: &mut Context<Shell>) -> imp
         in_the_way,
         list_name,
         dirty,
-        behind,
+        waiting,
         running,
         lists_view,
         keys,
@@ -102,8 +103,8 @@ pub fn top_bar(state: TopState, window: &Window, cx: &mut Context<Shell>) -> imp
             theme.medium
         }
     };
-    let badge = (behind > 0).then(|| {
-        let said = behind.to_string();
+    let badge = (waiting > 0).then(|| {
+        let said = waiting.to_string();
         let wide = measure(window, &theme, &said, theme.caption(), theme.semibold);
         (said, theme.tag().max(wide + theme::GAP_SMALL * 2.))
     });
