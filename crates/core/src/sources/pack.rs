@@ -4,6 +4,9 @@
 //! The collections are the truth. Announcements (see [`announce`]) only add the pack author's
 //! words, such as whether a removal is safe in a running save, and stand in for the last look
 //! when there is none yet.
+//!
+//! A change waits on the player until the list as saved holds it or the player declines it:
+//! applying it to a list that is then never saved loses nothing.
 
 pub mod announce;
 pub mod plan;
@@ -14,7 +17,7 @@ use crate::rimworld::workshop;
 use crate::said;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 /// The Progression Modpack's three collections on the Workshop, by ferny: the pack itself
@@ -215,11 +218,11 @@ pub fn fetch(roots: &[String]) -> Result<Pack, Error> {
     walk(roots, &mut children_of, &mut title_of)
 }
 
-/// The last look at the pack, kept between runs.
+/// The last look at the pack and what still waits on the player, kept between runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub pack: Pack,
-    /// Seconds since 1970.
+    /// Seconds since 1970; 0 before the first look.
     pub at: u64,
     /// The newest announcement read, so the next read starts after it.
     #[serde(default)]
@@ -227,6 +230,24 @@ pub struct Snapshot {
     /// Announcements kept so their notes stay beside the changes they explain.
     #[serde(default)]
     pub announcements: Vec<announce::Announcement>,
+    /// The collections `pack` was read from. Other collections are another pack: its first
+    /// look, not a change to this one.
+    #[serde(default)]
+    pub roots: Vec<String>,
+    /// Mods that came into the pack and that the saved list neither holds nor was refused.
+    #[serde(default)]
+    pub fresh: BTreeSet<String>,
+    /// Mods that left the pack while in the saved list, each with the collection it was in:
+    /// their removal is neither saved nor refused.
+    #[serde(default)]
+    pub leaving: BTreeMap<String, String>,
+    /// Mods the player chose to add that are not installed yet: they join the list once
+    /// they are.
+    #[serde(default)]
+    pub awaited: BTreeSet<String>,
+    /// Workshop titles of pack mods that are not installed, as last read.
+    #[serde(default)]
+    pub titles: BTreeMap<String, String>,
 }
 
 impl Snapshot {
@@ -237,6 +258,63 @@ impl Snapshot {
 
     pub fn write(&self, file: &Path) -> Result<(), Error> {
         crate::base::atomic_file::write_json(file, self)
+    }
+
+    /// No look was kept yet: whatever the pack holds is where the player starts from, not a
+    /// change.
+    pub fn is_first(&self) -> bool {
+        self.at == 0
+    }
+
+    /// A whole reading of the pack, `now`: what came in or went out since the last one starts
+    /// to wait on the player. `asking` are announcements not read before, oldest first; the
+    /// collections overrule them. `saved` are the Workshop ids in the list as last saved.
+    pub fn follow(
+        &mut self,
+        now: &Pack,
+        asking: &[announce::Announcement],
+        saved: &HashSet<String>,
+        at: u64,
+    ) {
+        if !self.is_first() {
+            for id in now.members.keys().filter(|id| !self.pack.holds(id)) {
+                self.fresh.insert(id.clone());
+            }
+            let gone = self.pack.members.iter().filter(|(id, _)| !now.holds(id));
+            for (id, collection) in gone {
+                self.leaving.insert(id.clone(), collection.clone());
+            }
+        }
+        for a in asking {
+            let Some(id) = &a.workshop_id else {
+                continue;
+            };
+            match (a.change, now.holds(id)) {
+                (announce::Change::Added, true) => {
+                    self.fresh.insert(id.clone());
+                }
+                (announce::Change::Removed, false) => {
+                    self.leaving.insert(id.clone(), a.collection.clone());
+                }
+                _ => {}
+            }
+        }
+        self.pack = now.clone();
+        self.at = at;
+        self.settle(saved);
+    }
+
+    /// Lets go of what the saved list has since taken up: a new mod it holds, a mod that left
+    /// which it no longer holds. What changes side in the pack stops waiting on its old one.
+    pub fn settle(&mut self, saved: &HashSet<String>) {
+        let pack = &self.pack;
+        self.fresh
+            .retain(|id| pack.holds(id) && !saved.contains(id));
+        self.leaving
+            .retain(|id, _| !pack.holds(id) && saved.contains(id));
+        self.awaited
+            .retain(|id| pack.holds(id) && !saved.contains(id));
+        self.titles.retain(|id, _| pack.holds(id));
     }
 
     /// Keeps the newest `most` announcements, newest last.
@@ -423,12 +501,29 @@ mod tests {
         assert!(walk(&s(&["100"]), &mut partly, &mut titles).is_err());
     }
 
+    fn pack_of(members: &[(&str, &str)]) -> Pack {
+        Pack {
+            members: members
+                .iter()
+                .map(|(i, c)| (i.to_string(), c.to_string()))
+                .collect(),
+            collections: Default::default(),
+        }
+    }
+
+    fn ids(list: &[&str]) -> HashSet<String> {
+        list.iter().map(|x| x.to_string()).collect()
+    }
+
     #[test]
     fn a_snapshot_survives_the_disk_and_remembers_the_newest_announcement() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("pack.json");
         let mut snapshot = Snapshot::default();
         snapshot.pack.members.insert("1".into(), "Core".into());
+        snapshot.fresh.insert("1".into());
+        snapshot.leaving.insert("7".into(), "Core".into());
+        snapshot.awaited.insert("1".into());
         let a = |id: &str| announce::Announcement {
             message_id: id.into(),
             ..announce::Announcement::default()
@@ -440,5 +535,131 @@ mod tests {
         snapshot.write(&file).unwrap();
         assert_eq!(Snapshot::read(&file), Some(snapshot));
         assert_eq!(Snapshot::read(&dir.path().join("none.json")), None);
+    }
+
+    #[test]
+    fn a_look_kept_by_an_earlier_version_is_read_and_nothing_waits_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pack.json");
+        let earlier = r#"{"pack":{"members":{"1":"Core"},"collections":{"100":"Core"}},
+            "at":1796350000,"last_announcement":null,"announcements":[]}"#;
+        std::fs::write(&file, earlier).unwrap();
+        let kept = Snapshot::read(&file).unwrap();
+        assert!(!kept.is_first());
+        assert!(kept.pack.holds("1"));
+        assert!(kept.fresh.is_empty() && kept.leaving.is_empty() && kept.roots.is_empty());
+    }
+
+    #[test]
+    fn the_first_look_is_where_the_player_starts_and_later_ones_tell_what_changed() {
+        let mut kept = Snapshot::default();
+        let saved = ids(&["1", "2"]);
+        kept.follow(
+            &pack_of(&[("1", "Core"), ("2", "Core"), ("3", "Core")]),
+            &[],
+            &saved,
+            10,
+        );
+        assert!(!kept.is_first());
+        assert!(
+            kept.fresh.is_empty(),
+            "3 was left out before RimStack looked"
+        );
+        assert!(kept.leaving.is_empty());
+
+        // 2 leaves, 4 and 5 come in; the saved list already holds 5.
+        let saved = ids(&["1", "2", "5"]);
+        let now = pack_of(&[("1", "Core"), ("3", "Core"), ("4", "Core"), ("5", "Core")]);
+        kept.follow(&now, &[], &saved, 20);
+        assert_eq!(kept.fresh, BTreeSet::from(["4".to_string()]));
+        assert_eq!(kept.leaving.get("2").map(String::as_str), Some("Core"));
+        assert_eq!(kept.at, 20);
+    }
+
+    #[test]
+    fn a_change_waits_until_the_saved_list_holds_it_however_many_looks_pass() {
+        let mut kept = Snapshot::default();
+        kept.follow(
+            &pack_of(&[("1", "Core"), ("2", "Core")]),
+            &[],
+            &ids(&["1", "2"]),
+            10,
+        );
+        let now = pack_of(&[("1", "Core"), ("4", "Core")]);
+        kept.follow(&now, &[], &ids(&["1", "2"]), 20);
+        // Applied in the window but never saved: the saved list is as it was.
+        kept.follow(&now, &[], &ids(&["1", "2"]), 30);
+        kept.settle(&ids(&["1", "2"]));
+        assert!(kept.fresh.contains("4") && kept.leaving.contains_key("2"));
+        // Saved.
+        kept.settle(&ids(&["1", "4"]));
+        assert!(kept.fresh.is_empty() && kept.leaving.is_empty());
+        // Deactivated by hand later: the player's own choice, not a change to ask about.
+        kept.follow(&now, &[], &ids(&["1"]), 40);
+        assert!(kept.fresh.is_empty());
+    }
+
+    #[test]
+    fn a_mod_that_comes_back_or_leaves_again_stops_waiting_on_its_old_side() {
+        let mut kept = Snapshot::default();
+        kept.follow(
+            &pack_of(&[("1", "Core"), ("2", "Core")]),
+            &[],
+            &ids(&["1", "2"]),
+            10,
+        );
+        kept.follow(&pack_of(&[("1", "Core")]), &[], &ids(&["1", "2"]), 20);
+        assert!(kept.leaving.contains_key("2"));
+        kept.follow(
+            &pack_of(&[("1", "Core"), ("2", "Core")]),
+            &[],
+            &ids(&["1", "2"]),
+            30,
+        );
+        assert!(kept.leaving.is_empty() && kept.fresh.is_empty());
+        // 3 comes in, is awaited, then leaves before it was ever installed.
+        kept.follow(
+            &pack_of(&[("1", "Core"), ("2", "Core"), ("3", "Core")]),
+            &[],
+            &ids(&["1", "2"]),
+            40,
+        );
+        kept.awaited.insert("3".into());
+        kept.titles.insert("3".into(), "Three".into());
+        kept.follow(
+            &pack_of(&[("1", "Core"), ("2", "Core")]),
+            &[],
+            &ids(&["1", "2"]),
+            50,
+        );
+        assert!(kept.fresh.is_empty() && kept.awaited.is_empty() && kept.titles.is_empty());
+        assert!(kept.leaving.is_empty(), "it was never in the saved list");
+    }
+
+    #[test]
+    fn announcements_ask_only_where_the_collections_agree() {
+        let said = |id: &str, change| announce::Announcement {
+            message_id: id.into(),
+            change,
+            workshop_id: Some(id.into()),
+            collection: "Core".into(),
+            ..announce::Announcement::default()
+        };
+        let mut kept = Snapshot::default();
+        let now = pack_of(&[("1", "Core"), ("3", "Core"), ("6", "Core")]);
+        let asking = [
+            // Added and in the pack, not in the list: asks.
+            said("3", announce::Change::Added),
+            // Removed and out of the pack, still in the list: asks, even on a first look.
+            said("2", announce::Change::Removed),
+            // Said removed, yet the collection holds it; said added, yet it does not.
+            said("6", announce::Change::Removed),
+            said("9", announce::Change::Added),
+            // Removed, and the list never held it.
+            said("8", announce::Change::Removed),
+        ];
+        kept.follow(&now, &asking, &ids(&["1", "2", "6"]), 10);
+        assert_eq!(kept.fresh, BTreeSet::from(["3".to_string()]));
+        assert_eq!(kept.leaving.keys().collect::<Vec<_>>(), vec!["2"]);
     }
 }
