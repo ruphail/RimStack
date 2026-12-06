@@ -149,7 +149,23 @@ fn opened(
     WindowHandle<Shell>,
     Entity<Downloads>,
 ) {
+    opened_with(text_scale, window, |_| {})
+}
+
+/// As `opened`, once `prepare` has changed the made-up install under its root.
+#[cfg(target_os = "linux")]
+fn opened_with(
+    text_scale: f32,
+    window: &dyn Fn(&Theme) -> Size<Pixels>,
+    prepare: impl FnOnce(&std::path::Path),
+) -> (
+    tempfile::TempDir,
+    HeadlessAppContext,
+    WindowHandle<Shell>,
+    Entity<Downloads>,
+) {
     let (tmp, app) = made_up();
+    prepare(tmp.path());
     let text = crate::ui::made_up::text_system();
     let mut cx = HeadlessAppContext::with_asset_source(text, Arc::new(crate::ui::assets::Assets));
     let options = Options {
@@ -240,6 +256,154 @@ fn the_made_up_install_shows_its_updates_changes_and_list_and_the_tab_counts_the
         .update(|cx| shell.read(cx).map(|shell| shell.behind(cx)))
         .unwrap();
     assert_eq!(behind, 2, "the Downloads tab counts the active mods behind");
+}
+
+/// The pack as an earlier look kept it: Alpha is in it and in the list; Beta left it; Delta came
+/// in and is installed; one more came in that is not installed; Epsilon was left out of the list
+/// before. Gamma, in the list, is the player's own.
+#[cfg(target_os = "linux")]
+fn a_kept_pack(root: &std::path::Path) {
+    use rimstack_core::sources::pack::{PROGRESSION, Pack, Snapshot};
+    let text = |s: &&str| s.to_string();
+    let members = [
+        ("3000000001", "Core"),
+        ("3000000004", "Core"),
+        ("3200000001", "Content"),
+        ("3100000009", "Content"),
+    ];
+    let kept = Snapshot {
+        pack: Pack {
+            members: members
+                .iter()
+                .map(|(id, collection)| (id.to_string(), collection.to_string()))
+                .collect(),
+            collections: Default::default(),
+        },
+        at: 10,
+        roots: PROGRESSION.iter().map(text).collect(),
+        fresh: ["3000000004", "3100000009"].iter().map(text).collect(),
+        leaving: [("3000000002".to_string(), "Core".to_string())].into(),
+        titles: [("3100000009".to_string(), "Not Yet Here".to_string())].into(),
+        ..Snapshot::default()
+    };
+    kept.write(&root.join("data/RimStack/pack.json")).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_packs_changes_are_made_from_the_card_in_one_step_and_a_missing_mod_is_asked_for() {
+    use rimstack_core::sources::pack::plan::Why;
+    let first = |_: &Theme| size(crate::ui::WINDOW.0, crate::ui::WINDOW.1);
+    let (tmp, mut cx, shell, downloads) = opened_with(1.0, &first, a_kept_pack);
+    let wait = |cx: &mut HeadlessAppContext, what: &str, done: &dyn Fn(&gpui::App) -> bool| {
+        let started = Instant::now();
+        while !cx.update(|cx| done(cx)) {
+            assert!(started.elapsed() < Duration::from_secs(20), "{what}");
+            crate::ui::made_up::step(cx);
+        }
+    };
+    wait(&mut cx, "the pack was not looked at", &|cx| {
+        downloads.read(cx).pack_shown().is_some()
+    });
+    let shown = |cx: &mut HeadlessAppContext| -> Vec<(String, Why, bool, bool)> {
+        cx.update(|cx| downloads.read(cx).pack_shown().unwrap_or_default())
+    };
+    let row =
+        |id: &str, why: Why, ticked: bool, awaited: bool| (id.to_string(), why, ticked, awaited);
+    assert_eq!(
+        shown(&mut cx),
+        vec![
+            row("3000000002", Why::LeftThePack, true, false),
+            row("3100000009", Why::NewInPack, true, false),
+            row("3000000004", Why::NewInPack, true, false),
+            row("3200000001", Why::NotInYourList, false, false),
+            row("3000000003", Why::NotInPack, false, false),
+        ]
+    );
+    let waiting = |cx: &mut HeadlessAppContext| cx.update(|cx| crate::ui::counts::read(cx).pack);
+    assert_eq!(
+        waiting(&mut cx),
+        3,
+        "the other tabs are told of the changes"
+    );
+    let before = cx.update(|cx| crate::ui::app(cx).session().current().to_vec());
+    assert!(before.contains(&"fixture.workshop1".to_string()));
+
+    // Epsilon is ticked too, among those only shown; then everything is applied.
+    cx.update(|cx| downloads.update(cx, |d, cx| d.tick_in_pack("3200000001", true, cx)));
+    cx.update(|cx| downloads.update(cx, |d, cx| d.apply_pack(cx)));
+    wait(&mut cx, "the load order did not take the change", &|cx| {
+        let now = crate::ui::app(cx).session().current().to_vec();
+        now.contains(&"fixture.workshop3".to_string())
+    });
+    let now = cx.update(|cx| crate::ui::app(cx).session().current().to_vec());
+    let holds = |id: &str| now.contains(&id.to_string());
+    assert!(!holds("fixture.workshop1"), "Beta left the list");
+    assert!(holds("fixture.workshop3") && holds("fixture.steamcmd0"));
+    assert!(holds("fixture.workshop0") && holds("fixture.workshop2"));
+    assert_eq!(now.len(), before.len() + 1);
+    let named = [
+        "fixture.workshop1",
+        "fixture.workshop3",
+        "fixture.steamcmd0",
+    ];
+    let others = |list: &[String]| -> Vec<String> {
+        let kept = list.iter().filter(|id| !named.contains(&id.as_str()));
+        kept.cloned().collect()
+    };
+    assert_eq!(others(&now), others(&before), "no other mod moved");
+    assert!(cx.update(|cx| crate::ui::app(cx).session().is_dirty()));
+
+    // The mod that is not installed is on the download list and asked for; it stays on the
+    // card as awaited, and what was done has left it.
+    let listed = cx.update(|cx| crate::ui::app(cx).listed_ids());
+    assert!(listed.contains(&"3100000009".to_string()), "{listed:?}");
+    wait(&mut cx, "the download was not asked about", &|cx| {
+        prompt::shown(cx).is_some()
+    });
+    assert_eq!(
+        shown(&mut cx),
+        vec![
+            row("3100000009", Why::NewInPack, true, true),
+            row("3000000003", Why::NotInPack, false, false),
+        ]
+    );
+    assert_eq!(waiting(&mut cx), 1);
+    let tab = cx
+        .update(|cx| shell.read(cx).map(|shell| shell.behind(cx)))
+        .unwrap();
+    assert_eq!(
+        tab, 2,
+        "the updates are counted apart from the pack's changes"
+    );
+
+    // The mod arrives in the game's Mods folder, as SteamCMD leaves it or Steam and a link
+    // do: it joins the load order with nothing more asked, and the card is done with it.
+    let folder = tmp.path().join("fx/game/Mods/3100000009");
+    std::fs::create_dir_all(folder.join("About")).unwrap();
+    let about = "<ModMetaData><packageId>Late.Arrival</packageId><name>Not Yet Here</name><supportedVersions><li>1.6</li></supportedVersions></ModMetaData>";
+    std::fs::write(folder.join("About/About.xml"), about).unwrap();
+    let with_it = now.len() + 1;
+    cx.update(|cx| crate::ui::app(cx).rescan_soon());
+    wait(
+        &mut cx,
+        "the mod that arrived did not join the list",
+        &|cx| {
+            let now = crate::ui::app(cx).session().current().to_vec();
+            now.contains(&"late.arrival".to_string())
+        },
+    );
+    let now = cx.update(|cx| crate::ui::app(cx).session().current().to_vec());
+    assert_eq!(now.len(), with_it);
+    wait(
+        &mut cx,
+        "the card still shows the mod that arrived",
+        &|cx| {
+            let shown = downloads.read(cx).pack_shown().unwrap_or_default();
+            shown.iter().all(|row| row.0 != "3100000009")
+        },
+    );
+    assert_eq!(waiting(&mut cx), 0);
 }
 
 #[cfg(target_os = "linux")]

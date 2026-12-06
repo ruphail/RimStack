@@ -1,17 +1,18 @@
 //! The Modpack card: what changed in the pack the player follows, ticked as it should be,
-//! with the pack author's note beside each. Apply changes the list inside RimStack only; Save
-//! still writes it.
+//! with the pack author's note beside each. Apply makes the ticked changes in the load order
+//! inside RimStack only, each mod placed as one activated by hand is; Save still writes it.
 
 use super::Downloads;
 use super::screen::text_fill;
 use crate::ui::card::Card;
 use crate::ui::controls::Toggle;
 use crate::ui::field::Field;
+use crate::ui::navigate::{self, Go};
 use crate::ui::text_field::TextField;
 use crate::ui::theme::{self, Theme};
 use crate::ui::widgets::{Btn, Chip, TextSized, btn_width, label};
 use crate::words::put;
-use crate::workspace::pack::{Look, Setup};
+use crate::workspace::pack::{Applied, From, Look, Setup};
 use gpui::{
     AnyElement, AppContext, Context, Entity, IntoElement, ParentElement, Pixels, Styled, Window,
     div, prelude::FluentBuilder,
@@ -19,9 +20,9 @@ use gpui::{
 use rimstack_core::base::error::Error;
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::sources::pack::announce::MidSave;
-use rimstack_core::sources::pack::plan::{Proposal, Why};
+use rimstack_core::sources::pack::plan::{self, Proposal, Why};
 use rimstack_core::{say, say_n};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Mods in the pack but not in the list are shown this many at first.
 const FIRST_REST: usize = 5;
@@ -31,17 +32,27 @@ const EVERY: u64 = 30 * 60;
 
 pub(super) struct PackCard {
     busy: bool,
-    /// Seconds since 1970 of the last look asked.
+    /// A look asked for while one ran: taken once that one is done.
+    again: Option<From>,
+    /// Seconds since 1970 of the last look asked of Steam.
     asked_at: u64,
     look: Option<Result<Look, Error>>,
-    chosen: HashSet<String>,
+    /// Why Steam could not be asked at the last look, while an earlier look stays shown.
+    problem: Option<Sentence>,
+    /// The player's own ticks, where they differ from how a proposal starts; kept from one
+    /// look to the next.
+    ticks: HashMap<String, bool>,
+    /// How many changes the last notice told of, so the same ones are told once.
+    told: usize,
     rest_open: bool,
+    outside_open: bool,
     setup_open: bool,
     collections: Entity<TextField>,
     channel: Entity<TextField>,
     token: Entity<TextField>,
     token_kept: bool,
-    said: Option<Sentence>,
+    /// What the last thing done answered, a line each.
+    said: Vec<Sentence>,
 }
 
 impl PackCard {
@@ -55,117 +66,260 @@ impl PackCard {
         token.update(cx, |t, _| t.set_masked(true));
         Self {
             busy: false,
+            again: None,
             asked_at: 0,
             look: None,
-            chosen: HashSet::new(),
+            problem: None,
+            ticks: HashMap::new(),
+            told: 0,
             rest_open: false,
+            outside_open: false,
             setup_open: false,
             collections: field(cx),
             channel: field(cx),
             token,
             token_kept: false,
-            said: None,
+            said: Vec::new(),
         }
+    }
+
+    fn ticked(&self, p: &Proposal) -> bool {
+        self.ticks.get(&p.workshop_id).copied().unwrap_or(p.chosen)
+    }
+
+    fn chosen(&self, look: &Look) -> HashSet<String> {
+        let ticked = look.proposals.iter().filter(|p| self.ticked(p));
+        ticked.map(|p| p.workshop_id.clone()).collect()
     }
 }
 
 impl Downloads {
-    pub(super) fn check_pack(&mut self, cx: &mut Context<Self>) {
-        if self.pack.busy || self.demo {
+    /// The first look: at Steam, or only at what was kept of the last look where the program
+    /// does not ask the network by itself.
+    pub(super) fn start_pack(&mut self, cx: &mut Context<Self>) {
+        let from = match super::super::app(cx).pack_by_itself() {
+            true => From::Steam,
+            false => From::Kept,
+        };
+        self.check_pack(from, cx);
+    }
+
+    pub(super) fn check_pack(&mut self, from: From, cx: &mut Context<Self>) {
+        if self.demo {
+            return;
+        }
+        if self.pack.busy {
+            // Steam asked for while only the disk is looked at must not be lost.
+            if self.pack.again != Some(From::Steam) {
+                self.pack.again = Some(from);
+            }
             return;
         }
         self.pack.busy = true;
-        self.pack.asked_at = crate::workspace::now_secs();
-        self.pack.said = None;
+        if from == From::Steam {
+            self.pack.asked_at = crate::workspace::now_secs();
+            self.pack.said.clear();
+        }
         let app = super::super::app(cx);
         crate::jobs::run(
             "modpack",
             cx,
-            move || app.look_at_pack(),
-            |downloads, look, cx| {
-                let pack = &mut downloads.pack;
-                pack.busy = false;
-                pack.chosen = match &look {
-                    Ok(look) => look
-                        .proposals
-                        .iter()
-                        .filter(|p| p.chosen)
-                        .map(|p| p.workshop_id.clone())
-                        .collect(),
-                    Err(_) => HashSet::new(),
-                };
-                pack.look = Some(look);
+            move || app.look_at_pack(from),
+            move |downloads, look, cx| {
+                downloads.pack.busy = false;
+                downloads.pack_looked(from, look, cx);
+                if let Some(from) = downloads.pack.again.take() {
+                    downloads.check_pack(from, cx);
+                }
                 cx.notify();
             },
         );
         cx.notify();
     }
 
-    /// Looks again every half hour, unless changes wait to be reviewed: a new look would undo
-    /// the player's ticks.
+    fn pack_looked(&mut self, from: From, look: Result<Look, Error>, cx: &mut Context<Self>) {
+        let look = match (look, from) {
+            // A look at the disk alone that fails says nothing new: what Steam last said stays.
+            (Err(_), From::Kept) => return,
+            // Steam could not be asked: what was last found stays, and the first time the
+            // pack as last read is looked at instead.
+            (Err(e), From::Steam) => {
+                self.pack.problem = Some(e.sentence().clone());
+                if !matches!(self.pack.look, Some(Ok(_))) {
+                    if self.pack.look.is_none() {
+                        self.pack.again.get_or_insert(From::Kept);
+                    }
+                    self.pack.look = Some(Err(e));
+                }
+                return;
+            }
+            (look, From::Steam) => {
+                self.pack.problem = None;
+                look
+            }
+            (look, From::Kept) => look,
+        };
+        if let Ok(look) = &look {
+            let proposed = |id: &String| look.proposals.iter().any(|p| p.workshop_id == *id);
+            self.pack.ticks.retain(|id, _| proposed(id));
+            if !look.arrived.is_empty() {
+                let count = look.arrived.len();
+                navigate::go(Go::TakePack(Vec::new(), look.arrived.clone()), cx);
+                self.pack.said = vec![say_n!(
+                    count,
+                    "{} mod you chose is installed now and joined the load order; Save writes it to the game.",
+                    "{} mods you chose are installed now and joined the load order; Save writes it to the game."
+                )];
+            }
+        }
+        self.pack.look = Some(look);
+        self.tell_pack(cx);
+    }
+
+    /// The changes that wait, counted where the other tabs show them, and told once in a
+    /// notice when there are more than were told before.
+    fn tell_pack(&mut self, cx: &mut Context<Self>) {
+        let asked = match &self.pack.look {
+            Some(Ok(look)) => look.asked(),
+            _ => 0,
+        };
+        crate::ui::counts::change(cx, |counts| counts.pack = asked);
+        if asked > self.pack.told {
+            let said = say_n!(
+                asked,
+                "The modpack changed: {} change to look over",
+                "The modpack changed: {} changes to look over"
+            );
+            crate::ui::notices::offer(
+                put(&said),
+                put(&say!("Show")),
+                |_, cx| navigate::go(Go::Section(crate::ui::section::Section::Downloads), cx),
+                cx,
+            );
+        }
+        self.pack.told = asked;
+    }
+
+    /// Looks again every half hour. The player's ticks are kept from one look to the next.
     pub(super) fn pack_tick(&mut self, cx: &mut Context<Self>) {
-        let waiting = matches!(&self.pack.look, Some(Ok(look)) if look.proposals.iter().any(|p| p.why != Why::NotInYourList));
         let due = crate::workspace::now_secs().saturating_sub(self.pack.asked_at) >= EVERY;
-        if due && !waiting && !self.pack.setup_open {
-            self.check_pack(cx);
+        let by_itself = super::super::app(cx).pack_by_itself();
+        if by_itself && due && !self.pack.busy && !self.pack.setup_open {
+            self.check_pack(From::Steam, cx);
+        }
+    }
+
+    /// The mod folders changed: what is installed is looked at again, without asking Steam,
+    /// so a mod chosen earlier joins the list as soon as it is there.
+    pub(super) fn pack_disk_changed(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.pack.look, Some(Ok(_))) {
+            self.check_pack(From::Kept, cx);
         }
     }
 
     fn choose_in_pack(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
-        match on {
-            true => self.pack.chosen.insert(id.to_string()),
-            false => self.pack.chosen.remove(id),
-        };
+        self.pack.ticks.insert(id.to_string(), on);
         cx.notify();
     }
 
-    fn apply_pack(&mut self, cx: &mut Context<Self>) {
+    /// Settles what is shown: what is kept of it is written off the window's thread, and the
+    /// load order is changed once that is done.
+    pub(super) fn apply_pack(&mut self, cx: &mut Context<Self>) {
         let Some(Ok(look)) = &self.pack.look else {
             return;
         };
-        let app = super::super::app(cx);
-        match app.apply_pack(look, &self.pack.chosen) {
-            Ok(applied) => {
-                if let Some(list) = applied.list {
-                    crate::ui::navigate::go(crate::ui::navigate::Go::TakeList(list), cx);
-                }
-                // Nothing is subscribed to or downloaded from here: the download list asks.
-                let (on, off) = (applied.activated, applied.deactivated);
-                self.pack.said = Some(match applied.to_download.len() {
-                    0 => say!(
-                        "{} activated, {} deactivated. Sort the load order, then Save.",
-                        on,
-                        off
-                    ),
-                    n => say!(
-                        "{} activated, {} deactivated, {} put on the download list: subscribe to them or download them with SteamCMD there, and the next look offers them again once they are in. Sort the load order, then Save.",
-                        on,
-                        off,
-                        n
-                    ),
-                });
-                self.pack.look = None;
-                self.pack.chosen.clear();
-            }
-            Err(e) => self.pack.said = Some(e.sentence().clone()),
+        if self.pack.busy {
+            return;
         }
+        let chosen = self.pack.chosen(look);
+        let look = look.clone();
+        self.pack.busy = true;
+        let app = super::super::app(cx);
+        crate::jobs::run(
+            "modpack applied",
+            cx,
+            move || (app.apply_pack(&look, &chosen), chosen),
+            |downloads, (applied, chosen), cx| {
+                downloads.pack.busy = false;
+                match applied {
+                    Ok(applied) => downloads.pack_applied(applied, &chosen, cx),
+                    Err(e) => downloads.pack.said = vec![e.sentence().clone()],
+                }
+                if let Some(from) = downloads.pack.again.take() {
+                    downloads.check_pack(from, cx);
+                }
+                cx.notify();
+            },
+        );
         cx.notify();
     }
 
+    fn pack_applied(&mut self, applied: Applied, chosen: &HashSet<String>, cx: &mut Context<Self>) {
+        let (on, off) = (applied.on.len(), applied.off.len());
+        let (to_download, declined) = (applied.to_download.len(), applied.declined);
+        if on + off > 0 {
+            navigate::go(Go::TakePack(applied.off, applied.on), cx);
+        }
+        let mut said = Vec::new();
+        if on + off > 0 {
+            said.push(say!(
+                "{} activated, {} deactivated; Save writes it to the game.",
+                on,
+                off
+            ));
+        }
+        if to_download > 0 {
+            said.push(say_n!(
+                to_download,
+                "{} mod put on the download list: it joins the load order once it is installed.",
+                "{} mods put on the download list: they join the load order once they are installed."
+            ));
+        }
+        if declined > 0 {
+            said.push(say_n!(
+                declined,
+                "{} change declined: it is not asked again.",
+                "{} changes declined: they are not asked again."
+            ));
+        }
+        self.pack.said = said;
+        if let Some(Ok(look)) = &mut self.pack.look {
+            look.proposals = plan::after(std::mem::take(&mut look.proposals), chosen);
+        }
+        self.pack.ticks.clear();
+        self.tell_pack(cx);
+        if to_download > 0 {
+            // Each step is asked first, as the download list asks it; where this system can
+            // only subscribe, the download list offers that.
+            let action = self.list.action.clone();
+            if action.download {
+                navigate::go(Go::DownloadListed, cx);
+            } else if action.install_steamcmd {
+                navigate::go(Go::InstallSteamcmd, cx);
+            }
+        }
+    }
+
+    /// The setup and whether a token is kept are read off the window's thread: the system's
+    /// credential store can take its time.
     fn open_pack_setup(&mut self, cx: &mut Context<Self>) {
         let app = super::super::app(cx);
-        let setup = app.pack_setup();
-        self.pack.token_kept = app.discord_token_kept();
-        let (collections, channel) = (setup.collections.join(" "), setup.discord_channel);
-        self.pack
-            .collections
-            .update(cx, |f, cx| f.set_text(&collections, cx));
-        self.pack
-            .channel
-            .update(cx, |f, cx| f.set_text(&channel, cx));
-        self.pack.token.update(cx, |f, cx| f.set_text("", cx));
-        self.pack.setup_open = true;
-        cx.notify();
+        crate::jobs::run(
+            "modpack setup read",
+            cx,
+            move || (app.pack_setup(), app.discord_token_kept()),
+            |downloads, (setup, token_kept), cx| {
+                let pack = &mut downloads.pack;
+                pack.token_kept = token_kept;
+                let (collections, channel) = (setup.collections.join(" "), setup.discord_channel);
+                pack.collections
+                    .update(cx, |f, cx| f.set_text(&collections, cx));
+                pack.channel.update(cx, |f, cx| f.set_text(&channel, cx));
+                pack.token.update(cx, |f, cx| f.set_text("", cx));
+                pack.setup_open = true;
+                cx.notify();
+            },
+        );
     }
 
     fn save_pack_setup(&mut self, cx: &mut Context<Self>) {
@@ -183,25 +337,32 @@ impl Downloads {
             discord_channel: self.pack.channel.read(cx).text().trim().to_string(),
         };
         let token = self.pack.token.read(cx).text().trim().to_string();
-        let mut problem = app
-            .set_pack_setup(&setup)
-            .err()
-            .map(|e| e.sentence().clone());
-        if !token.is_empty() {
-            problem = problem.or(app.set_discord_token(&token).err());
-        }
-        if setup.discord_channel.is_empty() && self.pack.token_kept {
-            problem = problem.or(app.set_discord_token("").err());
-        }
         self.pack.token.update(cx, |f, cx| f.set_text("", cx));
-        match problem {
-            Some(problem) => self.pack.said = Some(problem),
-            None => {
-                self.pack.setup_open = false;
-                self.check_pack(cx);
-            }
-        }
-        cx.notify();
+        let forget = setup.discord_channel.is_empty() && self.pack.token_kept;
+        crate::jobs::run(
+            "modpack setup written",
+            cx,
+            move || {
+                let written = app.set_pack_setup(&setup);
+                let mut problem = written.err().map(|e| e.sentence().clone());
+                if !token.is_empty() {
+                    problem = problem.or(app.set_discord_token(&token).err());
+                } else if forget {
+                    problem = problem.or(app.set_discord_token("").err());
+                }
+                problem
+            },
+            |downloads, problem, cx| {
+                match problem {
+                    Some(problem) => downloads.pack.said = vec![problem],
+                    None => {
+                        downloads.pack.setup_open = false;
+                        downloads.check_pack(From::Steam, cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn pack_row(
@@ -213,7 +374,7 @@ impl Downloads {
     ) -> AnyElement {
         let c = &theme.colours;
         let id = p.workshop_id.clone();
-        let on = self.pack.chosen.contains(&id);
+        let on = self.pack.ticked(p);
         let title = p.title.clone().unwrap_or_else(|| id.clone());
         let link = format!("https://steamcommunity.com/sharedfiles/filedetails/?id={id}");
         let mid_save = match p.mid_save() {
@@ -227,6 +388,7 @@ impl Downloads {
             .map(|a| a.note.clone())
             .filter(|n| !n.is_empty());
         let flip = cx.listener(move |d, on: &bool, _, cx| d.choose_in_pack(&id, *on, cx));
+        let missing = p.adds() && !p.installed;
         let head = div()
             .flex()
             .items_center()
@@ -237,8 +399,20 @@ impl Downloads {
                     .on_flip(move |on, window, cx| flip(&on, window, cx)),
             )
             .child(text_fill(theme, theme.body(), c.ink, title.clone()))
-            .child(Chip::new(p.collection.clone()))
-            .when(p.adds() && !p.installed, |d| {
+            .when(!p.collection.is_empty(), |d| {
+                d.child(Chip::new(p.collection.clone()))
+            })
+            .when(missing && p.awaited, |d| {
+                d.child(
+                    Chip::new(put(&say!("On the download list")))
+                        .tone(c.ok)
+                        .icon("clock")
+                        .tip(put(&say!(
+                            "It joins the load order by itself once it is installed, whether SteamCMD downloads it from the download list or Steam does."
+                        ))),
+                )
+            })
+            .when(missing && !p.awaited, |d| {
                 d.child(
                     Chip::new(put(&say!("Not installed")))
                         .tone(c.warn)
@@ -272,11 +446,13 @@ impl Downloads {
             .into_any_element()
     }
 
+    /// A group's heading with how many it holds, then the first `shown` of its rows.
     fn pack_group(
         &self,
         theme: &Theme,
         heading: Sentence,
         rows: &[(usize, &Proposal)],
+        shown: usize,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let c = &theme.colours;
@@ -294,7 +470,8 @@ impl Downloads {
                 .child(label(theme, theme.small(), c.ink3, rows.len().to_string()))
                 .into_any_element(),
         ];
-        body.extend(rows.iter().map(|(at, p)| self.pack_row(theme, *at, p, cx)));
+        let shown = rows.iter().take(shown);
+        body.extend(shown.map(|(at, p)| self.pack_row(theme, *at, p, cx)));
         body
     }
 
@@ -384,27 +561,25 @@ impl Downloads {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = &theme.colours;
+        let line = |text: String| {
+            div()
+                .sized_text(theme, theme.small())
+                .text_color(c.ink2)
+                .child(text)
+                .into_any_element()
+        };
         let mut actions: (Vec<AnyElement>, Pixels) = (Vec::new(), Pixels::ZERO);
         let mut body: Vec<AnyElement> = Vec::new();
-        let mut note = match self.pack.said {
-            Some(_) => String::new(),
-            None => put(&say!("Never checked")),
+        let mut note = match self.pack.said.is_empty() {
+            false => String::new(),
+            true => put(&say!("Never checked")),
         };
-        let ticked = self.pack.chosen.len();
-        if let Some(said) = &self.pack.said {
-            body.push(
-                div()
-                    .sized_text(theme, theme.small())
-                    .text_color(c.ink2)
-                    .child(put(said))
-                    .into_any_element(),
-            );
-        }
+        body.extend(self.pack.said.iter().map(|said| line(put(said))));
         if self.pack.setup_open {
             body.extend(self.pack_setup_body(theme, window, cx));
         } else {
             match &self.pack.look {
-                _ if self.pack.busy => note = put(&say!("Asking Steam…")),
+                None if self.pack.busy => note = put(&say!("Asking Steam…")),
                 None => {}
                 Some(Err(e)) => {
                     note = put(&say!("Not checked"));
@@ -416,14 +591,23 @@ impl Downloads {
                     );
                 }
                 Some(Ok(look)) => {
-                    let wanted = look
-                        .proposals
-                        .iter()
-                        .filter(|p| p.why != Why::NotInYourList)
-                        .count();
-                    note = match wanted {
-                        0 => put(&say!("Up to date")),
-                        n => put(&say_n!(n, "{} change", "{} changes")),
+                    let asked = look.asked();
+                    if let Some(problem) = &self.pack.problem {
+                        body.push(
+                            Chip::new(put(problem))
+                                .tone(c.err)
+                                .icon("circle-alert")
+                                .into_any_element(),
+                        );
+                    }
+                    note = match (self.pack.busy, asked) {
+                        (true, _) => put(&say!("Asking Steam…")),
+                        (false, 0) => put(&say_n!(
+                            look.members,
+                            "Up to date: {} mod in the pack",
+                            "Up to date: {} mods in the pack"
+                        )),
+                        (false, n) => put(&say_n!(n, "{} change", "{} changes")),
                     };
                     if let Some(problem) = &look.discord_problem {
                         body.push(
@@ -434,13 +618,9 @@ impl Downloads {
                         );
                     }
                     if look.first {
-                        body.push(
-                            div()
-                                .sized_text(theme, theme.small())
-                                .text_color(c.ink2)
-                                .child(put(&say!("A first look: only changes announced in the past week are ticked. Later looks compare with this one.")))
-                                .into_any_element(),
-                        );
+                        body.push(line(put(&say!(
+                            "A first look: the pack as it is now is where you start from. What it adds or drops from here on is ticked for you; what your list already differs by is only shown below."
+                        ))));
                     }
                     let of = |why: Why| -> Vec<(usize, &Proposal)> {
                         look.proposals
@@ -449,16 +629,19 @@ impl Downloads {
                             .filter(|(_, p)| p.why == why)
                             .collect()
                     };
+                    let (left, new) = (of(Why::LeftThePack), of(Why::NewInPack));
                     body.extend(self.pack_group(
                         theme,
                         say!("Left the pack"),
-                        &of(Why::LeftThePack),
+                        &left,
+                        left.len(),
                         cx,
                     ));
                     body.extend(self.pack_group(
                         theme,
                         say!("New in the pack"),
-                        &of(Why::NewInPack),
+                        &new,
+                        new.len(),
                         cx,
                     ));
                     let rest = of(Why::NotInYourList);
@@ -469,7 +652,8 @@ impl Downloads {
                     body.extend(self.pack_group(
                         theme,
                         say!("In the pack, not in your list"),
-                        &rest[..shown],
+                        &rest,
+                        shown,
                         cx,
                     ));
                     if rest.len() > FIRST_REST {
@@ -485,16 +669,54 @@ impl Downloads {
                             },
                         ));
                     }
-                    let apply = put(&say!("Apply"));
-                    actions.1 += btn_width(window, theme, &apply, true, false);
-                    actions.0.push(
-                        Btn::new("pack-apply", apply)
-                            .icon("check")
-                            .tip(put(&say!("Changes the load order inside RimStack, and puts the mods not installed on the download list. Nothing reaches the game before Save.")))
-                            .primary_if(ticked > 0)
-                            .on_click(cx.listener(|d, _, _, cx| d.apply_pack(cx)))
-                            .into_any_element(),
-                    );
+                    // The player's own Workshop mods: folded until asked for, never ticked.
+                    let outside = of(Why::NotInPack);
+                    let shown = match self.pack.outside_open {
+                        true => outside.len(),
+                        false => 0,
+                    };
+                    body.extend(self.pack_group(
+                        theme,
+                        say!("In your list, not in the pack"),
+                        &outside,
+                        shown,
+                        cx,
+                    ));
+                    if !outside.is_empty() {
+                        if self.pack.outside_open {
+                            body.push(line(put(&say!(
+                                "Workshop mods in your list that the pack does not hold: your own additions, or mods that left the pack before RimStack looked. They stay unless you tick them."
+                            ))));
+                        }
+                        let said = match self.pack.outside_open {
+                            true => put(&say!("Hide")),
+                            false => put(&say!("Show")),
+                        };
+                        let toggle = cx.listener(|d, _, _, cx| {
+                            d.pack.outside_open = !d.pack.outside_open;
+                            cx.notify();
+                        });
+                        let button = Btn::new("pack-outside-more", said).on_click(toggle);
+                        body.push(div().flex().child(button).into_any_element());
+                    }
+                    let ticked = look
+                        .proposals
+                        .iter()
+                        .filter(|p| self.pack.ticked(p))
+                        .count();
+                    if asked > 0 || ticked > 0 {
+                        let apply = put(&say!("Apply"));
+                        actions.1 += btn_width(window, theme, &apply, true, false);
+                        actions.0.push(
+                            Btn::new("pack-apply", apply)
+                                .icon("check")
+                                .tip(put(&say!("Makes the ticked changes in the load order, each mod placed where its category and rules put it, and puts a ticked mod that is not installed on the download list. Changes left unticked are not asked again. Nothing reaches the game before Save.")))
+                                .primary_if(ticked > 0)
+                                .enabled(!self.pack.busy)
+                                .on_click(cx.listener(|d, _, _, cx| d.apply_pack(cx)))
+                                .into_any_element(),
+                        );
+                    }
                 }
             }
             let check = put(&say!("Check now"));
@@ -504,7 +726,7 @@ impl Downloads {
                     .icon("refresh-cw")
                     .primary_if(self.pack.look.is_none())
                     .enabled(!self.pack.busy)
-                    .on_click(cx.listener(|d, _, _, cx| d.check_pack(cx)))
+                    .on_click(cx.listener(|d, _, _, cx| d.check_pack(From::Steam, cx)))
                     .into_any_element(),
             );
             let setup = put(&say!("Set up"));
@@ -524,5 +746,22 @@ impl Downloads {
             .body(body)
             .render(theme, Some((width, window)))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+impl Downloads {
+    /// Each proposal shown: its Workshop id, why, whether it is ticked and awaited. `None`
+    /// until a look has come back.
+    pub(super) fn pack_shown(&self) -> Option<Vec<(String, Why, bool, bool)>> {
+        let Some(Ok(look)) = &self.pack.look else {
+            return None;
+        };
+        let shown = |p: &Proposal| (p.workshop_id.clone(), p.why, self.pack.ticked(p), p.awaited);
+        Some(look.proposals.iter().map(shown).collect())
+    }
+
+    pub(super) fn tick_in_pack(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        self.choose_in_pack(id, on, cx);
     }
 }

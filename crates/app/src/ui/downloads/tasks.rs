@@ -181,7 +181,8 @@ impl Downloads {
     }
 
     pub fn ask_download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.list.count;
+        // Counted on the list itself: what is shown of it may be a moment behind.
+        let count = crate::ui::app(cx).listed_ids().len();
         let folder = self.report.local_mods.clone().unwrap_or_default();
         let lines = vec![
             Line::Text(put(&say!(

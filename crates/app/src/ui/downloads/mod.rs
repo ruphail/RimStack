@@ -213,7 +213,7 @@ impl Downloads {
         };
         downloads.read(cx);
         if !demo {
-            downloads.check_pack(cx);
+            downloads.start_pack(cx);
             downloads.hear(cx);
             downloads.heard(Changes::LIBRARY | Changes::SETTINGS, cx);
             downloads.keep_time(cx);
@@ -264,6 +264,9 @@ impl Downloads {
         }
         if changes.contains(Changes::LIBRARY | Changes::UPDATES) {
             self.restore_updates(cx);
+        }
+        if changes.contains(Changes::LIBRARY) {
+            self.pack_disk_changed(cx);
         }
         if changes.contains(Changes::LIBRARY | Changes::UPDATES | Changes::LAUNCHES | Changes::LOGS)
         {
