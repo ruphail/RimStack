@@ -46,6 +46,7 @@ fn before(kind: &str, when: &str) -> Option<Sentence> {
         "@sorting" => say!("Before sorting, {}", when),
         "@list" => say!("Before using another list, {}", when),
         "@hunt" => say!("Before finding the broken mod, {}", when),
+        "@pack" => say!("Before the modpack's changes, {}", when),
         _ => return None,
     })
 }

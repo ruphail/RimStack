@@ -1,14 +1,13 @@
 //! The modpack the player follows: its Workshop collections, the player's own Discord bot that
-//! reads the pack's announcements, and the last look at both. The proposals are made here and
-//! applied by the views, unsaved, like any other change to the list.
+//! reads the pack's announcements, and what of both still waits on the player. The proposals
+//! are made here and applied by the views, unsaved, like any other change to the list.
 
 use super::App;
 use rimstack_core::base::error::Error;
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::mods::library::Library;
-use rimstack_core::rimworld::id;
 use rimstack_core::sources::pack::announce::{self, Announcement};
-use rimstack_core::sources::pack::plan::{self, Looked, Proposal};
+use rimstack_core::sources::pack::plan::{self, Looked, Proposal, Why};
 use rimstack_core::sources::pack::{self, Pack, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -18,9 +17,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Announcements kept with the last look, newest last.
 const KEPT_ANNOUNCEMENTS: usize = 400;
 
-/// On a first look, announcements older than this only lend their notes: the player has
-/// most likely dealt with them already.
-const FIRST_LOOK_FRESH: u64 = 7 * 24 * 60 * 60;
+/// The first time the announcements are read, those older than this only lend their notes:
+/// the player has most likely dealt with them already.
+const FIRST_READ_FRESH: u64 = 7 * 24 * 60 * 60;
+
+/// Titles asked of Steam in one look, for pack mods that are not installed.
+const MOST_TITLES: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Setup {
@@ -40,46 +42,56 @@ impl Default for Setup {
     }
 }
 
+/// Where a look takes the pack from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    /// Steam, and Discord where it is set up.
+    Steam,
+    /// The pack as last read: only the mods on the disk and the list are looked at again.
+    Kept,
+}
+
 /// One look at the pack, made off the window's thread.
 #[derive(Debug, Clone, Default)]
 pub struct Look {
     pub proposals: Vec<Proposal>,
-    pub pack: Pack,
-    /// Read this time, oldest first.
-    pub announcements: Vec<Announcement>,
+    /// How many mods the pack holds.
+    pub members: usize,
     /// Why Discord was not read, where it was asked; the collections are read all the same.
     pub discord_problem: Option<Sentence>,
-    pub discord_asked: bool,
+    /// Nothing was kept before this look: the pack as it is now is where the player starts.
     pub first: bool,
-    /// Seconds since 1970 of the last look kept, where there is one.
-    pub kept_at: Option<u64>,
-    /// The folded package ids of the installed copies of each proposed mod, by Workshop id,
-    /// read with the look so applying it reads nothing from the disk.
-    pub keys: HashMap<String, Vec<String>>,
+    /// The folders of the installed copies of each proposed mod, by Workshop id, each with
+    /// whether it is in the list; read with the look so applying it reads nothing from the
+    /// disk.
+    pub folders: HashMap<String, Vec<(PathBuf, bool)>>,
+    /// Folders of mods chosen at an earlier look that are installed now: they join the list.
+    pub arrived: Vec<PathBuf>,
 }
 
-/// What applying the chosen proposals does.
+impl Look {
+    /// How many changes the pack made that the list has not followed.
+    pub fn asked(&self) -> usize {
+        self.proposals.iter().filter(|p| p.asked()).count()
+    }
+}
+
+/// What applying the chosen proposals asks of the views.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Applied {
-    /// The load order to take, unsaved; `None` when it does not change.
-    pub list: Option<Vec<String>>,
-    pub activated: usize,
-    pub deactivated: usize,
+    /// Folders of the mods that leave the load order, and of those that join it.
+    pub off: Vec<PathBuf>,
+    pub on: Vec<PathBuf>,
     /// Workshop ids put on the download list, with their titles.
     pub to_download: Vec<(String, String)>,
+    /// Changes left unticked: they are not asked again.
+    pub declined: usize,
 }
 
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
-}
-
-/// Kept beside the last look: mods chosen to be added that are still downloading. They stay
-/// new until they are in the list.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct Pending {
-    ids: Vec<String>,
 }
 
 impl App {
@@ -89,10 +101,6 @@ impl App {
 
     fn pack_snapshot_file(&self) -> PathBuf {
         self.data_dir().join("pack.json")
-    }
-
-    fn pack_pending_file(&self) -> PathBuf {
-        self.data_dir().join("pack-pending.json")
     }
 
     pub fn pack_setup(&self) -> Setup {
@@ -117,14 +125,53 @@ impl App {
         }
     }
 
-    fn pending(&self) -> Pending {
-        rimstack_core::base::atomic_file::read_json(&self.pack_pending_file())
-            .and_then(|json| serde_json::from_value(json).ok())
-            .unwrap_or_default()
+    /// The pack as Steam gives it; a pack that shrank by half is a failed reading, not a
+    /// change.
+    fn fetch_pack(&self, roots: &[String], kept: &Snapshot) -> Result<Pack, Error> {
+        let fetched = pack::fetch(roots)?;
+        let (was, is) = (kept.pack.members.len(), fetched.members.len());
+        if is * 2 < was {
+            return Err(Error::network(rimstack_core::said!(
+                "The pack holds less than half of what it held at the last look ({} against {}); nothing is proposed until it looks whole again",
+                is,
+                was
+            )));
+        }
+        Ok(fetched)
     }
 
-    /// Blocks on the network: Steam, then Discord where it is set up.
-    pub fn look_at_pack(&self) -> Result<Look, Error> {
+    /// The announcements not read before, oldest first, and why Discord could not be read
+    /// where it is set up.
+    fn read_announcements(
+        &self,
+        setup: &Setup,
+        kept: &Snapshot,
+    ) -> (Vec<Announcement>, Option<Sentence>) {
+        let channel = setup.discord_channel.trim();
+        if channel.is_empty() {
+            return (Vec::new(), None);
+        }
+        let token = match self.discord_vault().get() {
+            Ok(Some(token)) if !token.trim().is_empty() => token,
+            Ok(_) => {
+                let none = rimstack_core::say!("No bot token is kept for Discord");
+                return (Vec::new(), Some(none));
+            }
+            Err(why) => return (Vec::new(), Some(why)),
+        };
+        match announce::fetch(&token, channel, kept.last_announcement.as_deref()) {
+            Ok(mut read) => {
+                read.retain(|a| !kept.announcements.iter().any(|b| announce::same(a, b)));
+                (read, None)
+            }
+            Err(e) => (Vec::new(), Some(e.sentence().clone())),
+        }
+    }
+
+    /// Blocks on the network when it looks at Steam, and on the reading of the mod folders.
+    /// What it finds is kept at once: a change keeps waiting until the saved list holds it
+    /// or the player declines it, so nothing depends on this look being applied.
+    pub fn look_at_pack(&self, from: From) -> Result<Look, Error> {
         let setup = self.pack_setup();
         let roots: Vec<String> = setup
             .collections
@@ -136,176 +183,194 @@ impl App {
                 "No collection is set for the modpack"
             )));
         }
-        let now_pack = pack::fetch(&roots)?;
-        let kept = Snapshot::read(&self.pack_snapshot_file());
-        if let Some(kept) = &kept {
-            let (was, is) = (kept.pack.members.len(), now_pack.members.len());
-            if is * 2 < was {
-                return Err(Error::network(rimstack_core::said!(
-                    "The pack holds less than half of what it held at the last look ({} against {}); nothing is proposed until it looks whole again",
-                    is,
-                    was
-                )));
-            }
+        let file = self.pack_snapshot_file();
+        let mut kept = Snapshot::read(&file).unwrap_or_default();
+        if !kept.roots.is_empty() && kept.roots != roots {
+            kept = Snapshot::default();
         }
-        let mut announcements: Vec<Announcement> = kept
-            .as_ref()
-            .map_or_else(Vec::new, |k| k.announcements.clone());
-        let channel = setup.discord_channel.trim().to_string();
-        let (mut discord_problem, mut discord_asked) = (None, false);
-        if !channel.is_empty() {
-            discord_asked = true;
-            match self.discord_vault().get() {
-                Ok(Some(token)) if !token.trim().is_empty() => {
-                    let since = kept.as_ref().and_then(|k| k.last_announcement.as_deref());
-                    match announce::fetch(&token, &channel, since) {
-                        Ok(read) => announcements.extend(read),
-                        Err(e) => discord_problem = Some(e.sentence().clone()),
-                    }
-                }
-                Ok(_) => {
-                    discord_problem = Some(rimstack_core::say!("No bot token is kept for Discord"))
-                }
-                Err(why) => discord_problem = Some(why),
+        let first = kept.is_first();
+        let fetched = match from {
+            From::Steam => Some(self.fetch_pack(&roots, &kept)?),
+            From::Kept if first => {
+                return Err(Error::refused(rimstack_core::said!("Never checked")));
             }
-        }
-        announcements.sort_by(announce::in_order);
-        announcements.dedup_by(|a, b| announce::same(a, b));
+            From::Kept => None,
+        };
+        let (read, discord_problem) = match from {
+            From::Steam => self.read_announcements(&setup, &kept),
+            From::Kept => (Vec::new(), None),
+        };
         let loaded = self.library();
         let (library, _) = loaded.as_ref().as_ref().map_err(Clone::clone)?;
         let facts = Facts::of(self, library);
-        // Mods chosen to be added stay new until they are in the list; those added since, or
-        // gone from the pack, are let go.
-        let mut pending = self.pending();
-        let waiting = pending.ids.len();
-        pending
-            .ids
-            .retain(|id| now_pack.holds(id) && !facts.active.contains(id));
-        if pending.ids.len() != waiting {
-            rimstack_core::base::atomic_file::write_json(&self.pack_pending_file(), &pending)?;
+        match fetched {
+            Some(fetched) => {
+                let asking: Vec<Announcement> = match kept.last_announcement {
+                    Some(_) => read.clone(),
+                    None => {
+                        let week_ago =
+                            announce::snowflake_at(now().saturating_sub(FIRST_READ_FRESH));
+                        let fresh =
+                            |a: &&Announcement| announce::older(&a.message_id, &week_ago).is_gt();
+                        read.iter().filter(fresh).cloned().collect()
+                    }
+                };
+                kept.follow(&fetched, &asking, &facts.saved, now().max(1));
+                kept.roots = roots;
+                kept.remember(read, KEPT_ANNOUNCEMENTS);
+                self.read_titles(&mut kept, &facts);
+            }
+            None => kept.settle(&facts.saved),
         }
-        let mut before = kept.as_ref().map(|k| k.pack.clone());
-        if let Some(before) = before.as_mut() {
-            for id in &pending.ids {
-                before.members.remove(id);
+        // A mod chosen at an earlier look that is installed now joins the list.
+        let came: Vec<String> = kept
+            .awaited
+            .iter()
+            .filter(|id| facts.installed.contains(*id))
+            .cloned()
+            .collect();
+        let mut arrived = Vec::new();
+        for id in &came {
+            kept.awaited.remove(id);
+            let mut copies = facts.folders.get(id).into_iter().flatten();
+            let out = copies.find(|c| !c.1);
+            if let (Some((folder, _)), false) = (out, facts.active.contains(id)) {
+                arrived.push(folder.clone());
             }
         }
-        let week_ago = announce::snowflake_at(now().saturating_sub(FIRST_LOOK_FRESH));
-        let seen_up_to = match &kept {
-            Some(kept) => kept.last_announcement.as_deref(),
-            None => Some(week_ago.as_str()),
-        };
-        let proposals = plan::plan(&Looked {
-            now: &now_pack,
-            before: before.as_ref(),
-            announcements: &announcements,
-            seen_up_to,
+        kept.write(&file)?;
+        let mut proposals = plan::plan(&Looked {
+            now: &kept.pack,
+            fresh: &kept.fresh,
+            leaving: &kept.leaving,
+            awaited: &kept.awaited,
+            announcements: &kept.announcements,
+            titles: &kept.titles,
             active: &facts.active,
             installed: &facts.installed,
             names: &facts.names,
         });
-        // A look that asks nothing is kept by itself, so the next one compares with it; a
-        // first look that asks something keeps the pack at least, and its questions stay.
-        let asks = proposals.iter().any(|p| p.why != plan::Why::NotInYourList);
-        if !asks || kept.is_none() {
-            let mut snapshot = kept.clone().unwrap_or_default();
-            snapshot.pack = now_pack.clone();
-            snapshot.at = now();
-            match asks {
-                false => snapshot.remember(announcements.clone(), KEPT_ANNOUNCEMENTS),
-                true => {
-                    // The week's announcements stay open; older ones are notes from now on.
-                    let stale = announcements
-                        .iter()
-                        .filter(|a| announce::older(&a.message_id, &week_ago).is_le())
-                        .cloned()
-                        .collect();
-                    snapshot.remember(stale, KEPT_ANNOUNCEMENTS);
-                    snapshot.last_announcement = Some(week_ago.clone());
-                }
-            }
-            snapshot.write(&self.pack_snapshot_file())?;
-        }
-        let keys = proposals
+        proposals.retain(|p| !came.contains(&p.workshop_id));
+        let folders = proposals
             .iter()
             .filter_map(|p| {
-                let keys = facts.keys.get(&p.workshop_id)?;
-                Some((p.workshop_id.clone(), keys.clone()))
+                let copies = facts.folders.get(&p.workshop_id)?;
+                Some((p.workshop_id.clone(), copies.clone()))
             })
             .collect();
+        let count = |why: Why| proposals.iter().filter(|p| p.why == why).count();
+        rimstack_core::note!(
+            "modpack look from={:?} members={} installed={} in_list={} left={} new={} left_out={} outside={} awaited={} arrived={} announcements={}",
+            from,
+            kept.pack.members.len(),
+            kept.pack
+                .members
+                .keys()
+                .filter(|id| facts.installed.contains(*id))
+                .count(),
+            kept.pack
+                .members
+                .keys()
+                .filter(|id| facts.active.contains(*id))
+                .count(),
+            count(Why::LeftThePack),
+            count(Why::NewInPack),
+            count(Why::NotInYourList),
+            count(Why::NotInPack),
+            kept.awaited.len(),
+            arrived.len(),
+            kept.announcements.len()
+        );
         Ok(Look {
             proposals,
-            pack: now_pack,
-            announcements,
+            members: kept.pack.members.len(),
             discord_problem,
-            discord_asked,
-            first: kept.is_none(),
-            kept_at: kept.map(|k| k.at),
-            keys,
+            first,
+            folders,
+            arrived,
         })
     }
 
-    /// Works out the list with the chosen proposals, and keeps this look as the last one.
-    /// The list itself is taken by the view, unsaved.
-    pub fn apply_pack(&self, look: &Look, chosen: &HashSet<String>) -> Result<Applied, Error> {
-        let current = self.session().current().to_vec();
-        let mut applied = Applied::default();
-        let mut gone: HashSet<&str> = HashSet::new();
-        let mut added: Vec<&str> = Vec::new();
-        let picked = look
-            .proposals
-            .iter()
-            .filter(|p| chosen.contains(&p.workshop_id));
-        for p in picked {
-            let keys = look.keys.get(&p.workshop_id).filter(|k| !k.is_empty());
-            match (p.adds(), keys) {
-                (false, Some(keys)) => {
-                    gone.extend(keys.iter().map(String::as_str));
-                    applied.deactivated += 1;
-                }
-                (false, None) => {}
-                (true, Some(keys)) => {
-                    added.push(&keys[0]);
-                    applied.activated += 1;
-                }
-                (true, None) => {
-                    let title = p.title.clone().unwrap_or_else(|| p.workshop_id.clone());
-                    applied.to_download.push((p.workshop_id.clone(), title));
-                }
-            }
-        }
-        // The game writes `_steam` after the id of a Workshop copy that a local one shadows;
-        // either way it is the same mod.
-        let base = |entry: &str| id::split_steam(entry).0;
-        let mut list: Vec<String> = current
-            .iter()
-            .filter(|entry| !gone.contains(base(entry).as_str()))
+    /// Steam's titles for the pack's mods that are not installed, so each is shown by name.
+    /// A failure leaves them shown by their ids.
+    fn read_titles(&self, kept: &mut Snapshot, facts: &Facts) {
+        let unnamed: Vec<String> = kept
+            .pack
+            .members
+            .keys()
+            .filter(|id| !facts.installed.contains(*id) && !kept.titles.contains_key(*id))
+            .take(MOST_TITLES)
             .cloned()
             .collect();
-        for key in added {
-            if !list.iter().any(|entry| base(entry) == key) {
-                list.push(key.to_string());
+        if unnamed.is_empty() {
+            return;
+        }
+        match rimstack_core::rimworld::workshop::fetch_details(&unnamed) {
+            Ok(details) => {
+                let titled = details.into_iter().filter(|d| !d.title.trim().is_empty());
+                kept.titles.extend(titled.map(|d| (d.id, d.title)));
+            }
+            Err(problem) => rimstack_core::problem!("modpack titles not read: {problem}"),
+        }
+    }
+
+    /// Settles every proposal of `look`: the chosen ones are handed back for the views to
+    /// make in the load order, unsaved, or put on the download list where the mod is not
+    /// installed; the others are declined and not asked again. Only what was declined or is
+    /// awaited is kept here: a chosen change keeps waiting until the saved list holds it.
+    pub fn apply_pack(&self, look: &Look, chosen: &HashSet<String>) -> Result<Applied, Error> {
+        let file = self.pack_snapshot_file();
+        let mut kept = Snapshot::read(&file).unwrap_or_default();
+        let mut applied = Applied::default();
+        let mut dropped = Vec::new();
+        for p in &look.proposals {
+            let id = &p.workshop_id;
+            let copies = look.folders.get(id).map_or(&[][..], Vec::as_slice);
+            match (chosen.contains(id), p.adds()) {
+                (true, false) => {
+                    let in_list = copies.iter().filter(|c| c.1);
+                    applied.off.extend(in_list.map(|c| c.0.clone()));
+                }
+                (true, true) => {
+                    if kept.pack.holds(id) {
+                        kept.fresh.insert(id.clone());
+                    }
+                    match copies.iter().find(|c| !c.1) {
+                        Some((folder, _)) => applied.on.push(folder.clone()),
+                        None => {
+                            let title = p.title.clone().unwrap_or_else(|| id.clone());
+                            kept.awaited.insert(id.clone());
+                            applied.to_download.push((id.clone(), title));
+                        }
+                    }
+                }
+                (false, _) => {
+                    if kept.awaited.remove(id) {
+                        dropped.push(id.clone());
+                    }
+                    let asked = match p.why {
+                        Why::NewInPack => kept.fresh.remove(id),
+                        Why::LeftThePack => kept.leaving.remove(id).is_some(),
+                        Why::NotInYourList | Why::NotInPack => false,
+                    };
+                    applied.declined += usize::from(asked);
+                }
             }
         }
-        if list != current {
-            applied.list = Some(list);
-        }
+        kept.write(&file)?;
         if !applied.to_download.is_empty() {
             self.add_wanted_to_list(&applied.to_download);
         }
-        let mut snapshot = Snapshot::read(&self.pack_snapshot_file()).unwrap_or_default();
-        snapshot.pack = look.pack.clone();
-        snapshot.at = now();
-        snapshot.remember(look.announcements.clone(), KEPT_ANNOUNCEMENTS);
-        snapshot.write(&self.pack_snapshot_file())?;
-        let pending = Pending {
-            ids: applied
-                .to_download
-                .iter()
-                .map(|(id, _)| id.clone())
-                .collect(),
-        };
-        rimstack_core::base::atomic_file::write_json(&self.pack_pending_file(), &pending)?;
+        for id in &dropped {
+            self.remove_from_list(id);
+        }
+        rimstack_core::note!(
+            "modpack applied on={} off={} to_download={} declined={}",
+            applied.on.len(),
+            applied.off.len(),
+            applied.to_download.len(),
+            applied.declined
+        );
         Ok(applied)
     }
 }
@@ -313,18 +378,25 @@ impl App {
 /// What the plan needs to know of the installed mods, by Workshop id.
 #[derive(Debug, Default)]
 struct Facts {
+    /// In the list as it is now, saved or not.
     active: HashSet<String>,
+    /// In the list as last saved.
+    saved: HashSet<String>,
     installed: HashSet<String>,
     names: HashMap<String, String>,
-    /// Folded package ids of every copy, the one in the list first.
-    keys: HashMap<String, Vec<String>>,
+    /// The folder of every copy, each with whether it is in the list now; those in it first.
+    folders: HashMap<String, Vec<(PathBuf, bool)>>,
 }
 
 impl Facts {
     /// Every copy counts, wherever it sits: a link in the game's Mods folder to a Workshop
     /// folder is the same mod as the Workshop folder itself.
     fn of(app: &App, library: &Library) -> Self {
-        let active_ids = app.active_now(library);
+        let (current, saved) = {
+            let session = app.session();
+            (session.current().to_vec(), session.saved().to_vec())
+        };
+        let (active_ids, saved_ids) = (library.active_ids(&current), library.active_ids(&saved));
         let mut facts = Facts::default();
         for (mod_id, m) in library.loadable() {
             let Some(workshop) = pack::workshop_id_of(m.source, &m.folder, &m.path) else {
@@ -332,18 +404,17 @@ impl Facts {
             };
             let name = m.display_name().to_string();
             let active = active_ids.contains(&mod_id);
+            let copies = facts.folders.entry(workshop.clone()).or_default();
             if active {
                 facts.active.insert(workshop.clone());
                 facts.names.insert(workshop.clone(), name);
+                copies.insert(0, (m.path.clone(), true));
             } else {
                 facts.names.entry(workshop.clone()).or_insert(name);
+                copies.push((m.path.clone(), false));
             }
-            if let Some(key) = m.key() {
-                let keys = facts.keys.entry(workshop.clone()).or_default();
-                match active {
-                    true => keys.insert(0, key),
-                    false => keys.push(key),
-                }
+            if saved_ids.contains(&mod_id) {
+                facts.saved.insert(workshop.clone());
             }
             facts.installed.insert(workshop);
         }
@@ -354,7 +425,6 @@ impl Facts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rimstack_core::sources::pack::plan::Why;
 
     fn about(folder: &std::path::Path, id: &str, name: &str) {
         std::fs::create_dir_all(folder.join("About")).unwrap();
@@ -363,99 +433,304 @@ mod tests {
         std::fs::write(folder.join("About/About.xml"), xml).unwrap();
     }
 
-    fn proposal(id: &str, why: Why, installed: bool) -> Proposal {
-        Proposal {
-            workshop_id: id.into(),
-            title: Some(format!("Mod {id}")),
-            why,
-            collection: "The Progression Modpack".into(),
-            installed,
-            chosen: true,
-            announcement: None,
+    fn pack_of(members: &[(&str, &str)]) -> Pack {
+        Pack {
+            members: members
+                .iter()
+                .map(|(i, c)| (i.to_string(), c.to_string()))
+                .collect(),
+            collections: Default::default(),
         }
     }
 
+    fn set(ids: &[&str]) -> HashSet<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn summary(look: &Look) -> Vec<(&str, Why, bool)> {
+        look.proposals
+            .iter()
+            .map(|p| (p.workshop_id.as_str(), p.why, p.chosen))
+            .collect()
+    }
+
+    const WORK_HISTORY: &str = "3727287885";
+    const DIVIDERS: &str = "3612345678";
+    const NOT_INSTALLED: &str = "3600000001";
+    const LEFT_OUT: &str = "3500000002";
+    const OWN_EXTRA: &str = "2010777010";
+
     /// A copy of the game outside Steam whose Mods folder links into Steam's Workshop folder,
-    /// as RimStack sees it with no Workshop folder of its own.
+    /// as RimStack sees it with no Workshop folder of its own: Work History linked and in the
+    /// list, Colonist Bar Dividers a SteamCMD copy out of it, and a Workshop mod of the
+    /// player's own in it.
     #[cfg(unix)]
-    #[test]
-    fn linked_and_steamcmd_copies_count_and_applying_edits_the_list_unsaved() {
+    fn linked() -> (tempfile::TempDir, App) {
         let (tmp, app) = crate::workspace::tests::installed();
         let root = tmp.path();
         let steam = root.join("steam/content/294100");
         about(
-            &steam.join("3727287885"),
+            &steam.join(WORK_HISTORY),
             "Ferny.WorkHistory",
             "Work History",
         );
         std::os::unix::fs::symlink(
-            steam.join("3727287885"),
+            steam.join(WORK_HISTORY),
             root.join("game/Mods/Work History"),
         )
         .unwrap();
         about(
-            &root.join("game/Mods/3612345678"),
+            &root.join("game/Mods").join(DIVIDERS),
             "Someone.Dividers",
             "Colonist Bar Dividers",
         );
+        about(
+            &root.join("game/Mods").join(OWN_EXTRA),
+            "Lanilor.ProgressRenderer",
+            "Progress Renderer",
+        );
         std::fs::write(
             root.join("config/Config/ModsConfig.xml"),
-            "<ModsConfigData><activeMods><li>ludeon.rimworld</li><li>ferny.workhistory</li><li>ann.roads</li></activeMods></ModsConfigData>",
+            "<ModsConfigData><activeMods><li>ludeon.rimworld</li><li>ferny.workhistory</li><li>ann.roads</li><li>lanilor.progressrenderer</li></activeMods></ModsConfigData>",
         )
         .unwrap();
         app.rescan();
+        (tmp, app)
+    }
+
+    /// The pack no longer holds Work History; the Dividers and a mod that is not installed
+    /// came in; one more was left out before RimStack looked.
+    fn changed_pack(app: &App) {
+        let mut kept = Snapshot {
+            roots: pack::PROGRESSION.iter().map(|c| c.to_string()).collect(),
+            ..Snapshot::default()
+        };
+        let saved = set(&[WORK_HISTORY]);
+        let before = pack_of(&[(WORK_HISTORY, "Core"), (LEFT_OUT, "Content")]);
+        kept.follow(&before, &[], &saved, 10);
+        let now = pack_of(&[
+            (DIVIDERS, "Core"),
+            (NOT_INSTALLED, "Core"),
+            (LEFT_OUT, "Content"),
+        ]);
+        kept.follow(&now, &[], &saved, 20);
+        kept.titles
+            .insert(NOT_INSTALLED.into(), "Not Yet Here".into());
+        kept.write(&app.pack_snapshot_file()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_and_steamcmd_copies_count_and_the_list_as_saved_is_told_from_the_list_now() {
+        let (_tmp, app) = linked();
         let loaded = app.library();
         let (library, _) = loaded.as_ref().as_ref().unwrap();
         let facts = Facts::of(&app, library);
-        assert!(facts.active.contains("3727287885"), "{facts:?}");
-        assert!(!facts.active.contains("3612345678"));
-        assert!(facts.installed.contains("3612345678"));
-        assert_eq!(facts.names["3727287885"], "Work History");
+        assert!(facts.active.contains(WORK_HISTORY), "{facts:?}");
+        assert!(!facts.active.contains(DIVIDERS));
+        assert!(facts.installed.contains(DIVIDERS));
+        assert_eq!(facts.names[WORK_HISTORY], "Work History");
+        assert_eq!(facts.folders[DIVIDERS].len(), 1);
+        assert!(!facts.folders[DIVIDERS][0].1);
+        assert!(
+            facts.folders[WORK_HISTORY][0]
+                .0
+                .ends_with("Mods/Work History")
+        );
+        // Taken out of the list in the window, not saved.
+        let unsaved = vec!["ludeon.rimworld".to_string(), "ann.roads".to_string()];
+        app.session().record(unsaved);
+        let facts = Facts::of(&app, library);
+        assert!(!facts.active.contains(WORK_HISTORY));
+        assert!(facts.saved.contains(WORK_HISTORY));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_look_proposes_what_the_pack_changed_and_applying_hands_the_folders_to_the_views() {
+        let (tmp, app) = linked();
+        changed_pack(&app);
+        let look = app.look_at_pack(From::Kept).unwrap();
         assert_eq!(
-            facts.keys["3612345678"],
-            vec!["someone.dividers".to_string()]
+            summary(&look),
+            vec![
+                (WORK_HISTORY, Why::LeftThePack, true),
+                (DIVIDERS, Why::NewInPack, true),
+                (NOT_INSTALLED, Why::NewInPack, true),
+                (LEFT_OUT, Why::NotInYourList, false),
+                (OWN_EXTRA, Why::NotInPack, false),
+            ]
+        );
+        assert_eq!((look.asked(), look.members, look.first), (3, 3, false));
+        assert_eq!(look.proposals[2].title.as_deref(), Some("Not Yet Here"));
+        assert_eq!(
+            look.proposals[4].title.as_deref(),
+            Some("Progress Renderer")
         );
 
-        let proposals = vec![
-            proposal("3727287885", Why::LeftThePack, true),
-            proposal("3612345678", Why::NewInPack, true),
-            proposal("3600000001", Why::NewInPack, false),
-            proposal("3500000002", Why::NotInYourList, true),
-        ];
-        let look = Look {
-            keys: facts
-                .keys
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
-            proposals,
-            ..Look::default()
-        };
-        let chosen: HashSet<String> = ["3727287885", "3612345678", "3600000001"]
+        let chosen = set(&[WORK_HISTORY, DIVIDERS, NOT_INSTALLED]);
+        let applied = app.apply_pack(&look, &chosen).unwrap();
+        let mods = tmp.path().join("game/Mods");
+        assert_eq!(applied.off, vec![mods.join("Work History")]);
+        assert_eq!(applied.on, vec![mods.join(DIVIDERS)]);
+        assert_eq!(
+            applied.to_download,
+            vec![(NOT_INSTALLED.to_string(), "Not Yet Here".to_string())]
+        );
+        assert_eq!(applied.declined, 0);
+        assert_eq!(app.listed_ids(), vec![NOT_INSTALLED.to_string()]);
+        assert_eq!(
+            app.session().current().len(),
+            4,
+            "nothing is taken before the view does"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_change_applied_but_never_saved_is_proposed_again_and_a_saved_one_is_settled() {
+        let (_tmp, app) = linked();
+        changed_pack(&app);
+        let look = app.look_at_pack(From::Kept).unwrap();
+        let chosen = set(&[WORK_HISTORY, DIVIDERS, NOT_INSTALLED]);
+        app.apply_pack(&look, &chosen).unwrap();
+        // The views made the change in the list; it is not saved.
+        let changed: Vec<String> = [
+            "ludeon.rimworld",
+            "ann.roads",
+            "lanilor.progressrenderer",
+            "someone.dividers",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let saved = app.session().current().to_vec();
+        app.session().record(changed.clone());
+        let look = app.look_at_pack(From::Kept).unwrap();
+        assert_eq!(look.asked(), 1, "only the mod still to download");
+        assert!(look.proposals[0].awaited);
+        // Thrown away instead of saved, as when the window is closed: everything asks again.
+        app.session().record(saved);
+        let look = app.look_at_pack(From::Kept).unwrap();
+        assert_eq!(
+            summary(&look)[..3],
+            [
+                (WORK_HISTORY, Why::LeftThePack, true),
+                (DIVIDERS, Why::NewInPack, true),
+                (NOT_INSTALLED, Why::NewInPack, true),
+            ]
+        );
+        // Made again and saved: settled. Deactivated by hand later, it is the player's choice.
+        app.session().record(changed.clone());
+        app.session().mark_saved_as(changed);
+        assert_eq!(app.look_at_pack(From::Kept).unwrap().asked(), 1);
+        let by_hand: Vec<String> = ["ludeon.rimworld", "ann.roads"]
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let applied = app.apply_pack(&look, &chosen).unwrap();
+        app.session().record(by_hand.clone());
+        app.session().mark_saved_as(by_hand);
+        let look = app.look_at_pack(From::Kept).unwrap();
         assert_eq!(
-            applied.list,
-            Some(vec![
-                "ludeon.rimworld".to_string(),
-                "ann.roads".to_string(),
-                "someone.dividers".to_string()
-            ])
+            summary(&look),
+            vec![
+                (NOT_INSTALLED, Why::NewInPack, true),
+                (LEFT_OUT, Why::NotInYourList, false),
+                (DIVIDERS, Why::NotInYourList, false),
+            ]
         );
-        assert_eq!((applied.activated, applied.deactivated), (1, 1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_declined_change_is_not_asked_again_and_stays_listed_to_be_picked_later() {
+        let (_tmp, app) = linked();
+        changed_pack(&app);
+        let look = app.look_at_pack(From::Kept).unwrap();
+        // Nothing ticked: all three are declined.
+        let applied = app.apply_pack(&look, &HashSet::new()).unwrap();
+        assert_eq!(applied.declined, 3);
+        assert!(applied.off.is_empty() && applied.on.is_empty());
+        assert!(applied.to_download.is_empty());
+        let look = app.look_at_pack(From::Kept).unwrap();
         assert_eq!(
-            applied.to_download,
-            vec![("3600000001".to_string(), "Mod 3600000001".to_string())]
+            summary(&look),
+            vec![
+                (LEFT_OUT, Why::NotInYourList, false),
+                (DIVIDERS, Why::NotInYourList, false),
+                (NOT_INSTALLED, Why::NotInYourList, false),
+                (OWN_EXTRA, Why::NotInPack, false),
+                (WORK_HISTORY, Why::NotInPack, false),
+            ]
         );
-        assert_eq!(app.pending().ids, vec!["3600000001".to_string()]);
-        assert!(Snapshot::read(&app.pack_snapshot_file()).is_some());
-        assert_eq!(
-            app.session().current().len(),
-            3,
-            "nothing is taken before the view does"
+        assert_eq!(look.asked(), 0);
+        // Picked later from those only shown: the player's own extra leaves, the Dividers join.
+        let applied = app.apply_pack(&look, &set(&[OWN_EXTRA, DIVIDERS])).unwrap();
+        assert_eq!(applied.off.len(), 1);
+        assert!(applied.off[0].ends_with(OWN_EXTRA));
+        assert!(applied.on[0].ends_with(DIVIDERS));
+        // The Dividers were asked for: not saved, they are proposed as new, ticked.
+        let look = app.look_at_pack(From::Kept).unwrap();
+        assert_eq!(summary(&look)[0], (DIVIDERS, Why::NewInPack, true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mod_chosen_before_it_was_installed_joins_the_list_once_it_is_there() {
+        let (tmp, app) = linked();
+        changed_pack(&app);
+        let look = app.look_at_pack(From::Kept).unwrap();
+        app.apply_pack(&look, &set(&[NOT_INSTALLED])).unwrap();
+        let look = app.look_at_pack(From::Kept).unwrap();
+        assert!(look.arrived.is_empty());
+        // SteamCMD, or Steam and a link, puts it in the game's Mods folder.
+        let folder = tmp.path().join("game/Mods").join(NOT_INSTALLED);
+        about(&folder, "Late.Arrival", "Not Yet Here");
+        app.rescan();
+        let look = app.look_at_pack(From::Kept).unwrap();
+        assert_eq!(look.arrived, vec![folder]);
+        assert!(
+            look.proposals
+                .iter()
+                .all(|p| p.workshop_id != NOT_INSTALLED),
+            "it is on its way into the list, not asked again"
         );
+        // Told once: were it then taken out again by Undo, it would be proposed, not forced.
+        let look = app.look_at_pack(From::Kept).unwrap();
+        assert!(look.arrived.is_empty());
+        assert_eq!(summary(&look)[0], (NOT_INSTALLED, Why::NewInPack, true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mod_unticked_while_it_waits_for_its_download_is_no_longer_waited_for() {
+        let (_tmp, app) = linked();
+        changed_pack(&app);
+        let look = app.look_at_pack(From::Kept).unwrap();
+        app.apply_pack(&look, &set(&[NOT_INSTALLED])).unwrap();
+        assert_eq!(app.listed_ids(), vec![NOT_INSTALLED.to_string()]);
+        let look = app.look_at_pack(From::Kept).unwrap();
+        assert!(look.proposals[0].awaited);
+        app.apply_pack(&look, &HashSet::new()).unwrap();
+        assert!(app.listed_ids().is_empty(), "taken off the download list");
+        let look = app.look_at_pack(From::Kept).unwrap();
+        assert_eq!(look.asked(), 0);
+        assert!(look.proposals.iter().all(|p| !p.awaited));
+    }
+
+    #[test]
+    fn nothing_is_looked_at_on_the_disk_alone_before_steam_was_read_once() {
+        let (_tmp, app) = crate::workspace::tests::installed();
+        assert!(app.look_at_pack(From::Kept).is_err());
+        // Other collections are another pack: what was kept of this one says nothing of it.
+        changed_pack(&app);
+        assert!(app.look_at_pack(From::Kept).is_ok());
+        let other = Setup {
+            collections: vec!["123456789".into()],
+            discord_channel: String::new(),
+        };
+        app.set_pack_setup(&other).unwrap();
+        assert!(app.look_at_pack(From::Kept).is_err());
     }
 
     #[test]
