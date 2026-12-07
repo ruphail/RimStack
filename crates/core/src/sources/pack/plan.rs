@@ -36,6 +36,8 @@ pub struct Proposal {
     pub chosen: bool,
     /// Chosen before and not installed yet: it joins the list by itself once it is.
     pub awaited: bool,
+    /// Not installed, and Steam tells nothing of it: it cannot be downloaded.
+    pub gone: bool,
     /// The newest announcement about this mod, with the author's note.
     pub announcement: Option<Announcement>,
 }
@@ -64,6 +66,8 @@ pub struct Looked<'a> {
     pub fresh: &'a BTreeSet<String>,
     pub leaving: &'a BTreeMap<String, String>,
     pub awaited: &'a BTreeSet<String>,
+    /// Pack mods that Steam tells nothing of.
+    pub gone: &'a BTreeSet<String>,
     /// Oldest first; they lend their notes and titles.
     pub announcements: &'a [Announcement],
     /// Workshop titles of mods that are not installed.
@@ -96,6 +100,12 @@ pub fn plan(looked: &Looked) -> Vec<Proposal> {
             .is_some_and(|a| a.mid_save == MidSave::Unsafe);
         let installed = looked.installed.contains(id);
         let adds = matches!(why, Why::NewInPack | Why::NotInYourList);
+        // What cannot be had is not a change to make: it is shown with the mods left out.
+        let gone = adds && !installed && looked.gone.contains(id);
+        let why = match gone {
+            true => Why::NotInYourList,
+            false => why,
+        };
         Proposal {
             workshop_id: id.to_string(),
             title: title(id),
@@ -103,7 +113,8 @@ pub fn plan(looked: &Looked) -> Vec<Proposal> {
             collection: collection.to_string(),
             installed,
             chosen: matches!(why, Why::LeftThePack | Why::NewInPack) && !unsafe_now,
-            awaited: adds && !installed && looked.awaited.contains(id),
+            awaited: adds && !installed && !gone && looked.awaited.contains(id),
+            gone,
             announcement,
         }
     };
@@ -133,11 +144,12 @@ pub fn plan(looked: &Looked) -> Vec<Proposal> {
     found
 }
 
-/// By what is asked, then by collection, then by name.
+/// By what is asked, those that cannot be had last, then by collection, then by name.
 pub fn in_order(a: &Proposal, b: &Proposal) -> std::cmp::Ordering {
     let named = |p: &Proposal| p.title.clone().unwrap_or_default().to_lowercase();
-    (a.why, &a.collection, named(a), &a.workshop_id).cmp(&(
+    (a.why, a.gone, &a.collection, named(a), &a.workshop_id).cmp(&(
         b.why,
+        b.gone,
         &b.collection,
         named(b),
         &b.workshop_id,
@@ -157,6 +169,7 @@ pub fn after(proposals: Vec<Proposal>, chosen: &HashSet<String>) -> Vec<Proposal
                 (true, _) => {
                     p.why = Why::NewInPack;
                     p.awaited = true;
+                    p.gone = false;
                     p.chosen = true;
                 }
                 (false, Why::NewInPack) => {
@@ -224,6 +237,7 @@ mod tests {
         fresh: BTreeSet<String>,
         leaving: BTreeMap<String, String>,
         awaited: BTreeSet<String>,
+        gone: BTreeSet<String>,
         announcements: Vec<Announcement>,
         titles: BTreeMap<String, String>,
         active: HashSet<String>,
@@ -238,6 +252,7 @@ mod tests {
                 fresh: BTreeSet::new(),
                 leaving: BTreeMap::new(),
                 awaited: BTreeSet::new(),
+                gone: BTreeSet::new(),
                 announcements: Vec::new(),
                 titles: BTreeMap::new(),
                 active: set(active),
@@ -252,6 +267,7 @@ mod tests {
                 fresh: &self.fresh,
                 leaving: &self.leaving,
                 awaited: &self.awaited,
+                gone: &self.gone,
                 announcements: &self.announcements,
                 titles: &self.titles,
                 active: &self.active,
@@ -344,6 +360,38 @@ mod tests {
         let p = case.plan();
         assert!(p[0].awaited && !p[0].installed);
         assert!(!p[1].awaited, "4 is installed: it is no longer waited for");
+    }
+
+    #[test]
+    fn a_mod_that_cannot_be_had_is_shown_last_among_those_left_out_and_never_asked() {
+        // 3 and 4 came in; Steam tells nothing of 4, nor of 6, which was left out before.
+        let mut case = Case::of(
+            &[
+                ("3", "Core"),
+                ("4", "Core"),
+                ("5", "Core"),
+                ("6", "Core"),
+                ("7", "Core"),
+            ],
+            &["7"],
+        );
+        case.fresh = sorted(&["3", "4"]);
+        case.gone = sorted(&["4", "6", "7"]);
+        case.awaited = sorted(&["4"]);
+        case.titles.insert("5".to_string(), "Five".to_string());
+        let p = case.plan();
+        assert_eq!(
+            summary(&p),
+            vec![
+                ("3", Why::NewInPack, true),
+                ("5", Why::NotInYourList, false),
+                ("4", Why::NotInYourList, false),
+                ("6", Why::NotInYourList, false),
+            ],
+            "7 is installed and in the list: what Steam says of it is of no matter"
+        );
+        assert!(!p[0].gone && !p[1].gone && p[2].gone && p[3].gone);
+        assert!(!p[2].awaited && !p[2].asked());
     }
 
     #[test]
