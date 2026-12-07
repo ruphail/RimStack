@@ -1715,5 +1715,9 @@
  "{} mod you chose is installed now and joined the load order; Save writes it to the game.": "{} von dir gewählter Mod ist jetzt installiert und in die Ladereihenfolge aufgenommen; Sichern schreibt es ins Spiel.",
  "{} mods you chose are installed now and joined the load order; Save writes it to the game.": "{} von dir gewählte Mods sind jetzt installiert und in die Ladereihenfolge aufgenommen; Sichern schreibt es ins Spiel.",
  "RimStack {} is published by its authors; this build, {}, is a fork that adds the Modpack card, which that release does not have": "RimStack {} ist von seinen Autoren veröffentlicht; dieser Build, {}, ist ein Fork mit der Modpaket-Karte, die jene Version nicht hat",
- "A collection of the pack still lists it, but Steam tells nothing of it: it was removed, hidden or made private, so it cannot be downloaded.": "Eine Sammlung des Pakets führt ihn noch auf, aber Steam weiß nichts über ihn: Er wurde entfernt, verborgen oder auf privat gestellt und kann daher nicht heruntergeladen werden."
+ "A collection of the pack still lists it, but Steam tells nothing of it: it was removed, hidden or made private, so it cannot be downloaded.": "Eine Sammlung des Pakets führt ihn noch auf, aber Steam weiß nichts über ihn: Er wurde entfernt, verborgen oder auf privat gestellt und kann daher nicht heruntergeladen werden.",
+ "Subscribed to {} mod in Steam: it joins the load order once Steam has downloaded it.": "{} Mod in Steam abonniert: Er kommt in die Ladereihenfolge, sobald Steam ihn heruntergeladen hat.",
+ "Subscribed to {} mods in Steam: they join the load order once Steam has downloaded them.": "{} Mods in Steam abonniert: Sie kommen in die Ladereihenfolge, sobald Steam sie heruntergeladen hat.",
+ "They stay on the download list: press Subscribe in Steam there once Steam is running.": "Sie bleiben auf der Downloadliste: Drücke dort „In Steam abonnieren“, sobald Steam läuft.",
+ "Waiting for its download": "Wartet auf den Download"
 }

@@ -32,6 +32,12 @@ pub struct Paths {
     pub config: Option<PathBuf>,
     pub workshop: Option<PathBuf>,
     pub steam: bool,
+    /// Steam's own copy of the game, where Steam has one, even when the copy played is
+    /// another: Steam is asked through the Steamworks library of its own copy.
+    pub steam_game: Option<PathBuf>,
+    /// Where Steam puts the game's Workshop mods, even when the copy played is one outside
+    /// Steam whose Mods folder links into it. Unlike `workshop`, never read as a mod folder.
+    pub steam_workshop: Option<PathBuf>,
     /// Short form, `1.6`, from `<game>/Version.txt`.
     pub game_version: Option<String>,
     /// As `<game>/Version.txt` gives it: `1.6.4871 rev598`.
@@ -402,8 +408,13 @@ pub fn detect_on(os: Os, home: &Path, env: Env, overrides: &Overrides) -> Paths 
     };
 
     let given = |path: &Option<PathBuf>| path.as_deref().map(links::through);
+    let steam_game = found_game.as_ref().map(|(_, g)| g.clone());
+    let steam_workshop = found_game
+        .as_ref()
+        .and_then(|(l, _)| workshop_in(l))
+        .or_else(|| libraries.iter().find_map(workshop_in));
     let game = given(&overrides.game)
-        .or_else(|| found_game.as_ref().map(|(_, g)| g.clone()))
+        .or_else(|| steam_game.clone())
         .or_else(|| {
             let shops = other_shops(os, home, env);
             shops.iter().find_map(|place| game_in(os, place))
@@ -413,10 +424,7 @@ pub fn detect_on(os: Os, home: &Path, env: Env, overrides: &Overrides) -> Paths 
         if overrides.game.is_some() {
             return None;
         }
-        found_game
-            .as_ref()
-            .and_then(|(l, _)| workshop_in(l))
-            .or_else(|| libraries.iter().find_map(workshop_in))
+        steam_workshop.clone()
     });
     let full_game_version = game
         .as_ref()
@@ -465,6 +473,8 @@ pub fn detect_on(os: Os, home: &Path, env: Env, overrides: &Overrides) -> Paths 
         config,
         workshop,
         steam: !roots.is_empty(),
+        steam_game,
+        steam_workshop,
         game_version,
         full_game_version,
     }

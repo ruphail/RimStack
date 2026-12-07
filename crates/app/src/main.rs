@@ -42,7 +42,7 @@ fn steamworks(app: &App, request: &str) -> std::process::ExitCode {
     use rimstack_core::base::error::Error;
     use rimstack_core::rimworld::steamworks;
     let asked = steamworks::parse(request).ok_or_else(|| Error::refused("not a request"));
-    let library = app.paths().game.as_deref().and_then(steamworks::library);
+    let library = steamworks::library_of(&app.paths());
     let done = asked.and_then(|(action, ids)| {
         let library = library
             .ok_or_else(|| Error::program(said!("the game's Steam library was not found")))?;

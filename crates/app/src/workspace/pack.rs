@@ -3,6 +3,7 @@
 //! are made here and applied by the views, unsaved, like any other change to the list.
 
 use super::App;
+use super::fetch::{Done, SteamAsk};
 use rimstack_core::base::error::Error;
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::mods::library::Library;
@@ -11,8 +12,9 @@ use rimstack_core::sources::pack::plan::{self, Looked, Proposal, Why};
 use rimstack_core::sources::pack::{self, Pack, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Announcements kept with the last look, newest last.
 const KEPT_ANNOUNCEMENTS: usize = 400;
@@ -23,6 +25,10 @@ const FIRST_READ_FRESH: u64 = 7 * 24 * 60 * 60;
 
 /// Titles asked of Steam in one look, for pack mods that are not installed.
 const MOST_TITLES: usize = 300;
+
+/// How long a folder Steam has put in its Workshop folder, and that its record does not list
+/// yet, is left alone in case Steam is still writing it.
+const SETTLING: Duration = Duration::from_secs(2 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Setup {
@@ -459,6 +465,123 @@ impl App {
     }
 }
 
+impl App {
+    /// The pack's mods chosen at Apply that are not installed, subscribed to in Steam, which
+    /// downloads them and keeps them up to date: each joins the load order once it is there.
+    /// They leave the download list once Steam has taken them, and stay on it where it has
+    /// not.
+    pub fn subscribe_pack(self: &Arc<Self>, ids: &[String]) -> Done {
+        let subscribed = self.ask_steam(SteamAsk::Subscribe, ids);
+        if let Err(problem) = subscribed.note {
+            rimstack_core::problem!("modpack subscriptions: {problem}");
+            let stay = rimstack_core::say!(
+                "They stay on the download list: press Subscribe in Steam there once Steam is running."
+            );
+            let said = Sentence::joined(" ", vec![problem.sentence().clone(), stay]);
+            return Done::told(Err(Error::new(problem.kind(), said)));
+        }
+        self.forget_listed(ids);
+        // Steam downloads what is subscribed to by itself, sometimes only once the game is
+        // started through it; asked, it starts at once.
+        if let Err(problem) = self.ask_steam(SteamAsk::Download, ids).note {
+            rimstack_core::problem!("modpack downloads not asked of Steam: {problem}");
+        }
+        rimstack_core::note!("modpack subscribed in Steam to {}", ids.join(","));
+        self.link_awaited();
+        Done::told(Ok(rimstack_core::say_n!(
+            ids.len(),
+            "Subscribed to {} mod in Steam: it joins the load order once Steam has downloaded it.",
+            "Subscribed to {} mods in Steam: they join the load order once Steam has downloaded them."
+        )))
+    }
+
+    /// Where the copy of the game played is one outside Steam, it loads only its own Mods
+    /// folder, which links into Steam's Workshop folder. Each mod chosen from the pack that
+    /// Steam has downloaded since is linked in the same way, named by its Workshop id, and the
+    /// mod folders are read again: the look that follows adds it to the load order. How many
+    /// were linked.
+    pub fn link_awaited(self: &Arc<Self>) -> usize {
+        let paths = self.paths();
+        let (Some(workshop), Some(mods)) = (paths.steam_workshop.clone(), paths.local_mods())
+        else {
+            return 0;
+        };
+        // A game that reads the Workshop folder itself needs no link.
+        if paths.workshop.is_some() || !mods.is_dir() {
+            return 0;
+        }
+        let kept = Snapshot::read(&self.pack_snapshot_file()).unwrap_or_default();
+        if kept.awaited.is_empty() {
+            return 0;
+        }
+        let installed = self.installed_workshop();
+        let waiting: Vec<String> = kept
+            .awaited
+            .into_iter()
+            .filter(|id| !installed.contains(id))
+            .collect();
+        let record = workshop.parent().and_then(Path::parent).map(|steamapps| {
+            steamapps.join(format!(
+                "appworkshop_{}.acf",
+                rimstack_core::rimworld::paths::APP_ID
+            ))
+        });
+        let listed = record
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .map(|acf| rimstack_core::rimworld::workshop::installed_times(&acf));
+        let linked = link_downloaded(
+            &waiting,
+            &workshop,
+            &mods,
+            listed.as_ref(),
+            SystemTime::now(),
+        );
+        let mut made = 0;
+        for (id, outcome) in linked {
+            match outcome {
+                Ok(()) => made += 1,
+                Err(problem) => rimstack_core::problem!("modpack link for {id}: {problem}"),
+            }
+        }
+        if made > 0 {
+            rimstack_core::note!(
+                "modpack linked {made} from Steam's Workshop folder into the game's Mods folder"
+            );
+            self.rescan_soon();
+        }
+        made
+    }
+}
+
+/// Links into `mods` each of `ids` that Steam has finished downloading into `workshop`: a
+/// folder Steam's record lists, or one left as it is for a while where the record does not
+/// list it. Nothing is made where something of that name is already in `mods`. What was tried,
+/// and how it went.
+fn link_downloaded(
+    ids: &[String],
+    workshop: &Path,
+    mods: &Path,
+    listed: Option<&HashMap<String, u64>>,
+    now: SystemTime,
+) -> Vec<(String, std::io::Result<()>)> {
+    let settled = |id: &str, folder: &Path| {
+        if listed.is_some_and(|listed| listed.contains_key(id)) {
+            return true;
+        }
+        let changed = std::fs::metadata(folder).and_then(|m| m.modified());
+        changed.is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age >= SETTLING))
+    };
+    ids.iter()
+        .filter_map(|id| {
+            let (from, to) = (workshop.join(id), mods.join(id));
+            let taken = to.symlink_metadata().is_ok();
+            let ready =
+                rimstack_core::rimworld::about::locate(&from).is_some() && settled(id, &from);
+            (!taken && ready).then(|| (id.clone(), rimstack_core::base::links::make(&from, &to)))
+        })
+        .collect()
+}
+
 /// What the plan needs to know of the installed mods, by Workshop id.
 #[derive(Debug, Default)]
 struct Facts {
@@ -601,6 +724,139 @@ mod tests {
         kept.titles
             .insert(NOT_INSTALLED.into(), "Not Yet Here".into());
         kept.write(&app.pack_snapshot_file()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mod_steam_has_downloaded_is_linked_in_by_its_workshop_id_and_nothing_else_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workshop = tmp.path().join("steam/workshop/content/294100");
+        let mods = tmp.path().join("game/Mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        // Downloaded, and listed in Steam's record.
+        about(&workshop.join("3100000001"), "A.One", "One");
+        // Downloaded but not listed yet: Steam may still be writing it.
+        about(&workshop.join("3100000002"), "A.Two", "Two");
+        // 3100000003 is not downloaded yet; 3100000004 is in the Mods folder already.
+        about(&workshop.join("3100000004"), "A.Four", "Four");
+        std::fs::create_dir_all(mods.join("3100000004")).unwrap();
+        let listed: HashMap<String, u64> =
+            [("3100000001".to_string(), 1), ("3100000004".to_string(), 1)].into();
+        let ids: Vec<String> = ["3100000001", "3100000002", "3100000003", "3100000004"]
+            .map(String::from)
+            .to_vec();
+        let tried = |at: SystemTime| -> Vec<String> {
+            let tried = link_downloaded(&ids, &workshop, &mods, Some(&listed), at);
+            tried
+                .into_iter()
+                .map(|(id, outcome)| {
+                    outcome.unwrap();
+                    id
+                })
+                .collect()
+        };
+        let now = SystemTime::now();
+        assert_eq!(tried(now), ["3100000001"]);
+        assert!(mods.join("3100000001/About/About.xml").is_file());
+        assert_eq!(
+            std::fs::read_link(mods.join("3100000001")).unwrap(),
+            workshop.join("3100000001")
+        );
+        assert!(tried(now).is_empty(), "a link is made once");
+        // Left alone longer than Steam takes to write it, an unlisted folder is linked too.
+        assert_eq!(
+            tried(now + SETTLING + Duration::from_secs(1)),
+            ["3100000002"]
+        );
+        assert!(!mods.join("3100000003").exists());
+        let four = mods.join("3100000004").symlink_metadata().unwrap();
+        assert!(
+            !four.file_type().is_symlink(),
+            "what was there is left as it was"
+        );
+    }
+
+    /// A copy of the game outside Steam, set by hand, beside a Steam library that holds the
+    /// game and its Workshop folder: a pack mod chosen at Apply that Steam has downloaded since
+    /// is linked into the copy's Mods folder and counts as installed; one Steam has not
+    /// downloaded yet is not touched.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_mod_steam_downloaded_is_linked_into_a_copy_outside_steam_and_installed() {
+        use rimstack_core::rimworld::paths::Overrides;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let library = root.join("steam-library");
+        let steam_root = root.join("home/.local/share/Steam");
+        std::fs::create_dir_all(steam_root.join("steamapps")).unwrap();
+        let vdf = format!(
+            "\"libraryfolders\" {{ \"0\" {{ \"path\" \"{}\" \"apps\" {{ \"294100\" \"1\" }} }} }}",
+            library.display()
+        );
+        std::fs::write(steam_root.join("steamapps/libraryfolders.vdf"), vdf).unwrap();
+        about(
+            &library.join("steamapps/common/RimWorld/Data/Core"),
+            "Ludeon.RimWorld",
+            "Core",
+        );
+        let content = library.join("steamapps/workshop/content/294100");
+        about(&content.join(NOT_INSTALLED), "Late.Arrival", "Not Yet Here");
+        std::fs::write(
+            library.join("steamapps/workshop/appworkshop_294100.acf"),
+            format!(
+                "\"AppWorkshop\" {{ \"WorkshopItemsInstalled\" {{ \"{NOT_INSTALLED}\" {{ \"size\" \"1\" \"timeupdated\" \"1\" }} }} }}"
+            ),
+        )
+        .unwrap();
+        let copy = root.join("desktop/RimWorld");
+        about(&copy.join("Data/Core"), "Ludeon.RimWorld", "Core");
+        std::fs::create_dir_all(copy.join("Mods")).unwrap();
+        std::fs::write(copy.join("Version.txt"), "1.6.4871 rev598").unwrap();
+        std::fs::create_dir_all(root.join("config/Config")).unwrap();
+        std::fs::write(
+            root.join("config/Config/ModsConfig.xml"),
+            "<ModsConfigData><activeMods><li>ludeon.rimworld</li></activeMods></ModsConfigData>",
+        )
+        .unwrap();
+        let given = Overrides {
+            game: Some(copy.clone()),
+            config: Some(root.join("config")),
+            workshop: None,
+        };
+        let app = Arc::new(App::new(
+            root.join("home"),
+            &root.join("settings"),
+            &root.join("data"),
+            given,
+        ));
+        let paths = app.paths();
+        assert_eq!(
+            paths.workshop, None,
+            "the copy does not read Steam's Workshop folder"
+        );
+        assert!(paths.steam_game.is_some() && paths.steam_workshop.is_some());
+        let kept = Snapshot {
+            pack: pack_of(&[(NOT_INSTALLED, "Core"), (LEFT_OUT, "Content")]),
+            awaited: set(&[NOT_INSTALLED, LEFT_OUT]).into_iter().collect(),
+            at: 10,
+            ..Snapshot::default()
+        };
+        kept.write(&app.pack_snapshot_file()).unwrap();
+
+        assert_eq!(app.link_awaited(), 1);
+        let link = copy.join("Mods").join(NOT_INSTALLED);
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            content.join(NOT_INSTALLED)
+        );
+        assert!(!copy.join("Mods").join(LEFT_OUT).exists());
+        app.rescan();
+        assert!(app.installed_workshop().contains(NOT_INSTALLED));
+        assert_eq!(
+            app.link_awaited(),
+            0,
+            "an installed mod is not linked again"
+        );
     }
 
     #[cfg(unix)]

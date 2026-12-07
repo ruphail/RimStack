@@ -21,6 +21,18 @@ impl Downloads {
         work: impl FnOnce() -> Done + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.task_then(doing, updating, work, None, cx);
+    }
+
+    /// A task, and what is done with how it went once it has: `then`.
+    pub(super) fn task_then(
+        &mut self,
+        doing: Sentence,
+        updating: Option<ModId>,
+        work: impl FnOnce() -> Done + Send + 'static,
+        then: Option<super::Then>,
+        cx: &mut Context<Self>,
+    ) {
         if self.demo {
             return;
         }
@@ -28,6 +40,7 @@ impl Downloads {
             doing: put(&doing),
             updating,
             work: Box::new(work),
+            then,
         };
         match self.tasks.running {
             true => self.tasks.waiting.push_back(waits),
@@ -39,6 +52,7 @@ impl Downloads {
         self.tasks.running = true;
         self.tasks.note = waits.doing;
         self.tasks.updating = waits.updating;
+        self.tasks.then = waits.then;
         crate::jobs::run("download task", cx, waits.work, |downloads, done, cx| {
             downloads.finish(done, cx);
             if let Some(next) = downloads.tasks.waiting.pop_front() {
@@ -52,6 +66,9 @@ impl Downloads {
         let app = crate::ui::app(cx);
         if done.wrote {
             app.rescan_soon();
+        }
+        if let Some(then) = self.tasks.then.take() {
+            then(self, &done.note, cx);
         }
         self.tasks.note = match done.note {
             Ok(did) => {

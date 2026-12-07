@@ -27,7 +27,8 @@ With Discord set up, each change also shows the pack author's note from #pack-up
 
 - **Ticked changes are made in the load order, in one step.** Mods that leave are deactivated. Mods that join are placed where their category and the load-order rules put them, the way a mod you activate by hand is placed. No other mod moves, and no Sort is needed.
 - **Nothing reaches the game before Save.** Undo takes the whole step back, and the list as it was is kept in the history ("Before the modpack's changes").
-- **A ticked mod that is not installed goes on the Download list,** and RimStack asks whether to download it with SteamCMD into the game's Mods folder (or to install SteamCMD first). You can also subscribe in Steam instead. Either way, the mod joins the load order by itself as soon as it is installed; there is no second Apply.
+- **A ticked mod that is not installed is subscribed to in Steam.** Steam must be running. RimStack subscribes through Steam's own copy of the game and asks Steam to download the mod at once; Steam then keeps it up to date like any other subscription. The card shows "Waiting for its download" until the mod is there, and it then joins the load order by itself; there is no second Apply. If Steam cannot be asked (it is not running, say), the mod stays on the Download list and the card says why: press **Subscribe in Steam** there once Steam runs.
+- **Without Steam,** a ticked mod that is not installed goes on the Download list instead, and RimStack asks whether to download it with SteamCMD into the game's Mods folder (or to install SteamCMD first).
 - **Unticked changes are declined.** They are not asked again and move to the two lower groups, where you can still tick them later.
 
 ## What it will not do
@@ -35,7 +36,8 @@ With Discord set up, each change also shows the pack author's note from #pack-up
 - **It never removes a mod the pack did not hold** unless you tick it yourself in the last group. Your own patch mods that are not from the Workshop never appear at all.
 - **It never loses a change.** A change waits until the *saved* list holds it or you decline it. If you apply and then close without saving, it is proposed again.
 - **It never treats a Steam hiccup as a change.** If Steam does not return a collection, or the pack has shrunk to less than half its size, it proposes nothing and says why. What it found at the last good look stays on the card.
-- **It never subscribes or downloads without asking.**
+- **It never subscribes or downloads on its own.** Only Apply, for the mods you ticked, or a button that says so does.
+- **It never unsubscribes.** A mod that left the pack is deactivated, and stays subscribed in Steam.
 
 ## How it keeps track
 
@@ -75,7 +77,11 @@ The parser was checked in December 2026 against a month of real #pack-updates po
 
 To point RimStack at your copy outside Steam, open **Settings** and set the game folder (for example `C:\Users\<you>\Desktop\RimWorld.v1.7.5000\RimWorld`). RimStack then reads that copy's Mods folder, including the links into Steam's Workshop folder. Leave the Workshop folder unset: the game outside Steam only loads what is in its Mods folder.
 
-A mod downloaded with SteamCMD lands in that Mods folder as a real folder named by its Workshop id, next to your links. RimStack keeps such copies up to date itself; Steam does not. If you would rather have the mod linked like the others, subscribe in Steam and link it your usual way instead of confirming the SteamCMD download: RimStack activates it either way once it is there.
+Such a copy loads only its Mods folder, so a mod Steam downloads into its Workshop folder needs a link there. When Apply subscribes to a pack mod, RimStack watches Steam's Workshop folder (every few seconds for a quarter of an hour, then every minute) and, once Steam has finished the download, links the mod into the game's Mods folder the way the others are linked: a junction named by its Workshop id, leading to `steamapps\workshop\content\294100\<id>`. It then reads the mod folders again, and the mod joins the load order. Nothing is made where something of that name is already in the Mods folder, so a link your own tooling made first is left as it is. Steam updates the mod through the link.
+
+A download counts as finished once Steam's record (`appworkshop_294100.acf`) lists it, or after its folder has been left alone for two minutes. Each link made is noted in `diagnostics.log` as `modpack linked …`.
+
+A mod downloaded with SteamCMD instead (when Steam is not there) lands in that Mods folder as a real folder named by its Workshop id, next to your links. RimStack keeps such copies up to date itself; Steam does not.
 
 ## Files
 

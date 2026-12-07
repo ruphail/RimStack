@@ -29,11 +29,21 @@ use std::time::Duration;
 
 const TICK: Duration = Duration::from_secs(60);
 
+/// What is done on the window's thread with how a task went, once it has.
+type Then = Box<
+    dyn FnOnce(
+        &mut Downloads,
+        &rimstack_core::base::error::Result<rimstack_core::base::sentence::Sentence>,
+        &mut Context<Downloads>,
+    ),
+>;
+
 /// A task waiting for the one before it: two would write the same SteamCMD folder.
 struct Waiting {
     doing: String,
     updating: Option<ModId>,
     work: Box<dyn FnOnce() -> crate::workspace::fetch::Done + Send>,
+    then: Option<Then>,
 }
 
 #[derive(Default)]
@@ -42,6 +52,7 @@ struct Tasks {
     note: String,
     updating: Option<ModId>,
     cloning: Option<usize>,
+    then: Option<Then>,
     waiting: VecDeque<Waiting>,
 }
 

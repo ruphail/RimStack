@@ -1715,5 +1715,9 @@
  "{} mod you chose is installed now and joined the load order; Save writes it to the game.": "{} wybrany przez ciebie mod jest już zainstalowany i trafił do kolejności ładowania; Zapisz zapisuje to do gry.",
  "{} mods you chose are installed now and joined the load order; Save writes it to the game.": "{} wybrane przez ciebie mody są już zainstalowane i trafiły do kolejności ładowania; Zapisz zapisuje to do gry.|{} wybranych przez ciebie modów jest już zainstalowanych i trafiło do kolejności ładowania; Zapisz zapisuje to do gry.",
  "RimStack {} is published by its authors; this build, {}, is a fork that adds the Modpack card, which that release does not have": "Autorzy opublikowali RimStack {}; ta kompilacja, {}, to fork z kartą Modpack, której tamto wydanie nie ma",
- "A collection of the pack still lists it, but Steam tells nothing of it: it was removed, hidden or made private, so it cannot be downloaded.": "Kolekcja paczki nadal go wymienia, ale Steam nic o nim nie mówi: został usunięty, ukryty lub ustawiony jako prywatny, więc nie da się go pobrać."
+ "A collection of the pack still lists it, but Steam tells nothing of it: it was removed, hidden or made private, so it cannot be downloaded.": "Kolekcja paczki nadal go wymienia, ale Steam nic o nim nie mówi: został usunięty, ukryty lub ustawiony jako prywatny, więc nie da się go pobrać.",
+ "Subscribed to {} mod in Steam: it joins the load order once Steam has downloaded it.": "Zasubskrybowano {} mod w Steam: trafi do kolejności ładowania, gdy Steam go pobierze.",
+ "Subscribed to {} mods in Steam: they join the load order once Steam has downloaded them.": "Zasubskrybowano {} mody w Steam: trafią do kolejności ładowania, gdy Steam je pobierze.|Zasubskrybowano {} modów w Steam: trafią do kolejności ładowania, gdy Steam je pobierze.",
+ "They stay on the download list: press Subscribe in Steam there once Steam is running.": "Zostają na liście pobierania: naciśnij tam „Subskrybuj w Steam”, gdy Steam będzie uruchomiony.",
+ "Waiting for its download": "Czeka na pobranie"
 }

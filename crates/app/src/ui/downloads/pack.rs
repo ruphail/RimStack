@@ -30,6 +30,11 @@ const FIRST_REST: usize = 5;
 /// Seconds between looks taken by themselves.
 const EVERY: u64 = 30 * 60;
 
+/// While mods subscribed to from the pack wait for Steam, how often Steam's Workshop folder is
+/// looked at, and for how long; the minute's tick goes on after.
+const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+const WATCH_LONGEST: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 pub(super) struct PackCard {
     busy: bool,
     /// A look asked for while one ran: taken once that one is done.
@@ -53,6 +58,9 @@ pub(super) struct PackCard {
     token_kept: bool,
     /// What the last thing done answered, a line each.
     said: Vec<Sentence>,
+    /// Steam's Workshop folder is looked at for the mods subscribed to, or is being so.
+    watching: bool,
+    linking: bool,
 }
 
 impl PackCard {
@@ -80,6 +88,8 @@ impl PackCard {
             token,
             token_kept: false,
             said: Vec::new(),
+            watching: false,
+            linking: false,
         }
     }
 
@@ -201,12 +211,92 @@ impl Downloads {
     }
 
     /// Looks again every half hour. The player's ticks are kept from one look to the next.
+    /// Mods subscribed to from the pack are looked for in Steam's Workshop folder each time.
     pub(super) fn pack_tick(&mut self, cx: &mut Context<Self>) {
         let due = crate::workspace::now_secs().saturating_sub(self.pack.asked_at) >= EVERY;
         let by_itself = super::super::app(cx).pack_by_itself();
         if by_itself && due && !self.pack.busy && !self.pack.setup_open {
             self.check_pack(From::Steam, cx);
         }
+        if self.pack_awaits() {
+            self.link_from_steam(cx);
+        }
+    }
+
+    /// A mod chosen from the pack is not installed yet.
+    fn pack_awaits(&self) -> bool {
+        let Some(Ok(look)) = &self.pack.look else {
+            return false;
+        };
+        look.proposals.iter().any(|p| p.awaited && !p.installed)
+    }
+
+    /// Links into the game's Mods folder what Steam has downloaded of the mods chosen from the
+    /// pack, off the window's thread; the mod folders are then read again, and the look that
+    /// follows adds them to the load order.
+    fn link_from_steam(&mut self, cx: &mut Context<Self>) {
+        if self.demo || self.pack.linking {
+            return;
+        }
+        self.pack.linking = true;
+        let app = super::super::app(cx);
+        crate::jobs::run(
+            "modpack links",
+            cx,
+            move || app.link_awaited(),
+            |downloads, _, _| downloads.pack.linking = false,
+        );
+    }
+
+    /// Steam takes its time to download what was subscribed to: the mods chosen are looked for
+    /// every few seconds while they wait, for a quarter of an hour at most.
+    fn watch_steam(&mut self, cx: &mut Context<Self>) {
+        if self.demo || self.pack.watching {
+            return;
+        }
+        self.pack.watching = true;
+        let started = std::time::Instant::now();
+        cx.spawn(async move |downloads, cx| {
+            loop {
+                cx.background_executor().timer(WATCH_EVERY).await;
+                let going = downloads.update(cx, |downloads, cx| {
+                    let waits = downloads.pack_awaits() && started.elapsed() < WATCH_LONGEST;
+                    match waits {
+                        true => downloads.link_from_steam(cx),
+                        false => downloads.pack.watching = false,
+                    }
+                    waits
+                });
+                if !matches!(going, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The pack's mods chosen that are not installed are subscribed to in Steam, which is
+    /// asked to download them at once; what Steam answered is said on the card.
+    fn subscribe_from_pack(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let app = super::super::app(cx);
+        let count = ids.len();
+        let then: super::Then = Box::new(|downloads, note, cx| {
+            downloads.pack.said = vec![match note {
+                Ok(said) => said.clone(),
+                Err(problem) => problem.sentence().clone(),
+            }];
+            if note.is_ok() {
+                downloads.watch_steam(cx);
+            }
+            cx.notify();
+        });
+        self.task_then(
+            say!("Subscribing to {} in Steam…", count),
+            None,
+            move || app.subscribe_pack(&ids),
+            Some(then),
+            cx,
+        );
     }
 
     /// The mod folders changed: what is installed is looked at again, without asking Steam,
@@ -257,6 +347,10 @@ impl Downloads {
     fn pack_applied(&mut self, applied: Applied, chosen: &HashSet<String>, cx: &mut Context<Self>) {
         let (on, off) = (applied.on.len(), applied.off.len());
         let (to_download, declined) = (applied.to_download.len(), applied.declined);
+        // Steam, where it is there, gets the mods that are not installed: it keeps them up to
+        // date. Elsewhere SteamCMD does, as the download list asks.
+        let action = self.list.action.clone();
+        let by_steam = action.subscribe;
         if on + off > 0 {
             navigate::go(Go::TakePack(applied.off, applied.on), cx);
         }
@@ -268,7 +362,9 @@ impl Downloads {
                 off
             ));
         }
-        if to_download > 0 {
+        if to_download > 0 && by_steam {
+            said.push(say!("Subscribing to {} in Steam…", to_download));
+        } else if to_download > 0 {
             said.push(say_n!(
                 to_download,
                 "{} mod put on the download list: it joins the load order once it is installed.",
@@ -288,10 +384,15 @@ impl Downloads {
         }
         self.pack.ticks.clear();
         self.tell_pack(cx);
-        if to_download > 0 {
-            // Each step is asked first, as the download list asks it; where this system can
-            // only subscribe, the download list offers that.
-            let action = self.list.action.clone();
+        if to_download > 0 && by_steam {
+            let ids = applied
+                .to_download
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect();
+            self.subscribe_from_pack(ids, cx);
+        } else if to_download > 0 {
+            // Each step is asked first, as the download list asks it.
             if action.download {
                 navigate::go(Go::DownloadListed, cx);
             } else if action.install_steamcmd {
@@ -404,7 +505,7 @@ impl Downloads {
             })
             .when(missing && p.awaited, |d| {
                 d.child(
-                    Chip::new(put(&say!("On the download list")))
+                    Chip::new(put(&say!("Waiting for its download")))
                         .tone(c.ok)
                         .icon("clock")
                         .tip(put(&say!(

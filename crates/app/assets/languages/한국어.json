@@ -1715,5 +1715,9 @@
  "{} mod you chose is installed now and joined the load order; Save writes it to the game.": "선택한 모드 {}개가 설치되어 배열에 추가되었습니다. 저장하면 게임에 반영됩니다.",
  "{} mods you chose are installed now and joined the load order; Save writes it to the game.": "선택한 모드 {}개가 설치되어 배열에 추가되었습니다. 저장하면 게임에 반영됩니다.",
  "RimStack {} is published by its authors; this build, {}, is a fork that adds the Modpack card, which that release does not have": "제작자가 RimStack {}을(를) 배포했습니다. 현재 빌드 {}은(는) 모드팩 카드를 추가한 포크이며, 해당 릴리스에는 이 카드가 없습니다",
- "A collection of the pack still lists it, but Steam tells nothing of it: it was removed, hidden or made private, so it cannot be downloaded.": "팩의 컬렉션에는 아직 들어 있지만 Steam이 이 항목에 대해 아무 정보도 주지 않습니다. 삭제되었거나 숨겨졌거나 비공개로 바뀌어 다운로드할 수 없습니다."
+ "A collection of the pack still lists it, but Steam tells nothing of it: it was removed, hidden or made private, so it cannot be downloaded.": "팩의 컬렉션에는 아직 들어 있지만 Steam이 이 항목에 대해 아무 정보도 주지 않습니다. 삭제되었거나 숨겨졌거나 비공개로 바뀌어 다운로드할 수 없습니다.",
+ "Subscribed to {} mod in Steam: it joins the load order once Steam has downloaded it.": "Steam에서 모드 {}개를 구독했습니다. Steam이 다운로드하면 배열에 추가됩니다.",
+ "Subscribed to {} mods in Steam: they join the load order once Steam has downloaded them.": "Steam에서 모드 {}개를 구독했습니다. Steam이 다운로드하면 배열에 추가됩니다.",
+ "They stay on the download list: press Subscribe in Steam there once Steam is running.": "다운로드 목록에 남아 있습니다. Steam이 실행되면 그곳에서 'Steam에서 구독'을 누르세요.",
+ "Waiting for its download": "다운로드 대기 중"
 }

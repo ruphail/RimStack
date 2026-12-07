@@ -271,6 +271,16 @@ fn a_game_set_by_hand_wins_and_has_no_workshop() {
     assert_eq!(paths.game, Some(copy));
     assert_eq!(paths.workshop, None);
     assert_eq!(paths.roots().len(), 1);
+    // Steam's own copy and its Workshop folder stay known, to ask Steam and to link from.
+    let root = root.canonicalize().unwrap();
+    assert_eq!(
+        paths.steam_game,
+        Some(root.join("steamapps/common/RimWorld"))
+    );
+    assert_eq!(
+        paths.steam_workshop,
+        Some(root.join("steamapps/workshop/content/294100"))
+    );
 }
 
 #[test]

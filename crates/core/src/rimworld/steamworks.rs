@@ -53,6 +53,15 @@ pub fn library(game_dir: &Path) -> Option<PathBuf> {
         .map(|entry| entry.path)
 }
 
+/// The library of Steam's own copy of the game comes first: a copy played outside Steam may
+/// carry one that does not reach Steam, which would take a subscription and do nothing.
+pub fn library_of(paths: &crate::rimworld::paths::Paths) -> Option<PathBuf> {
+    [paths.steam_game.as_deref(), paths.game.as_deref()]
+        .into_iter()
+        .flatten()
+        .find_map(library)
+}
+
 pub fn parse(request: &str) -> Option<(Action, Vec<u64>)> {
     let (what, ids) = request.split_once(':')?;
     let action = match what {
@@ -449,6 +458,31 @@ mod tests {
     }
 
     #[test]
+    fn steam_s_own_copy_of_the_game_lends_its_library_before_the_copy_played() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = |game: &str| {
+            let at = tmp
+                .path()
+                .join(game)
+                .join("RimWorldWin64_Data/Plugins/x86_64");
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("steam_api64.dll"), "").unwrap();
+            at.join("steam_api64.dll")
+        };
+        let (steam, played) = (plugins("steam"), plugins("desktop"));
+        let mut paths = crate::rimworld::paths::Paths {
+            game: Some(tmp.path().join("desktop")),
+            steam_game: Some(tmp.path().join("steam")),
+            ..Default::default()
+        };
+        assert_eq!(library_of(&paths), Some(steam));
+        paths.steam_game = None;
+        assert_eq!(library_of(&paths), Some(played));
+        paths.game = None;
+        assert_eq!(library_of(&paths), None);
+    }
+
+    #[test]
     fn the_library_is_found_inside_a_mac_application_deeper_than_the_walk_goes() {
         let tmp = tempfile::tempdir().unwrap();
         let inside = tmp
@@ -503,7 +537,7 @@ mod tests {
                     &home,
                     &crate::rimworld::paths::Overrides::from_env(),
                 );
-                library(paths.game.as_ref().unwrap()).unwrap()
+                library_of(&paths).unwrap()
             }
         };
         // SAFETY: loading runs no Steam code; symbols are only looked up.
