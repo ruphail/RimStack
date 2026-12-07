@@ -280,11 +280,19 @@ impl Downloads {
     fn subscribe_from_pack(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         let app = super::super::app(cx);
         let count = ids.len();
-        let then: super::Then = Box::new(|downloads, note, cx| {
-            downloads.pack.said = vec![match note {
+        let asking = say!("Subscribing to {} in Steam…", count);
+        let then: super::Then = Box::new(move |downloads, note, cx| {
+            // What Steam answered takes the place of the line that said it was being asked;
+            // what else Apply said stays.
+            let answer = match note {
                 Ok(said) => said.clone(),
                 Err(problem) => problem.sentence().clone(),
-            }];
+            };
+            let said = &mut downloads.pack.said;
+            match said.iter().position(|line| *line == asking) {
+                Some(at) => said[at] = answer,
+                None => said.push(answer),
+            }
             if note.is_ok() {
                 downloads.watch_steam(cx);
             }
