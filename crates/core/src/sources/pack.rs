@@ -248,6 +248,11 @@ pub struct Snapshot {
     /// Workshop titles of pack mods that are not installed, as last read.
     #[serde(default)]
     pub titles: BTreeMap<String, String>,
+    /// Pack mods that are not installed and that Steam tells nothing of: removed from the
+    /// Workshop, hidden or private, though a collection still lists them. They cannot be
+    /// downloaded, so they are shown and never asked.
+    #[serde(default)]
+    pub gone: BTreeSet<String>,
 }
 
 impl Snapshot {
@@ -315,6 +320,27 @@ impl Snapshot {
         self.awaited
             .retain(|id| pack.holds(id) && !saved.contains(id));
         self.titles.retain(|id, _| pack.holds(id));
+        self.gone.retain(|id| pack.holds(id));
+    }
+
+    /// What Steam answered when asked about the pack's mods that are not installed: a title
+    /// for each of `asked` it knows, nothing for one that is no longer to be had.
+    pub fn told(&mut self, asked: &[String], titles: Vec<(String, String)>) {
+        let titles: BTreeMap<String, String> = titles
+            .into_iter()
+            .filter(|(_, title)| !title.trim().is_empty())
+            .collect();
+        for id in asked {
+            match titles.get(id) {
+                Some(title) => {
+                    self.gone.remove(id);
+                    self.titles.insert(id.clone(), title.clone());
+                }
+                None => {
+                    self.gone.insert(id.clone());
+                }
+            }
+        }
     }
 
     /// Keeps the newest `most` announcements, newest last.
@@ -548,6 +574,7 @@ mod tests {
         assert!(!kept.is_first());
         assert!(kept.pack.holds("1"));
         assert!(kept.fresh.is_empty() && kept.leaving.is_empty() && kept.roots.is_empty());
+        assert!(kept.gone.is_empty() && kept.titles.is_empty());
     }
 
     #[test]
@@ -634,6 +661,40 @@ mod tests {
         );
         assert!(kept.fresh.is_empty() && kept.awaited.is_empty() && kept.titles.is_empty());
         assert!(kept.leaving.is_empty(), "it was never in the saved list");
+    }
+
+    #[test]
+    fn a_mod_steam_tells_nothing_of_is_gone_until_steam_tells_of_it_again() {
+        let mut kept = Snapshot::default();
+        kept.follow(
+            &pack_of(&[("1", "Core"), ("2", "Core"), ("3", "Core")]),
+            &[],
+            &ids(&[]),
+            10,
+        );
+        let asked = ["1".to_string(), "2".to_string(), "3".to_string()];
+        kept.told(
+            &asked,
+            vec![("1".into(), "One".into()), ("3".into(), " ".into())],
+        );
+        assert_eq!(
+            kept.gone,
+            BTreeSet::from(["2".to_string(), "3".to_string()])
+        );
+        assert_eq!(kept.titles.get("1").map(String::as_str), Some("One"));
+        // 2 is back on the Workshop; 3 left the pack.
+        kept.told(
+            &asked,
+            vec![("1".into(), "One".into()), ("2".into(), "Two".into())],
+        );
+        kept.follow(
+            &pack_of(&[("1", "Core"), ("2", "Core")]),
+            &[],
+            &ids(&[]),
+            20,
+        );
+        assert!(kept.gone.is_empty());
+        assert_eq!(kept.titles.len(), 2);
     }
 
     #[test]
