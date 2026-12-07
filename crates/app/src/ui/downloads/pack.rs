@@ -412,11 +412,21 @@ impl Downloads {
                         ))),
                 )
             })
-            .when(missing && !p.awaited, |d| {
+            .when(missing && !p.awaited && !p.gone, |d| {
                 d.child(
                     Chip::new(put(&say!("Not installed")))
                         .tone(c.warn)
                         .icon("download"),
+                )
+            })
+            .when(p.gone, |d| {
+                d.child(
+                    Chip::new(put(&say!("Not on the Workshop")))
+                        .tone(c.warn)
+                        .icon("circle-alert")
+                        .tip(put(&say!(
+                            "A collection of the pack still lists it, but Steam tells nothing of it: it was removed, hidden or made private, so it cannot be downloaded."
+                        ))),
                 )
             })
             .when_some(mid_save, |d, (said, tone)| {
