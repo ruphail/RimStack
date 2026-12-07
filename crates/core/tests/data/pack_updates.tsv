@@ -1,0 +1,132 @@
+# Progression's #pack-updates as it stood from 2026-11-04 to 2026-12-06: every post that
+# announces a change, in order. One post a line, tab-separated:
+#   message id, added|removed, collection, link|embed, Workshop id, title, note
+# "link" posts carry the mod's address on a line of its own under the headline; "embed" posts
+# were edited by their author, which takes that line out and leaves the address in the embed.
+# A note written as #N stands for N characters of the author's own words, left out here.
+1567483585085308979	added	Core	link	3832843406	[LFS] UI Rethemed - Core	#28
+1567483710511775846	added	Core	link	3832850311	[LFS] UI Rethemed - Factions	#88
+1568321404905201705	added	Core	link	3834465412	Bulk Stonecutting - Keep Progress	#82
+1568326864219676673	added	Core	embed	2748222814	Cleaning Speed	#121
+1568507760335790160	added	Core	link	3834876866	Medieval Overhaul - Timber Keep Progress	#134
+1568507932566622303	added	Content	link	3835096426	Medic Warcasket	#54
+1568509735353847851	added	Core	link	3834396059	AASB2: Underground Ore x3	#79
+1568511252517494825	added	Core	link	3829500081	RimHUD Passion Icons	#234
+1568764180511727716	added	Core	link	3834172773	[LFS] UI Rethemed - Ideology	#99
+1568823289038512290	removed	Core	link	3742925193	Modern History Menu	#15
+1568823493175283835	added	Core	link	3830774158	[LFS] UI Rethemed - History	#83
+1569101400145661975	added	Core	link	3835975372	Ambience Core	#68
+1569129685638447317	added	Core	link	3836369455	Baby Birds Can't Fly	#106
+1569133547845845033	added	Core	link	3832293718	[DG]More Door Variants	#196
+1569184227675865210	added	Core	link	3687750532	Automatic Foraging	#190
+1569393078790258894	added	Content	link	3836445267	Panning For Gold Ore Patch	#88
+1569395894552363069	added	Core	link	3836624677	I Can Sit On This Throne	#67
+1569400737862254613	added	Core	link	3834891951	Visual Progression Framework	#59
+1569400977554153597	added	Core	embed	3836592165	Visual Progression: Van's Hemogen Vials	#99
+1569672347382841364	added	Core	link	3829638797	Dynamic Spacefarer Policy	#62
+1569962882647457904	added	Core	link	3837322529	Linkable Descriptions	#69
+1569975829864251532	added	Content	link	3837632462	Injector Implant	#181
+1570028502042812427	removed	Core	link	3752932665	Modern Notifications	#32
+1570028635757346826	added	Core	link	3827650605	[LFS] UI Rethemed - Notifications	#41
+1570028978020810752	removed	Core	link	3649094165	Declutter UI	#184
+1570029258842185780	added	Core	link	3826865706	[LFS] UI Rethemed - Main Bar	#260
+1570148033159626812	added	Core	link	3730861087	Chemfuel Retexture	#26
+1570148122703954011	added	Core	link	3454176238	Chemfuel Retextured : For Medieval and Tribal	#26
+1570148280275312641	added	Core	link	3837997724	Visual Progression: Chemfuel	#112
+1570192454186049597	added	Core	link	3541295970	Van's Retexture : Organ jars	#26
+1570192657362460672	added	Core	link	3838085030	Visual Progression: Van's Organ Jars	#194
+1570193608559038635	added	Core	link	3837808142	Mech Group Rename & Caravan List	#44
+1570542515512287476	added	Core	link	3829391880	[LFS] UI Rethemed - Quests	#360
+1570542798728335463	added	Core	link	3828731834	[LFS] UI Rethemed - Wildlife	#34
+1570542939606876304	added	Core	link	3831602102	[LFS] UI Rethemed - Animals	#34
+1570544433038893230	removed	Core	link	712141500	Animal Tab	#26
+1570545175082569739	removed	Core	link	3626725895	Faction Territories and Vassalage	#255
+1570545392334929951	added	Core	link	3828062951	These Are Our Lands	An elegant replacement from <@272126043735719941>, also including airspace territories. Should be a clean transiton mid-save between them (Apparently?) 0.00ms average overhead. Enjoy.
+1570545668840230984	removed	Core	embed	3768849805	Faction Territories FPS Fix	#20
+1571117832609996891	added	Core	link	3839235856	Never Home Area	Adds new zone options for permanantly forbidding an area from being added to the home area. 0.00ms average overhead. Enjoy!
+1571123123938529281	added	Cosmetics	link	3839041756	Player Multicolor Ideology Icon	#117
+1571125619616649308	added	Core	embed	3827953715	CAI 5000 Performance Fix (1.7)	#68
+1571138407374262333	added	Core	link	3835520732	Vehicles at Work	#183
+1571175290594525399	removed	Cosmetics	embed	3367310887	Ponpeco Furnitures : Kids' Room	#455
+1571175499819126947	removed	Cosmetics	link	3610234567	Ponpeco Furnitures : Sci-Fi	#20
+1571175592743800883	removed	Cosmetics	link	3482959515	Ponpeco Pajamas	#20
+1571535359282647272	added	Core	link	3453364177	Rustic Meal Retexture	#26
+1571535521182908588	added	Core	link	3834892583	Visual Progression: Meals	#143
+1571537375668998215	added	Cosmetics	link	3833016652	SQUISHY Ranged	#295
+1571549657040162847	removed	Core	link	3827953715	CAI 5000 Performance Fix (1.7)	#100
+1571554436936106115	removed	Core	link	1508850027	RimHUD	#64
+1571554545929289920	removed	Core	link	3829500081	RimHUD Passion Icons	#29
+1571554705522303141	removed	Core	link	3788686557	Better Inspect Pane	#32
+1571555050558455849	added	Core	link	3828206639	[LFS] UI Rethemed - Colonist Card	#394
+1571556204432597013	added	Core	link	3830054994	[LFS] UI Rethemed - Architect	#341
+1571571968174592084	added	Content	link	3710302618	Wayward Biomes: Core	#26
+1571572072096997424	added	Content	link	3837906824	Wayward Biomes: Tangled Hollows	#55
+1571682171293409294	removed	Cosmetics	link	3549854404	Chest Hair Tattoos	#24
+1571682355515498609	added	Cosmetics	link	3823805934	Body Hair Framework	#51
+1571682512747503659	added	Cosmetics	link	3825963278	Morton's Body Hair (Not Tattoos)	#33
+1571895779629465651	added	Core	link	3840876824	[LFS] UI Rethemed - Relationships	#116
+1571967627205677157	removed	Core	link	2854221326	Cybranian - Social Interface	#26
+1572013717233729557	added	Content	link	3841078351	Overlord Warcasket	#235
+1572025152697274369	added	Cosmetics	link	3293767181	NANAME Floors	#227
+1572025437725532406	added	Cosmetics	link	3502765685	Smooth Terrain	#67
+1572045869442932889	added	Core	link	3840498215	UI Rethemed - Era Looks	#245
+1572210257399255140	added	Core	link	3773448562	Milky Way	#74
+1572229214424277033	added	Content	link	3840130852	Sling Framework	#45
+1572229699491463261	added	Content	embed	3836765380	Cherokee Sling - Vehicle and Container Airlift	#130
+1572233694176084139	added	Cosmetics	link	3492647454	Fog Color Changer	#98
+1572395584533565530	added	Core	link	3841674396	Progression: Water	#25
+1572395694831181825	added	Core	link	3841675689	Progression: Power	#22
+1572395885437001789	added	Core	link	3841677765	Progression: Vehicles	#57
+1572396050319147140	added	Core	link	3841676471	Progression: Waste	#84
+1572396563144118315	removed	Core	embed	3014810352	[LYN] VVE Renamed	#34
+1572398139384795230	added	Core	embed	3009527756	Engine Industries	#75
+1572398594332295231	added	Content	link	3627439568	Utility Vehicle	#61
+1572399902305165355	added	Content	link	3367924127	GTek's Vehicles - 1998 Subaru Forester	#122
+1572400333953433713	added	Content	link	3430904230	HE-Chevrolet Tahoe '07	#158
+1572402115027144836	added	Content	link	3281446276	HE-Ford B700 Bus '87	#108
+1573118264111005727	added	Core	link	3842457773	Time Since Save	#75
+1573120373678153749	added	Content	link	3842174841	Map Vehicles – Ocean Expansion	#244
+1574060683169894436	added	Content	link	3844020959	HYRAX	#51
+1574067870873157653	added	Cosmetics	link	3840619132	Styles Pack for VFE Classical (Fan Mod)	#107
+1574068455974502500	added	Cosmetics	link	3843473937	Soviet Ideology Style	#96
+1574455297223696485	added	Core	link	3844147232	Resource Readout+	#86
+1574455948104433816	added	Content	link	3840648231	Nurgle Slug Herald	#56
+1574457721082749058	added	Content	link	3844425399	Hemophage Warcasket	#113
+1574459850425892910	removed	Core	link	3764537806	Sleek Work Priorities	#81
+1574460080643113105	added	Core	link	3835296643	[LFS] UI Rethemed - Work	#187
+1575301499741798412	added	Content	embed	3845869507	Big and Small Furniture - Giant Bed Styles	#98
+1575302321628385360	added	Cosmetics	link	3845579824	Scattered Stones - Adaptive Storage Fix	#60
+1575304230053355611	added	Cosmetics	link	3844916996	Mechanoid Hive Style	#88
+1577010713258364933	added	Core	link	3847973873	Show Me Gif	#62
+1577012307324838112	added	Cosmetics	link	3847022757	Morton's Styles Frigid	#108
+1577101703310741615	removed	Core	link	3742689571	Sleek Work Schedule Tab	#54
+1577101844231229473	removed	Core	link	3408065390	Chronos Pointer - Schedule Menu Enhancement	#45
+1577102109395132468	added	Core	link	3844746798	[LFS] UI Rethemed - Schedule	#135
+1577121617832841457	added	Core	embed	3848833161	Hatshots	#153
+1577138222310494343	added	Content	embed	3847678223	[CF] VRE - Fungoid Better Head Parts	#125
+1577138623562776679	added	Core	link	3843116764	Stash Search	#172
+1577200423096418336	added	Core	embed	3844912151	UI Rethemed Notifications - Music Manager Integration	#105
+1577361775962234922	removed	Core	link	2345493945	[LTO] Colony Groups	#99
+1577361854487990443	removed	Core	link	3720856279	Useful Marks in Colony Groups	#45
+1577362177722028042	added	Core	link	3847790828	[LFS] UI Rethemed - Colonist Portrait	#255
+1577362468936618067	removed	Core	link	3749216803	Colonist Bar Dividers	#49
+1577579884459462707	removed	Core	link	3727287885	Work History	Was not very interesting or useful enough to warrant its placement on the colonist tabs, and isn't going to survive the global UI retheme going on right now. Safe to remove midsave from my experience.
+1577786734945505426	removed	Core	link	3587621326	Oxygen Detector	#100
+1577794122922852554	removed	Core	link	3648522175	Medieval Overhaul ReGrowth 2 Patch [DEPRECATED]	#64
+1577812217691115666	removed	Core	link	3323569935	Colored Categories	#69
+1577819105988313099	removed	Core	link	3332424173	Alternate Research Projects	#65
+1578478144074031176	added	Cosmetics	link	3850654299	Actually Vanilla Music Expansion 2	#88
+1578488331531190283	added	Cosmetics	link	3849284863	Cute Chicks and Hatchlings	#65
+1578543837284925581	added	Cosmetics	link	3850358035	Weathering	#49
+1578572336536490098	removed	Core	link	3609897594	Nice Inventory Tab	#15
+1578572418728075438	removed	Core	link	3744201621	True RPG Inventory	#15
+1578572574760247378	removed	Core	link	3740700588	Modern Social Tab	#15
+1578572714040631307	removed	Core	link	3781978940	Bio Tab+	#15
+1578573061580398613	added	Core	link	3825029855	[LFS] UI Rethemed - Inspector Tabs	#215
+1578585945223995472	added	Core	embed	3850563963	[LFS] UI Rethemed - Loading Screen	#337
+1578875303483154563	added	Content	link	3519963835	Warehouse Storage	#252
+1578993739177926687	removed	Core	link	2890920739	BetterInfoCard	#15
+1578994020817047622	added	Core	link	3843294270	[LFS] UI Rethemed - Info Card	#214
+1579019740377124958	added	Cosmetics	link	3676411167	[TW1.7]工业风格 Industrialism Style	#255
+1579057356162207927	removed	Core	link	3538143191	BetterInspectCard	#39
+1579066706783903824	added	Content	embed	3837999796	Titan Vehicles (Continued)	#314
