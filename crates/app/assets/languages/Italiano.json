@@ -1714,5 +1714,6 @@
  "{} mods put on the download list: they join the load order once they are installed.": "{} mod messi nella lista dei download: entrano nell'ordine di caricamento appena sono installati.",
  "{} mod you chose is installed now and joined the load order; Save writes it to the game.": "{} mod che hai scelto è ora installato ed è entrato nell'ordine di caricamento; Salva lo scrive nel gioco.",
  "{} mods you chose are installed now and joined the load order; Save writes it to the game.": "{} mod che hai scelto sono ora installati e sono entrati nell'ordine di caricamento; Salva lo scrive nel gioco.",
- "RimStack {} is published by its authors; this build, {}, is a fork that adds the Modpack card, which that release does not have": "RimStack {} è pubblicato dai suoi autori; questa build, la {}, è un fork che aggiunge la scheda Modpack, che quella versione non ha"
+ "RimStack {} is published by its authors; this build, {}, is a fork that adds the Modpack card, which that release does not have": "RimStack {} è pubblicato dai suoi autori; questa build, la {}, è un fork che aggiunge la scheda Modpack, che quella versione non ha",
+ "A collection of the pack still lists it, but Steam tells nothing of it: it was removed, hidden or made private, so it cannot be downloaded.": "Una collezione del pack lo elenca ancora, ma Steam non ne dice nulla: è stato rimosso, nascosto o reso privato, quindi non può essere scaricato."
 }

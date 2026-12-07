@@ -1714,5 +1714,6 @@
  "{} mods put on the download list: they join the load order once they are installed.": "모드 {}개를 다운로드 목록에 넣었습니다. 설치되면 배열에 추가됩니다.",
  "{} mod you chose is installed now and joined the load order; Save writes it to the game.": "선택한 모드 {}개가 설치되어 배열에 추가되었습니다. 저장하면 게임에 반영됩니다.",
  "{} mods you chose are installed now and joined the load order; Save writes it to the game.": "선택한 모드 {}개가 설치되어 배열에 추가되었습니다. 저장하면 게임에 반영됩니다.",
- "RimStack {} is published by its authors; this build, {}, is a fork that adds the Modpack card, which that release does not have": "제작자가 RimStack {}을(를) 배포했습니다. 현재 빌드 {}은(는) 모드팩 카드를 추가한 포크이며, 해당 릴리스에는 이 카드가 없습니다"
+ "RimStack {} is published by its authors; this build, {}, is a fork that adds the Modpack card, which that release does not have": "제작자가 RimStack {}을(를) 배포했습니다. 현재 빌드 {}은(는) 모드팩 카드를 추가한 포크이며, 해당 릴리스에는 이 카드가 없습니다",
+ "A collection of the pack still lists it, but Steam tells nothing of it: it was removed, hidden or made private, so it cannot be downloaded.": "팩의 컬렉션에는 아직 들어 있지만 Steam이 이 항목에 대해 아무 정보도 주지 않습니다. 삭제되었거나 숨겨졌거나 비공개로 바뀌어 다운로드할 수 없습니다."
 }
