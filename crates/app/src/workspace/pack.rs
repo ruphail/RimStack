@@ -244,6 +244,7 @@ impl App {
             fresh: &kept.fresh,
             leaving: &kept.leaving,
             awaited: &kept.awaited,
+            gone: &kept.gone,
             announcements: &kept.announcements,
             titles: &kept.titles,
             active: &facts.active,
@@ -260,7 +261,7 @@ impl App {
             .collect();
         let count = |why: Why| proposals.iter().filter(|p| p.why == why).count();
         rimstack_core::note!(
-            "modpack look from={:?} members={} installed={} in_list={} left={} new={} left_out={} outside={} awaited={} arrived={} announcements={}",
+            "modpack look from={:?} members={} installed={} in_list={} left={} new={} left_out={} gone={} outside={} awaited={} arrived={} announcements={}",
             from,
             kept.pack.members.len(),
             kept.pack
@@ -276,6 +277,7 @@ impl App {
             count(Why::LeftThePack),
             count(Why::NewInPack),
             count(Why::NotInYourList),
+            proposals.iter().filter(|p| p.gone).count(),
             count(Why::NotInPack),
             kept.awaited.len(),
             arrived.len(),
@@ -291,24 +293,25 @@ impl App {
         })
     }
 
-    /// Steam's titles for the pack's mods that are not installed, so each is shown by name.
-    /// A failure leaves them shown by their ids.
+    /// Steam is asked about the pack's mods that are not installed: its titles show each by
+    /// name, and a mod it tells nothing of cannot be downloaded. A failure leaves what was
+    /// known as it was.
     fn read_titles(&self, kept: &mut Snapshot, facts: &Facts) {
-        let unnamed: Vec<String> = kept
+        let asked: Vec<String> = kept
             .pack
             .members
             .keys()
-            .filter(|id| !facts.installed.contains(*id) && !kept.titles.contains_key(*id))
+            .filter(|id| !facts.installed.contains(*id))
             .take(MOST_TITLES)
             .cloned()
             .collect();
-        if unnamed.is_empty() {
+        if asked.is_empty() {
             return;
         }
-        match rimstack_core::rimworld::workshop::fetch_details(&unnamed) {
+        match rimstack_core::rimworld::workshop::fetch_details(&asked) {
             Ok(details) => {
-                let titled = details.into_iter().filter(|d| !d.title.trim().is_empty());
-                kept.titles.extend(titled.map(|d| (d.id, d.title)));
+                let titles = details.into_iter().map(|d| (d.id, d.title)).collect();
+                kept.told(&asked, titles);
             }
             Err(problem) => rimstack_core::problem!("modpack titles not read: {problem}"),
         }
@@ -716,6 +719,24 @@ mod tests {
         let look = app.look_at_pack(From::Kept).unwrap();
         assert_eq!(look.asked(), 0);
         assert!(look.proposals.iter().all(|p| !p.awaited));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_mod_steam_tells_nothing_of_is_shown_as_gone_and_is_not_a_change_to_make() {
+        let (_tmp, app) = linked();
+        changed_pack(&app);
+        let file = app.pack_snapshot_file();
+        let mut kept = Snapshot::read(&file).unwrap();
+        kept.gone.insert(NOT_INSTALLED.into());
+        kept.write(&file).unwrap();
+        let look = app.look_at_pack(From::Kept).unwrap();
+        let of = |id: &str| look.proposals.iter().find(|p| p.workshop_id == id);
+        let gone = of(NOT_INSTALLED).unwrap();
+        assert!(gone.gone && !gone.chosen);
+        assert_eq!(gone.why, Why::NotInYourList);
+        assert!(!of(DIVIDERS).unwrap().gone);
+        assert_eq!(look.asked(), 2, "Work History leaves and the Dividers join");
     }
 
     #[test]
