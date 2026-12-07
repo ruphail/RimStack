@@ -16,7 +16,7 @@ The card sorts what it finds into four groups:
 
 - **Left the pack:** mods that left the pack and are still in your list. Ticked.
 - **New in the pack:** mods that came into the pack and are not in your list. Ticked. One that is not installed carries a **Not installed** chip.
-- **In the pack, not in your list:** pack mods you left out before RimStack first looked, or declined since. Unticked; tick one to add it.
+- **In the pack, not in your list:** pack mods you left out before RimStack first looked, or declined since. Unticked; tick one to add it. A mod with a **Not on the Workshop** chip is one a collection still lists although Steam tells nothing of it (removed, hidden or private): it cannot be downloaded, so it is listed last here and never counts as a change.
 - **In your list, not in the pack:** Workshop mods in your list that the pack does not hold, folded until you press Show. These are your own additions, or mods that left the pack before RimStack first looked. Unticked, and they stay unless you tick them.
 
 Only the first two groups count as changes. Their number is shown on the Downloads tab and in the Mods tab's review list, and a notice tells you once when it grows.
@@ -44,7 +44,7 @@ With Discord set up, each change also shows the pack author's note from #pack-up
 - **Your own later edits are yours.** A pack mod you deactivate by hand after saving it is not proposed again; it shows under "In the pack, not in your list".
 - **Every copy of a mod counts.** A Workshop folder, a link to one in the game's Mods folder (as in a copy of the game outside Steam), a SteamCMD download, and a local copy that notes its id in `About/PublishedFileId.txt` are all recognised.
 
-Each look writes one line to `diagnostics.log` in RimStack's data folder, starting with `modpack look`, with the counts it found.
+Each look writes one line to `diagnostics.log` in RimStack's data folder, starting with `modpack look`, with the counts it found: the pack's mods, how many of them are installed and in your list, and how many rows each group holds.
 
 ## Discord setup (optional, about 5 minutes)
 
