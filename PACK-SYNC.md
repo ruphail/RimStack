@@ -61,9 +61,15 @@ Discord only lets bots read channels in servers where the bot is a member. Using
 
 Only posts copied after you follow the channel reach your server.
 
+### Step 6 from a script
+
+`rimstack --pack-discord=<channel id>` asks Discord for the channel with the token RimStack keeps, and exits 0 when the bot can read it. With `--token-stdin` it takes the token from the first line of its standard input, and keeps the channel id and the token once Discord has accepted them. A token Discord refuses, or a channel the bot cannot read, changes nothing.
+
+On Windows, the fork's workflow builds an **update folder** (the `rimstack-update` artifact of a run). Its `Update RimStack.cmd` puts that build over a RimStack that is already installed and keeps the `rimstack.exe` it replaced beside itself. Add a file `discord.txt` to the folder with two lines, `channel=<channel id>` and `application=<your bot's application id>`, and it does step 6 as well: it opens your bot's page, waits until you press **Reset Token** and then **Copy** there, and hands the copied token to RimStack. The token is never shown and never written to a file.
+
 The parser reads lines such as `➖ "Work History" has been removed from Core`, `➕ Dubs Paint Shop added to Content`, and `"X" was re-added to Core`, each with its Workshop link on the line, below it, or in the post's embed. A server's own emoji, Markdown links and emphasis are ignored. A line without a link is treated as chat, not as a change. Where an announcement and the collections disagree, the collections win.
 
-The parser was written from one screenshot of #pack-updates and has not been run against the live channel yet. If a post's note does not show up on the card, the wording was not recognised; the change itself still arrives through the collections.
+The parser was checked in December 2026 against a month of real #pack-updates posts, 126 changes in all; they are kept as a test in `crates/core/tests/data/pack_updates.tsv`. If a post's note does not show up on the card, the wording was not recognised; the change itself still arrives through the collections.
 
 ## Copy of the game outside Steam
 

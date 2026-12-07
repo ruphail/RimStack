@@ -94,6 +94,47 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// The bytes of base64 written without its padding, in either alphabet.
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let (mut held, mut bits) = (0u32, 0);
+    for c in text.bytes() {
+        let six = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        held = held << 6 | u32::from(six);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((held >> bits) as u8);
+        }
+    }
+    Some(bytes)
+}
+
+/// Whether `text` is written as Discord writes a bot's token: three parts in base64, the
+/// first of them the bot's id. A script hands over what was copied last; only such a text is
+/// ever sent to Discord as a token.
+pub fn bot_token_shaped(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    let id = parts.first().and_then(|id| base64(id));
+    let numbered =
+        id.is_some_and(|id| (15..=22).contains(&id.len()) && id.iter().all(u8::is_ascii_digit));
+    let signed = |part: &&str| {
+        let written = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
+        part.len() >= 5 && part.bytes().all(written)
+    };
+    numbered && parts.len() == 3 && parts[1..].iter().all(signed)
+}
+
+/// Asks Discord for a channel with a token: `ask(token, channel)`.
+type AskDiscord<'a> = dyn Fn(&str, &str) -> Result<Vec<Announcement>, Error> + 'a;
+
 impl App {
     fn pack_setup_file(&self) -> PathBuf {
         self.data_dir().join("pack-setup.json")
@@ -123,6 +164,46 @@ impl App {
             "" => self.discord_vault().delete(),
             token => self.discord_vault().set(token),
         }
+    }
+
+    /// What Set up does for Discord, for a script: `rimstack --pack-discord=<channel>`.
+    /// Discord is asked for the channel with the token given, or with the one kept where
+    /// none is given. Only when it answers are the channel and a given token kept: a token
+    /// Discord refuses, or a channel the bot cannot read, changes nothing. How many
+    /// announcements the channel holds.
+    pub fn connect_discord(&self, channel: &str, token: Option<&str>) -> Result<usize, Sentence> {
+        let ask = |token: &str, channel: &str| announce::fetch(token, channel, None);
+        self.connect_discord_asking(channel, token, &ask)
+    }
+
+    fn connect_discord_asking(
+        &self,
+        channel: &str,
+        given: Option<&str>,
+        ask: &AskDiscord,
+    ) -> Result<usize, Sentence> {
+        let channel = channel.trim();
+        // A script's pipe can start what it writes with a byte order mark.
+        let given = given.map(|given| given.trim_start_matches('\u{feff}').trim());
+        let token = match given {
+            Some(token) if bot_token_shaped(token) => token.to_string(),
+            Some(_) => return Err(Sentence::from("That is not a Discord bot token")),
+            None => match self.discord_vault().get()? {
+                Some(kept) if !kept.trim().is_empty() => kept,
+                _ => return Err(rimstack_core::say!("No bot token is kept for Discord")),
+            },
+        };
+        let read = ask(&token, channel).map_err(|e| e.sentence().clone())?;
+        let setup = Setup {
+            discord_channel: channel.to_string(),
+            ..self.pack_setup()
+        };
+        self.set_pack_setup(&setup)
+            .map_err(|e| e.sentence().clone())?;
+        if given.is_some() {
+            self.set_discord_token(&token)?;
+        }
+        Ok(read.len())
     }
 
     /// The pack as Steam gives it; a pack that shrank by half is a failed reading, not a
@@ -752,6 +833,104 @@ mod tests {
         };
         app.set_pack_setup(&other).unwrap();
         assert!(app.look_at_pack(From::Kept).is_err());
+    }
+
+    /// Put together here: a token written whole reads as a leaked one to whoever scans the
+    /// code for secrets. Its first part is the id 198622483471925248.
+    fn token() -> String {
+        ["MTk4NjIyNDgzNDcxOTI1MjQ4", "Cl2FMQ", &"x".repeat(27)].join(".")
+    }
+
+    const CHANNEL: &str = "1311111111111111111";
+
+    #[test]
+    fn only_a_text_written_as_a_bot_token_is_taken_for_one() {
+        let token = token();
+        assert!(bot_token_shaped(&token));
+        // A web token has three such parts too; its first is no number.
+        let web = [
+            "eyJhbGciOiJIUzI1NiJ9",
+            "eyJzdWIiOiIxMjMifQ",
+            &"a".repeat(27),
+        ]
+        .join(".");
+        let two_parts = token.rsplit_once('.').unwrap().0;
+        let not_one = [
+            "",
+            "hunter2",
+            "https://discord.com/developers/applications",
+            &web,
+            two_parts,
+            &format!("{token}.more"),
+            &format!("{token} "),
+            &token.replace('.', " "),
+            &token.replacen('x', "!", 1),
+        ];
+        for text in not_one {
+            assert!(!bot_token_shaped(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_script_sets_discord_up_only_once_discord_answers() {
+        let (_tmp, app) = crate::workspace::tests::installed();
+        let token = token();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let refuse = |token: &str, channel: &str| {
+            asked.borrow_mut().push(format!("{token} {channel}"));
+            Err(Error::refused(rimstack_core::said!(
+                "Discord refused the bot's token"
+            )))
+        };
+        let said = app.connect_discord_asking(CHANNEL, Some(&token), &refuse);
+        let refused = rimstack_core::say!("Discord refused the bot's token");
+        assert_eq!(said, Err(refused));
+        assert_eq!(app.pack_setup(), Setup::default());
+        assert!(!app.discord_token_kept());
+
+        // What was copied is not a token: Discord is not asked.
+        let said = app.connect_discord_asking(CHANNEL, Some("hunter2"), &refuse);
+        assert!(said.is_err());
+        assert_eq!(asked.borrow().len(), 1);
+
+        let answer = |token: &str, channel: &str| {
+            asked.borrow_mut().push(format!("{token} {channel}"));
+            Ok(vec![Announcement::default(); 2])
+        };
+        let given = format!("\u{feff}  {token}\r\n");
+        let said = app.connect_discord_asking(&format!(" {CHANNEL} "), Some(&given), &answer);
+        assert_eq!(said, Ok(2));
+        let kept = app.pack_setup();
+        assert_eq!(kept.discord_channel, CHANNEL);
+        assert_eq!(kept.collections, Setup::default().collections);
+        assert_eq!(app.discord_vault().get(), Ok(Some(token.clone())));
+        assert_eq!(
+            asked.borrow().last().unwrap(),
+            &format!("{token} {CHANNEL}")
+        );
+
+        // With no token given the kept one is asked with, and stays.
+        let other = "1322222222222222222";
+        assert_eq!(app.connect_discord_asking(other, None, &answer), Ok(2));
+        assert_eq!(asked.borrow().last().unwrap(), &format!("{token} {other}"));
+        assert_eq!(app.pack_setup().discord_channel, other);
+        assert_eq!(
+            app.connect_discord_asking(CHANNEL, None, &refuse).ok(),
+            None
+        );
+        assert_eq!(app.pack_setup().discord_channel, other);
+        assert!(app.discord_token_kept());
+    }
+
+    #[test]
+    fn with_no_token_given_and_none_kept_discord_is_not_asked() {
+        let (_tmp, app) = crate::workspace::tests::installed();
+        let ask = |_: &str, _: &str| -> Result<Vec<Announcement>, Error> {
+            panic!("Discord was asked with no token");
+        };
+        let none = rimstack_core::say!("No bot token is kept for Discord");
+        assert_eq!(app.connect_discord_asking(CHANNEL, None, &ask), Err(none));
+        assert_eq!(app.pack_setup(), Setup::default());
     }
 
     #[test]

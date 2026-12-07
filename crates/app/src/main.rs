@@ -57,6 +57,29 @@ fn steamworks(app: &App, request: &str) -> std::process::ExitCode {
     }
 }
 
+/// `rimstack --pack-discord=<channel id>`, for a script that sets the modpack's Discord notes
+/// up: exits 0 when Discord gave the channel to the bot token kept. With `--token-stdin` the
+/// token is the first line of the standard input, and is kept with the channel once Discord
+/// has taken it. What was found is said on the standard output, a problem on the error's.
+fn pack_discord(app: &App, channel: &str) -> std::process::ExitCode {
+    let given = std::env::args().any(|a| a == "--token-stdin").then(|| {
+        let mut line = String::new();
+        // A line that cannot be read is no token, and is refused as one.
+        let _ = std::io::stdin().read_line(&mut line);
+        line
+    });
+    match app.connect_discord(channel, given.as_deref()) {
+        Ok(announcements) => {
+            println!("The bot reads the channel; announcements in it: {announcements}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(problem) => {
+            eprintln!("{problem}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> std::process::ExitCode {
     let steam_request =
         std::env::args().find_map(|a| a.strip_prefix("--steamworks=").map(String::from));
@@ -69,6 +92,11 @@ fn main() -> std::process::ExitCode {
     let app = Arc::new(App::from_environment());
     if let Some(request) = steam_request {
         return steamworks(&app, &request);
+    }
+    if let Some(channel) =
+        std::env::args().find_map(|a| Some(a.strip_prefix("--pack-discord=")?.to_string()))
+    {
+        return pack_discord(&app, &channel);
     }
     STARTED.get_or_init(Instant::now);
     if let Err(problem) = rimstack_core::base::diagnostics::start(&app.diagnostics_file()) {

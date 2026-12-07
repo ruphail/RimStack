@@ -1,0 +1,2 @@
+# Windows runs these: its own line ends, whatever system checks them out.
+update/* text eol=crlf

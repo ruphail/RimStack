@@ -43,5 +43,28 @@ jobs:
           name: rimstack-windows
           path: target/packages/*
           if-no-files-found: error
+      # What goes over a RimStack that is already installed: the program alone, zipped, with
+      # the script that swaps it in (packaging/windows/update).
+      - name: The update folder
+        shell: pwsh
+        run: |
+          $out = "target\update"
+          Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory $out | Out-Null
+          Copy-Item "packaging\windows\update\Update RimStack.cmd", "packaging\windows\update\update.ps1" $out
+          $exe = "target\packaging\RimStack\rimstack.exe"
+          Compress-Archive -Path $exe -DestinationPath "$out\rimstack.zip"
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item $exe).Length
+          "commit=$($env:GITHUB_SHA.Substring(0, 7))", "sha256=$hash", "size=$size" | Set-Content "$out\build.txt" -Encoding ascii
+          Get-Content "$out\build.txt"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rimstack-update
+          path: target/update/*
+          if-no-files-found: error
+      - name: The update, tried on this machine
+        shell: powershell
+        run: packaging\windows\try-update.ps1
       - name: The modpack sync's tests, on Windows
         run: cargo test --release -p rimstack-core --lib sources::pack
