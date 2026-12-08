@@ -67,4 +67,6 @@ jobs:
         shell: powershell
         run: packaging\windows\try-update.ps1
       - name: The modpack sync's tests, on Windows
-        run: cargo test --release -p rimstack-core --lib sources::pack
+        # The junction a subscribed mod is linked with is made through cmd's mklink: only a
+        # Windows machine can try it.
+        run: cargo test --release -p rimstack-core --lib -- sources::pack a_link_made_leads_to_its_folder steam_s_own_copy_of_the_game
