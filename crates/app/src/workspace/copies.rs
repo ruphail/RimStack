@@ -3,7 +3,7 @@ use super::fetch::Done;
 use rimstack_core::base::error::{Error, Result};
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::kept::copies::Copies;
-use rimstack_core::mods::library::Library;
+use rimstack_core::mods::library::{Library, ModId};
 use rimstack_core::sources::downloads::{self, OnDisk, Origin};
 use rimstack_core::sources::{redownload, rimsort_steamcmd};
 use rimstack_core::{said, say_n};
@@ -49,11 +49,17 @@ impl App {
     }
 
     /// The copies in the game's Mods folder whose version is known, by Workshop id; RimSort's
-    /// record is read only for those RimStack did not download.
-    pub(super) fn copies_known(&self, library: &Library, kept: &Copies) -> OnDisk {
+    /// record is read only for those RimStack did not download. A link into Steam's Workshop
+    /// folder (`linked`) is Steam's, not a copy.
+    pub(super) fn copies_known(
+        &self,
+        library: &Library,
+        kept: &Copies,
+        linked: &HashMap<ModId, String>,
+    ) -> OnDisk {
         let copies: Vec<&String> = library
             .loadable()
-            .filter(|(_, m)| downloads::is_copy(m))
+            .filter(|(id, m)| downloads::is_copy(m) && !linked.contains_key(id))
             .map(|(_, m)| &m.folder)
             .collect();
         let rimsort = match self.paths().local_mods() {

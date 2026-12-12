@@ -1,6 +1,8 @@
 //! The Modpack card: what changed in the pack the player follows, ticked as it should be,
 //! with the pack author's note beside each. Apply makes the ticked changes in the load order
 //! inside RimStack only, each mod placed as one activated by hand is; Save still writes it.
+//! Followed by itself (the `packApplies` setting), the ticked changes are made, saved and
+//! subscribed to as soon as a look finds them, while the game is closed.
 
 use super::Downloads;
 use super::screen::text_fill;
@@ -19,10 +21,12 @@ use gpui::{
 };
 use rimstack_core::base::error::Error;
 use rimstack_core::base::sentence::Sentence;
+use rimstack_core::kept::settings::Switch;
 use rimstack_core::sources::pack::announce::MidSave;
 use rimstack_core::sources::pack::plan::{self, Proposal, Why};
 use rimstack_core::{say, say_n};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 /// Mods in the pack but not in the list are shown this many at first.
 const FIRST_REST: usize = 5;
@@ -34,6 +38,10 @@ const EVERY: u64 = 30 * 60;
 /// looked at, and for how long; the minute's tick goes on after.
 const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 const WATCH_LONGEST: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// Following the pack, how long after Steam failed to subscribe or unsubscribe it is asked
+/// again.
+const ASK_STEAM_AGAIN: u64 = 30 * 60;
 
 pub(super) struct PackCard {
     busy: bool,
@@ -61,6 +69,17 @@ pub(super) struct PackCard {
     /// Steam's Workshop folder is looked at for the mods subscribed to, or is being so.
     watching: bool,
     linking: bool,
+    /// Following the pack: the mods the last change activated and deactivated, until the
+    /// Mods view says it was saved.
+    followed: Option<(usize, usize)>,
+    /// Following the pack waits for the game to be closed.
+    held: bool,
+    /// Steam is being asked to drop what left the pack.
+    unsubscribing: bool,
+    /// After Steam failed to subscribe or to unsubscribe, when following the pack asks it again;
+    /// 0 for not before it fails.
+    subscribe_again_at: u64,
+    unsubscribe_again_at: u64,
 }
 
 impl PackCard {
@@ -90,6 +109,11 @@ impl PackCard {
             said: Vec::new(),
             watching: false,
             linking: false,
+            followed: None,
+            held: false,
+            unsubscribing: false,
+            subscribe_again_at: 0,
+            unsubscribe_again_at: 0,
         }
     }
 
@@ -169,12 +193,13 @@ impl Downloads {
             }
             (look, From::Kept) => look,
         };
+        let follows = self.follows_pack(cx);
         if let Ok(look) = &look {
             let proposed = |id: &String| look.proposals.iter().any(|p| p.workshop_id == *id);
             self.pack.ticks.retain(|id, _| proposed(id));
-            if !look.arrived.is_empty() {
+            if !look.arrived.is_empty() && !follows {
                 let count = look.arrived.len();
-                navigate::go(Go::TakePack(Vec::new(), look.arrived.clone()), cx);
+                navigate::go(Go::TakePack(Vec::new(), look.arrived.clone(), false), cx);
                 self.pack.said = vec![say_n!(
                     count,
                     "{} mod you chose is installed now and joined the load order; Save writes it to the game.",
@@ -182,8 +207,149 @@ impl Downloads {
                 )];
             }
         }
+        let arrived = match (&look, follows) {
+            (Ok(look), true) => look.arrived.clone(),
+            _ => Vec::new(),
+        };
         self.pack.look = Some(look);
         self.tell_pack(cx);
+        if follows {
+            self.follow_pack(arrived, cx);
+        }
+    }
+
+    /// The pack is followed by itself.
+    fn follows_pack(&self, cx: &Context<Self>) -> bool {
+        super::super::app(cx).settings().switch(Switch::PackApplies)
+    }
+
+    /// Following the pack by itself, once a look is back and while the game is closed: the
+    /// changes ticked are made in the load order and saved, a new mod that is not installed is
+    /// subscribed to in Steam, and Steam is asked to drop the mods that left the pack once the
+    /// saved list let go of them. A change left unticked, as one the pack's author says is not
+    /// safe mid-save starts, waits on the card. A mod that arrived while the game ran is
+    /// proposed again at the next look, and taken then.
+    fn follow_pack(&mut self, arrived: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(Ok(look)) = &self.pack.look else {
+            return;
+        };
+        if look.game_running {
+            let waits = look.asked() > 0 || !arrived.is_empty() || !look.unsubscribe.is_empty();
+            self.pack.held = waits;
+            return;
+        }
+        self.pack.held = false;
+        let now = crate::workspace::now_secs();
+        let unsubscribe = !look.unsubscribe.is_empty() && now >= self.pack.unsubscribe_again_at;
+        // Subscribed to before, and not installed yet: asked again only once Steam failed.
+        let again = self.pack.subscribe_again_at != 0 && now >= self.pack.subscribe_again_at;
+        let made = |p: &&Proposal| {
+            let waits = p.awaited && !again;
+            p.asked() && self.pack.ticked(p) && !p.gone && !waits
+        };
+        let proposals: Vec<Proposal> = look.proposals.iter().filter(made).cloned().collect();
+        let made = Look {
+            proposals,
+            ..look.clone()
+        };
+        if unsubscribe {
+            self.unsubscribe_from_pack(cx);
+        }
+        if made.proposals.is_empty() || self.pack.busy {
+            if !arrived.is_empty() {
+                let applied = Applied {
+                    on: arrived,
+                    ..Applied::default()
+                };
+                self.pack_applied(applied, &HashSet::new(), true, cx);
+            }
+            return;
+        }
+        if again {
+            self.pack.subscribe_again_at = 0;
+        }
+        let chosen: HashSet<String> = made
+            .proposals
+            .iter()
+            .map(|p| p.workshop_id.clone())
+            .collect();
+        self.pack.busy = true;
+        let app = super::super::app(cx);
+        crate::jobs::run(
+            "modpack followed",
+            cx,
+            move || (app.apply_pack(&made, &chosen), chosen),
+            move |downloads, (applied, chosen), cx| {
+                downloads.pack.busy = false;
+                match applied {
+                    Ok(mut applied) => {
+                        applied.on.extend(arrived);
+                        downloads.pack_applied(applied, &chosen, true, cx);
+                    }
+                    Err(e) => downloads.pack.said.push(e.sentence().clone()),
+                }
+                if let Some(from) = downloads.pack.again.take() {
+                    downloads.check_pack(from, cx);
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Steam is asked to drop the mods that left the pack and that the saved list let go of,
+    /// one task among those Downloads asks of Steam; what it answered is said on the card.
+    fn unsubscribe_from_pack(&mut self, cx: &mut Context<Self>) {
+        if self.demo || self.pack.unsubscribing {
+            return;
+        }
+        self.pack.unsubscribing = true;
+        let app = super::super::app(cx);
+        let then: super::Then = Box::new(|downloads, note, cx| {
+            let pack = &mut downloads.pack;
+            pack.unsubscribing = false;
+            let line = match note {
+                Ok(said) => said.clone(),
+                Err(problem) => {
+                    pack.unsubscribe_again_at = crate::workspace::now_secs() + ASK_STEAM_AGAIN;
+                    problem.sentence().clone()
+                }
+            };
+            if !line.is_empty() {
+                pack.said.push(line);
+            }
+            cx.notify();
+        });
+        self.task_then(
+            say!("Unsubscribe…"),
+            None,
+            move || app.unsubscribe_left(),
+            Some(then),
+            cx,
+        );
+    }
+
+    /// The Mods view saved a change made by following the pack: the card says so, and the disk
+    /// is looked at again so that what the saved list let go of is dropped in Steam.
+    pub(crate) fn pack_saved(&mut self, cx: &mut Context<Self>) {
+        if let Some((on, off)) = self.pack.followed.take() {
+            let unsaved = say!(
+                "{} activated, {} deactivated; Save writes it to the game.",
+                on,
+                off
+            );
+            let saved = say!(
+                "Followed by itself and saved: {} activated, {} deactivated.",
+                on,
+                off
+            );
+            let said = &mut self.pack.said;
+            match said.iter().position(|line| *line == unsaved) {
+                Some(at) => said[at] = saved,
+                None => said.push(saved),
+            }
+        }
+        self.check_pack(From::Kept, cx);
+        cx.notify();
     }
 
     /// The changes that wait, counted where the other tabs show them, and told once in a
@@ -217,6 +383,9 @@ impl Downloads {
         let by_itself = super::super::app(cx).pack_by_itself();
         if by_itself && due && !self.pack.busy && !self.pack.setup_open {
             self.check_pack(From::Steam, cx);
+        } else if self.pack.held && !self.pack.busy {
+            // Following waits for the game: the disk alone is looked at, and the game with it.
+            self.check_pack(From::Kept, cx);
         }
         if self.pack_awaits() {
             self.link_from_steam(cx);
@@ -293,8 +462,12 @@ impl Downloads {
                 Some(at) => said[at] = answer,
                 None => said.push(answer),
             }
-            if note.is_ok() {
-                downloads.watch_steam(cx);
+            match note.is_ok() {
+                true => downloads.watch_steam(cx),
+                false => {
+                    let again = crate::workspace::now_secs() + ASK_STEAM_AGAIN;
+                    downloads.pack.subscribe_again_at = again;
+                }
             }
             cx.notify();
         });
@@ -340,7 +513,7 @@ impl Downloads {
             |downloads, (applied, chosen), cx| {
                 downloads.pack.busy = false;
                 match applied {
-                    Ok(applied) => downloads.pack_applied(applied, &chosen, cx),
+                    Ok(applied) => downloads.pack_applied(applied, &chosen, false, cx),
                     Err(e) => downloads.pack.said = vec![e.sentence().clone()],
                 }
                 if let Some(from) = downloads.pack.again.take() {
@@ -352,7 +525,15 @@ impl Downloads {
         cx.notify();
     }
 
-    fn pack_applied(&mut self, applied: Applied, chosen: &HashSet<String>, cx: &mut Context<Self>) {
+    /// `followed`: made by following the pack, which saves the change and asks nothing; the
+    /// changes it did not make stay on the card as they were.
+    fn pack_applied(
+        &mut self,
+        applied: Applied,
+        chosen: &HashSet<String>,
+        followed: bool,
+        cx: &mut Context<Self>,
+    ) {
         let (on, off) = (applied.on.len(), applied.off.len());
         let (to_download, declined) = (applied.to_download.len(), applied.declined);
         // Steam, where it is there, gets the mods that are not installed: it keeps them up to
@@ -360,7 +541,7 @@ impl Downloads {
         let action = self.list.action.clone();
         let by_steam = action.subscribe;
         if on + off > 0 {
-            navigate::go(Go::TakePack(applied.off, applied.on), cx);
+            navigate::go(Go::TakePack(applied.off, applied.on, followed), cx);
         }
         let mut said = Vec::new();
         if on + off > 0 {
@@ -369,6 +550,9 @@ impl Downloads {
                 on,
                 off
             ));
+            if followed {
+                self.pack.followed = Some((on, off));
+            }
         }
         if to_download > 0 && by_steam {
             said.push(say!("Subscribing to {} in Steam…", to_download));
@@ -386,11 +570,29 @@ impl Downloads {
                 "{} changes declined: they are not asked again."
             ));
         }
-        self.pack.said = said;
-        if let Some(Ok(look)) = &mut self.pack.look {
-            look.proposals = plan::after(std::mem::take(&mut look.proposals), chosen);
+        match followed {
+            true => self.pack.said.extend(said),
+            false => self.pack.said = said,
         }
-        self.pack.ticks.clear();
+        if let Some(Ok(look)) = &mut self.pack.look {
+            let proposals = std::mem::take(&mut look.proposals);
+            look.proposals = match followed {
+                false => plan::after(proposals, chosen),
+                true => {
+                    let (made, rest): (Vec<Proposal>, Vec<Proposal>) = proposals
+                        .into_iter()
+                        .partition(|p| chosen.contains(&p.workshop_id));
+                    let mut proposals = plan::after(made, chosen);
+                    proposals.extend(rest);
+                    proposals.sort_by(plan::in_order);
+                    proposals
+                }
+            };
+        }
+        match followed {
+            true => self.pack.ticks.retain(|id, _| !chosen.contains(id)),
+            false => self.pack.ticks.clear(),
+        }
         self.tell_pack(cx);
         if to_download > 0 && by_steam {
             let ids = applied
@@ -399,7 +601,7 @@ impl Downloads {
                 .map(|(id, _)| id.clone())
                 .collect();
             self.subscribe_from_pack(ids, cx);
-        } else if to_download > 0 {
+        } else if to_download > 0 && !followed {
             // Each step is asked first, as the download list asks it.
             if action.download {
                 navigate::go(Go::DownloadListed, cx);
@@ -694,6 +896,11 @@ impl Downloads {
             true => put(&say!("Never checked")),
         };
         body.extend(self.pack.said.iter().map(|said| line(put(said))));
+        if self.pack.held {
+            body.push(line(put(&say!(
+                "The modpack's changes are made once the game is closed."
+            ))));
+        }
         if self.pack.setup_open {
             body.extend(self.pack_setup_body(theme, window, cx));
         } else {
@@ -882,5 +1089,11 @@ impl Downloads {
 
     pub(super) fn tick_in_pack(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
         self.choose_in_pack(id, on, cx);
+    }
+
+    /// The lines the card says under its title, and whether it says it waits for the game.
+    pub(super) fn pack_said(&self) -> (Vec<String>, bool) {
+        let said = self.pack.said.iter().map(|line| line.to_string()).collect();
+        (said, self.pack.held)
     }
 }

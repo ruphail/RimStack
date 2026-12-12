@@ -14,7 +14,12 @@
 #                        the clipboard as soon as it is copied there and handed to
 #                        RimStack, which keeps it in Windows Credential Manager. It is
 #                        never shown and never written to a file.
+#   settings.txt         optional: lines name=value, each a setting RimStack keeps, as its
+#                        Settings page keeps it (autoUpdates=on). Kept once RimStack is
+#                        closed, through RimStack itself.
 #   install-result.txt   what each run did
+#
+# Once all went well, RimStack is opened again.
 
 param(
     # Where RimStack is installed.
@@ -52,6 +57,20 @@ function Read-Pairs([string]$path) {
         }
     }
     return $pairs
+}
+
+# Returns once RimStack is not running, having said once what it waits for.
+function Wait-Closed {
+    $told = $false
+    while (Get-Process -Name 'rimstack' -ErrorAction SilentlyContinue) {
+        if (-not $told) {
+            Write-Host 'RimStack is open. Close it and this carries on by itself.'
+            Write-Host '(To cancel, close this window. Nothing has been changed.)'
+            Write-Host ''
+            $told = $true
+        }
+        Start-Sleep -Milliseconds 700
+    }
 }
 
 # Runs the installed RimStack without its window, with one line on its standard input.
@@ -120,6 +139,28 @@ function Forget-Copied {
         if (Copied-Token) { Set-Clipboard -Value ' ' }
     }
     catch { }
+}
+
+# The settings of settings.txt, kept by RimStack while it is closed: a RimStack that is open
+# would write its own over them.
+function Keep-Settings {
+    $wanted = Read-Pairs (Join-Path $here 'settings.txt')
+    if ($wanted.Count -eq 0) {
+        return
+    }
+    Wait-Closed
+    foreach ($name in $wanted.Keys) {
+        $value = [string]$wanted[$name]
+        if (($name -notmatch '^[A-Za-z]+$') -or ($value -notmatch '^[A-Za-z0-9]*$')) {
+            throw "settings.txt: $name=$value is not a setting RimStack keeps."
+        }
+        $kept = Ask-RimStack "--keep-setting=$name=$value" ''
+        if ($kept.Code -ne 0) {
+            throw "RimStack did not keep $name=${value}: $($kept.Said)"
+        }
+        Keep "OK setting $name=$value"
+        Write-Host "Setting kept: $name=$value"
+    }
 }
 
 function Connect-Discord {
@@ -210,16 +251,7 @@ try {
         Write-Host 'This build is already installed. Nothing was changed.'
     }
     else {
-        $told = $false
-        while (Get-Process -Name 'rimstack' -ErrorAction SilentlyContinue) {
-            if (-not $told) {
-                Write-Host 'RimStack is open. Close it and this carries on by itself.'
-                Write-Host '(To cancel, close this window. Nothing has been changed.)'
-                Write-Host ''
-                $told = $true
-            }
-            Start-Sleep -Milliseconds 700
-        }
+        Wait-Closed
 
         Write-Host 'Unpacking the new build...'
         $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('rimstack-update-' + [guid]::NewGuid().ToString('N'))
@@ -273,6 +305,19 @@ finally {
     }
 }
 
+if (($code -eq 0) -and (Test-Path -LiteralPath (Join-Path $here 'settings.txt'))) {
+    try {
+        Keep-Settings
+    }
+    catch {
+        $code = 3
+        $message = $_.Exception.Message
+        try { Keep "FAILED settings $message" } catch { }
+        Write-Host ''
+        Write-Host $message
+    }
+}
+
 if (($code -eq 0) -and (Test-Path -LiteralPath (Join-Path $here 'discord.txt'))) {
     try {
         Connect-Discord
@@ -288,6 +333,19 @@ if (($code -eq 0) -and (Test-Path -LiteralPath (Join-Path $here 'discord.txt')))
 
 if ($code -eq 0) {
     Write-Host ''
-    Write-Host 'All done. You can open RimStack again.'
+    # RIMSTACK_UPDATE_NO_OPEN: set where the update is tried out, as the fork's workflow does.
+    if ($env:RIMSTACK_UPDATE_NO_OPEN -or (Get-Process -Name 'rimstack' -ErrorAction SilentlyContinue)) {
+        Write-Host 'All done.'
+    }
+    else {
+        Write-Host 'All done. Opening RimStack.'
+        try {
+            Start-Process -FilePath $Target
+            Keep 'OK opened RimStack'
+        }
+        catch {
+            Write-Host 'RimStack could not be opened; open it as usual.'
+        }
+    }
 }
 exit $code

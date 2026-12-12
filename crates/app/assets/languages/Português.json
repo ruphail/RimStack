@@ -1719,5 +1719,11 @@
  "Subscribed to {} mod in Steam: it joins the load order once Steam has downloaded it.": "Assinado {} mod no Steam: entra na ordem de carregamento assim que o Steam o baixar.",
  "Subscribed to {} mods in Steam: they join the load order once Steam has downloaded them.": "Assinados {} mods no Steam: entram na ordem de carregamento assim que o Steam os baixar.",
  "They stay on the download list: press Subscribe in Steam there once Steam is running.": "Eles ficam na lista de downloads: clique ali em “Assinar no Steam” quando o Steam estiver aberto.",
- "Waiting for its download": "Aguardando o download"
+ "Waiting for its download": "Aguardando o download",
+ "Follow the modpack by itself": "Seguir o modpack sozinho",
+ "Followed by itself and saved: {} activated, {} deactivated.": "Seguido sozinho e salvo: {} ativados, {} desativados.",
+ "The modpack's changes are made once the game is closed.": "As mudanças do modpack são feitas assim que o jogo for fechado.",
+ "Unsubscribed in Steam from {} mod that left the pack.": "Assinatura cancelada no Steam de {} mod que saiu do pack.",
+ "Unsubscribed in Steam from {} mods that left the pack.": "Assinaturas canceladas no Steam de {} mods que saíram do pack.",
+ "While the game is closed, the changes the Modpack card ticks are made as soon as RimStack sees them: a new mod is subscribed to in Steam and joins the load order, a mod that left is taken out of it and unsubscribed from, and the load order is saved unless it holds unsaved changes of your own. A change the pack's author says is not safe mid-save waits on the card for you.": "Com o jogo fechado, as mudanças que o cartão do modpack marca são feitas assim que o RimStack as vê: um mod novo é assinado no Steam e entra na ordem de carregamento, um mod que saiu do pack é tirado dela e tem a assinatura cancelada, e a ordem de carregamento é salva, a menos que tenha mudanças suas não salvas. Uma mudança que o autor do pack diz não ser segura no meio do jogo espera por você no cartão."
 }

@@ -9,7 +9,7 @@ use rimstack_core::mods::library::{Installed, Library, ModId};
 use rimstack_core::rimworld::paths::Source;
 use rimstack_core::rimworld::workshop::{self, Version};
 use rimstack_core::sources::downloads::{
-    self, Asked, Behind, Named, OnDisk, Origin, Replaceable, Repository,
+    self, Asked, Behind, Item, Named, OnDisk, Origin, Replaceable, Repository,
 };
 use rimstack_core::{say, say_n};
 use serde::Serialize;
@@ -207,13 +207,17 @@ impl App {
         let loaded = self.library();
         let (library, _) = loaded.as_ref().as_ref().map_err(Clone::clone)?;
         let mut kept = self.last_check();
+        let linked = self.linked_into_steam(library);
         let in_steam = library
             .workshop_mods()
             .into_keys()
             .filter(|f| workshop::is_id(f));
-        let copies = library.loadable().filter(|(_, m)| downloads::is_copy(m));
+        let copies = library
+            .loadable()
+            .filter(|(id, m)| downloads::is_copy(m) && !linked.contains_key(id));
         let ids: BTreeSet<&str> = in_steam
             .chain(copies.map(|(_, m)| m.folder.as_str()))
+            .chain(linked.values().map(String::as_str))
             .collect();
         let ids: Vec<String> = ids.into_iter().map(str::to_string).collect();
         let problem = match workshop::fetch_details(&ids) {
@@ -223,7 +227,8 @@ impl App {
             }
             Err(problem) => Some(problem.sentence().clone()),
         };
-        let before = std::mem::replace(&mut kept.checkouts, self.checkouts_asked(library));
+        let asked_of_git = self.checkouts_asked(library, &linked);
+        let before = std::mem::replace(&mut kept.checkouts, asked_of_git);
         kept.keep_refusals(&before);
         self.keep_check(&kept);
         let mut report = self.updates_of(library, &kept);
@@ -263,19 +268,46 @@ impl App {
 
     pub(super) fn updates_of(&self, library: &Library, kept: &LastCheck) -> Updates {
         let record = self.steam_record();
+        let linked = self.linked_into_steam(library);
         let in_steam = |(id, &updated): (&String, &u64)| {
             let manifest = record.manifests.get(id).copied().unwrap_or(0);
             (id.clone(), (Version { manifest, updated }, Origin::Steam))
         };
-        let in_steam: OnDisk = record.times.iter().map(in_steam).collect();
+        let mut in_steam: OnDisk = record.times.iter().map(in_steam).collect();
+        // A link into Steam's Workshop folder is as new as Steam's record says its folder is.
+        if !linked.is_empty() {
+            let (times, manifests) = self.linked_record();
+            for id in linked.values() {
+                let Some(&updated) = times.get(id) else {
+                    continue;
+                };
+                let manifest = manifests.get(id).copied().unwrap_or(0);
+                let version = Version { manifest, updated };
+                in_steam
+                    .entry(id.clone())
+                    .or_insert((version, Origin::Steam));
+            }
+        }
         let kept_copies = self.copies();
-        let known = self.copies_known(library, &kept_copies);
+        let known = self.copies_known(library, &kept_copies, &linked);
         let now = kept.offered();
         let active = self.active_now(library);
-        let (items, copies) = (
+        let (mut items, mut copies) = (
             downloads::items(library, &active),
             downloads::copies(library, &active),
         );
+        copies.retain(|_, item| !linked.contains_key(&item.mod_id));
+        for (mod_id, id) in &linked {
+            let Some(m) = library.get(*mod_id) else {
+                continue;
+            };
+            let item = Item {
+                mod_id: *mod_id,
+                name: m.display_name(),
+                active: active.contains(mod_id),
+            };
+            items.entry(id.as_str()).or_insert(item);
+        }
         let behind = downloads::behind(&[(&items, &in_steam), (&copies, &known)], &now);
         if kept.checked.is_some() {
             *self.behind().writing() = Some(behind.iter().map(|row| row.id.clone()).collect());
@@ -296,22 +328,78 @@ impl App {
             refused,
             untracked: downloads::untracked(&copies, &known, &kept.unanswered),
             unanswered: downloads::unanswered([&items, &copies], &kept.unanswered),
-            checkouts: self.checkouts_of(library, &kept.checkouts),
+            checkouts: self.checkouts_of(library, &kept.checkouts, &linked),
             problem: None,
         }
     }
 
-    fn asked_of_git<'a>(&self, library: &'a Library) -> Vec<(ModId, &'a Installed)> {
-        let git_for_workshop = self.settings().switch(Switch::GitForWorkshop);
+    /// The mods in the game's Mods folder that are links into Steam's Workshop folder, as a
+    /// copy of the game played outside Steam is fed, each with the Workshop id of the folder it
+    /// leads to. Steam keeps those folders and updates them as it does its own: they are
+    /// neither copies for SteamCMD to download again nor checkouts for Git to pull into.
+    pub(crate) fn linked_into_steam(&self, library: &Library) -> HashMap<ModId, String> {
+        let paths = self.paths();
+        let content: Vec<&PathBuf> = [&paths.workshop, &paths.steam_workshop]
+            .into_iter()
+            .flatten()
+            .collect();
+        if content.is_empty() {
+            return HashMap::new();
+        }
+        let into_steam = |m: &Installed| {
+            let item = content
+                .iter()
+                .find_map(|c| rimstack_core::base::links::leads_into(&m.path, c))?;
+            workshop::is_id(&item).then_some(item)
+        };
         library
             .ids()
-            .filter(|(_, m)| updates::asks_git(m.source, m.git, git_for_workshop))
+            .filter(|(_, m)| m.source == Source::Local)
+            .filter_map(|(id, m)| Some((id, into_steam(m)?)))
             .collect()
     }
 
-    fn checkouts_asked(&self, library: &Library) -> BTreeMap<String, Remote> {
+    /// Steam's record of its Workshop folder where the game reads another: when each item it
+    /// holds was published, and its manifest.
+    fn linked_record(&self) -> (HashMap<String, u64>, HashMap<String, u64>) {
+        let paths = self.paths();
+        let steamapps = paths
+            .steam_workshop
+            .as_deref()
+            .and_then(|w| w.parent()?.parent());
+        let name = format!("appworkshop_{}.acf", rimstack_core::rimworld::paths::APP_ID);
+        let acf = steamapps.and_then(|s| std::fs::read_to_string(s.join(name)).ok());
+        let acf = acf.unwrap_or_default();
+        (
+            workshop::installed_times(&acf),
+            workshop::installed_manifests(&acf),
+        )
+    }
+
+    fn asked_of_git<'a>(
+        &self,
+        library: &'a Library,
+        linked: &HashMap<ModId, String>,
+    ) -> Vec<(ModId, &'a Installed)> {
+        let git_for_workshop = self.settings().switch(Switch::GitForWorkshop);
+        // A link into Steam's Workshop folder is Steam's to update, as a Workshop mod is.
+        let source = |id: &ModId, m: &Installed| match linked.contains_key(id) {
+            true => Source::Workshop,
+            false => m.source,
+        };
+        library
+            .ids()
+            .filter(|(id, m)| updates::asks_git(source(id, m), m.git, git_for_workshop))
+            .collect()
+    }
+
+    fn checkouts_asked(
+        &self,
+        library: &Library,
+        linked: &HashMap<ModId, String>,
+    ) -> BTreeMap<String, Remote> {
         use rayon::prelude::*;
-        let asked = self.asked_of_git(library);
+        let asked = self.asked_of_git(library, linked);
         let answers: Vec<(String, Remote)> = asked
             .par_iter()
             .map(|(_, m)| {
@@ -332,15 +420,20 @@ impl App {
         answers.into_iter().collect()
     }
 
-    fn checkouts_of(&self, library: &Library, answers: &BTreeMap<String, Remote>) -> Vec<Checkout> {
-        let asked = self.asked_of_git(library).into_iter();
+    fn checkouts_of(
+        &self,
+        library: &Library,
+        answers: &BTreeMap<String, Remote>,
+        linked: &HashMap<ModId, String>,
+    ) -> Vec<Checkout> {
+        let asked = self.asked_of_git(library, linked).into_iter();
         asked
             .map(|(id, m)| {
                 let said = answers.get(m.path.to_string_lossy().as_ref());
                 Checkout {
                     mod_id: id,
                     name: m.display_name().to_string(),
-                    workshop: m.source == Source::Workshop,
+                    workshop: m.source == Source::Workshop || linked.contains_key(&id),
                     checked: said.is_some(),
                     behind: said.and_then(|s| s.behind),
                     problem: said.and_then(|s| s.problem.as_deref().map(Sentence::from_kept)),

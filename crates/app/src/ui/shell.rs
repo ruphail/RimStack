@@ -193,11 +193,15 @@ impl Shell {
                     .mods
                     .update(cx, |mods, cx| mods.use_list(ids, cx));
             }
-            Go::TakePack(off, on) => {
-                let (off, on) = (off.clone(), on.clone());
+            Go::TakePack(off, on, save) => {
+                let (off, on, save) = (off.clone(), on.clone(), *save);
                 self.sections
                     .mods
-                    .update(cx, |mods, cx| mods.take_pack(off, on, cx));
+                    .update(cx, |mods, cx| mods.take_pack(off, on, save, cx));
+            }
+            Go::PackSaved => {
+                let downloads = self.downloads(cx);
+                downloads.update(cx, |downloads, cx| downloads.pack_saved(cx));
             }
             Go::Distrust(id) => {
                 let id = *id;

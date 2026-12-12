@@ -166,6 +166,7 @@ impl App {
             git_for_workshop: settings.switch(Switch::GitForWorkshop),
             auto_updates: settings.switch(Switch::AutoUpdates),
             auto_updates_asked: settings.get(Switch::AutoUpdates.name()).is_some(),
+            pack_applies: settings.switch(Switch::PackApplies),
             update_every: UPDATE_EVERY
                 .iter()
                 .map(|m| every(m.parse().unwrap_or(0)))

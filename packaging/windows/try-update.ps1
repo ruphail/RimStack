@@ -4,6 +4,8 @@
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..\..')
+# RimStack is not opened at the end, as it is after a double click on a player's computer.
+$env:RIMSTACK_UPDATE_NO_OPEN = '1'
 
 function Expect([bool]$held, [string]$what) {
     if (-not $held) { throw "Not as expected: $what" }
@@ -41,11 +43,20 @@ Expect ((Get-Content -LiteralPath $results -Raw) -match 'OK installed') 'what wa
 Expect ($said -match 'All done') 'it says so'
 
 Write-Host ''
-Write-Host '== once more'
+Write-Host '== once more, with a setting to keep'
+$settings = Join-Path $folder 'settings.txt'
+'autoUpdates=on' | Set-Content -LiteralPath $settings -Encoding ASCII
 $said = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $update | Out-String
 Write-Host $said
 Expect ($LASTEXITCODE -eq 0) 'a second run ends well'
-Expect ($said -match 'already installed') 'and changes nothing'
+Expect ($said -match 'already installed') 'and changes nothing of the build'
+Expect ($said -match 'Setting kept: autoUpdates=on') 'the setting is kept by RimStack'
+Expect ((Get-Content -LiteralPath $results -Raw) -match 'OK setting autoUpdates=on') 'and written down'
+'noSuchSetting=on' | Set-Content -LiteralPath $settings -Encoding ASCII
+$said = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $update | Out-String
+Write-Host $said
+Expect ($LASTEXITCODE -eq 3) 'a setting RimStack does not know ends with 3'
+Remove-Item -LiteralPath $settings
 
 Write-Host ''
 Write-Host '== RimStack asked from a script, with no token kept'

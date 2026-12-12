@@ -1719,5 +1719,11 @@
  "Subscribed to {} mod in Steam: it joins the load order once Steam has downloaded it.": "Abonné à {} mod dans Steam : il rejoint l'ordre de chargement une fois que Steam l'a téléchargé.",
  "Subscribed to {} mods in Steam: they join the load order once Steam has downloaded them.": "Abonné à {} mods dans Steam : ils rejoignent l'ordre de chargement une fois que Steam les a téléchargés.",
  "They stay on the download list: press Subscribe in Steam there once Steam is running.": "Ils restent sur la liste de téléchargement : appuyez sur « S'abonner dans Steam » une fois Steam lancé.",
- "Waiting for its download": "En attente de téléchargement"
+ "Waiting for its download": "En attente de téléchargement",
+ "Follow the modpack by itself": "Suivre le modpack automatiquement",
+ "Followed by itself and saved: {} activated, {} deactivated.": "Suivi automatiquement et enregistré : {} activés, {} désactivés.",
+ "The modpack's changes are made once the game is closed.": "Les changements du modpack sont appliqués une fois le jeu fermé.",
+ "Unsubscribed in Steam from {} mod that left the pack.": "Désabonné dans Steam de {} mod qui a quitté le pack.",
+ "Unsubscribed in Steam from {} mods that left the pack.": "Désabonné dans Steam de {} mods qui ont quitté le pack.",
+ "While the game is closed, the changes the Modpack card ticks are made as soon as RimStack sees them: a new mod is subscribed to in Steam and joins the load order, a mod that left is taken out of it and unsubscribed from, and the load order is saved unless it holds unsaved changes of your own. A change the pack's author says is not safe mid-save waits on the card for you.": "Tant que le jeu est fermé, les changements que coche la carte Modpack sont appliqués dès que RimStack les voit : un nouveau mod est abonné dans Steam et rejoint l'ordre de chargement, un mod qui a quitté le pack en est retiré et désabonné, et l'ordre de chargement est enregistré sauf s'il contient des changements à vous non enregistrés. Un changement que l'auteur du pack dit pas sûr en cours de partie vous attend sur la carte."
 }

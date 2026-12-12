@@ -149,15 +149,15 @@ fn opened(
     WindowHandle<Shell>,
     Entity<Downloads>,
 ) {
-    opened_with(text_scale, window, |_| {})
+    opened_with(text_scale, window, |_, _| {})
 }
 
-/// As `opened`, once `prepare` has changed the made-up install under its root.
+/// As `opened`, once `prepare` has changed the made-up install under its root, or its settings.
 #[cfg(target_os = "linux")]
 fn opened_with(
     text_scale: f32,
     window: &dyn Fn(&Theme) -> Size<Pixels>,
-    prepare: impl FnOnce(&std::path::Path),
+    prepare: impl FnOnce(&std::path::Path, &App),
 ) -> (
     tempfile::TempDir,
     HeadlessAppContext,
@@ -165,7 +165,7 @@ fn opened_with(
     Entity<Downloads>,
 ) {
     let (tmp, app) = made_up();
-    prepare(tmp.path());
+    prepare(tmp.path(), &app);
     let text = crate::ui::made_up::text_system();
     let mut cx = HeadlessAppContext::with_asset_source(text, Arc::new(crate::ui::assets::Assets));
     let options = Options {
@@ -294,7 +294,12 @@ fn a_kept_pack(root: &std::path::Path) {
 fn the_packs_changes_are_made_from_the_card_in_one_step_and_a_missing_mod_is_asked_for() {
     use rimstack_core::sources::pack::plan::Why;
     let first = |_: &Theme| size(crate::ui::WINDOW.0, crate::ui::WINDOW.1);
-    let (tmp, mut cx, shell, downloads) = opened_with(1.0, &first, a_kept_pack);
+    // The pack is not followed by itself: its changes wait for the player.
+    let by_hand = |root: &std::path::Path, app: &App| {
+        a_kept_pack(root);
+        app.keep_setting("packApplies", "off").unwrap();
+    };
+    let (tmp, mut cx, shell, downloads) = opened_with(1.0, &first, by_hand);
     let wait = |cx: &mut HeadlessAppContext, what: &str, done: &dyn Fn(&gpui::App) -> bool| {
         let started = Instant::now();
         while !cx.update(|cx| done(cx)) {
@@ -404,6 +409,88 @@ fn the_packs_changes_are_made_from_the_card_in_one_step_and_a_missing_mod_is_ask
         },
     );
     assert_eq!(waiting(&mut cx), 0);
+}
+
+/// Followed by itself, as it is at first, the pack's ticked changes are made and saved with
+/// nothing asked: Beta leaves the saved list and Delta joins it. Epsilon, only shown, is left as
+/// it was, and the mod that is not installed waits on the card, with no Steam here to subscribe
+/// to it and no SteamCMD download started unasked.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_pack_followed_by_itself_is_saved_at_once_and_what_it_does_not_make_waits_on_the_card() {
+    use rimstack_core::sources::pack::plan::Why;
+    let first = |_: &Theme| size(crate::ui::WINDOW.0, crate::ui::WINDOW.1);
+    let holds = |root: &std::path::Path, id: &str| {
+        let text = std::fs::read_to_string(root.join("fx/config/Config/ModsConfig.xml")).unwrap();
+        text.contains(&format!("<li>{id}</li>"))
+    };
+    let before = |root: &std::path::Path, _: &App| {
+        a_kept_pack(root);
+        assert!(holds(root, "fixture.workshop1") && !holds(root, "fixture.workshop3"));
+    };
+    let (tmp, mut cx, _shell, downloads) = opened_with(1.0, &first, before);
+    let wait = |cx: &mut HeadlessAppContext, what: &str, done: &dyn Fn(&gpui::App) -> bool| {
+        let started = Instant::now();
+        while !cx.update(|cx| done(cx)) {
+            assert!(started.elapsed() < Duration::from_secs(20), "{what}");
+            crate::ui::made_up::step(cx);
+        }
+    };
+    let saved = |id: &str| holds(tmp.path(), id);
+    let said = |cx: &mut HeadlessAppContext| cx.update(|cx| downloads.read(cx).pack_said());
+    let done = "Followed by itself and saved: 1 activated, 1 deactivated.";
+    wait(&mut cx, "the pack's change was not saved", &|cx| {
+        downloads
+            .read(cx)
+            .pack_said()
+            .0
+            .iter()
+            .any(|line| line == done)
+    });
+    assert!(!saved("fixture.workshop1"), "Beta left the saved list");
+    assert!(saved("fixture.workshop3"), "Delta joined it");
+    assert!(
+        !saved("fixture.steamcmd0"),
+        "Epsilon, only shown, was left out"
+    );
+    assert!(saved("fixture.workshop0") && saved("fixture.workshop2"));
+    assert!(!cx.update(|cx| crate::ui::app(cx).session().is_dirty()));
+    let (lines, held) = said(&mut cx);
+    assert!(!held, "the game is closed");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("1 mod put on the download list")),
+        "{lines:?}"
+    );
+    assert!(
+        cx.update(|cx| prompt::shown(cx)).is_none(),
+        "nothing is asked"
+    );
+
+    // The look after the save takes nothing more: what is left waits, as the card shows it.
+    let row =
+        |id: &str, why: Why, ticked: bool, awaited: bool| (id.to_string(), why, ticked, awaited);
+    let left = vec![
+        row("3100000009", Why::NewInPack, true, true),
+        row("3200000001", Why::NotInYourList, false, false),
+        row("3000000003", Why::NotInPack, false, false),
+    ];
+    wait(&mut cx, "the card did not settle", &|cx| {
+        downloads.read(cx).pack_shown().unwrap_or_default() == left
+    });
+    let kept =
+        rimstack_core::sources::pack::Snapshot::read(&tmp.path().join("data/RimStack/pack.json"))
+            .unwrap();
+    assert!(kept.leaving.is_empty() && kept.unsubscribe.contains("3000000002"));
+    for _ in 0..50 {
+        crate::ui::made_up::step(&cx);
+    }
+    assert!(!cx.update(|cx| crate::ui::app(cx).session().is_dirty()));
+    assert_eq!(
+        cx.update(|cx| downloads.read(cx).pack_shown().unwrap_or_default()),
+        left
+    );
 }
 
 #[cfg(target_os = "linux")]

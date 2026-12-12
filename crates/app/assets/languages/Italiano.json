@@ -1719,5 +1719,11 @@
  "Subscribed to {} mod in Steam: it joins the load order once Steam has downloaded it.": "Iscritto a {} mod in Steam: entra nell'ordine di caricamento appena Steam l'ha scaricato.",
  "Subscribed to {} mods in Steam: they join the load order once Steam has downloaded them.": "Iscritto a {} mod in Steam: entrano nell'ordine di caricamento appena Steam li ha scaricati.",
  "They stay on the download list: press Subscribe in Steam there once Steam is running.": "Restano nella lista dei download: premi lì «Iscriviti in Steam» quando Steam è avviato.",
- "Waiting for its download": "In attesa del download"
+ "Waiting for its download": "In attesa del download",
+ "Follow the modpack by itself": "Segui il modpack da solo",
+ "Followed by itself and saved: {} activated, {} deactivated.": "Seguito da solo e salvato: {} attivati, {} disattivati.",
+ "The modpack's changes are made once the game is closed.": "Le modifiche del modpack vengono applicate una volta chiuso il gioco.",
+ "Unsubscribed in Steam from {} mod that left the pack.": "Annullata in Steam l'iscrizione a {} mod uscito dal pack.",
+ "Unsubscribed in Steam from {} mods that left the pack.": "Annullata in Steam l'iscrizione a {} mod usciti dal pack.",
+ "While the game is closed, the changes the Modpack card ticks are made as soon as RimStack sees them: a new mod is subscribed to in Steam and joins the load order, a mod that left is taken out of it and unsubscribed from, and the load order is saved unless it holds unsaved changes of your own. A change the pack's author says is not safe mid-save waits on the card for you.": "Mentre il gioco è chiuso, le modifiche che la scheda Modpack spunta vengono applicate appena RimStack le vede: un nuovo mod viene iscritto in Steam ed entra nell'ordine di caricamento, un mod uscito dal pack ne viene tolto e la sua iscrizione annullata, e l'ordine di caricamento viene salvato a meno che contenga modifiche tue non salvate. Una modifica che l'autore del pack dice non sicura a partita in corso ti aspetta sulla scheda."
 }

@@ -150,10 +150,12 @@ pub enum Switch {
     ShowMature,
     SteamKeyKept,
     AutoUpdates,
+    /// The modpack's changes are applied, and the load order saved, as soon as they are seen.
+    PackApplies,
 }
 
 impl Switch {
-    pub const ALL: [Switch; 9] = [
+    pub const ALL: [Switch; 10] = [
         Switch::CommunityRules,
         Switch::VersionWarnings,
         Switch::FileHints,
@@ -163,6 +165,7 @@ impl Switch {
         Switch::ShowMature,
         Switch::SteamKeyKept,
         Switch::AutoUpdates,
+        Switch::PackApplies,
     ];
 
     pub fn name(self) -> &'static str {
@@ -176,6 +179,7 @@ impl Switch {
             Switch::ShowMature => "showMature",
             Switch::SteamKeyKept => "steamKeyKept",
             Switch::AutoUpdates => "autoUpdates",
+            Switch::PackApplies => "packApplies",
         }
     }
 
@@ -185,7 +189,8 @@ impl Switch {
             | Switch::VersionWarnings
             | Switch::SelfCheck
             | Switch::FileHints
-            | Switch::DimLeftOut => true,
+            | Switch::DimLeftOut
+            | Switch::PackApplies => true,
             Switch::GitForWorkshop
             | Switch::ShowMature
             | Switch::SteamKeyKept

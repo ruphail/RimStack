@@ -5,7 +5,9 @@
 use super::App;
 use super::fetch::{Done, SteamAsk};
 use rimstack_core::base::error::Error;
+use rimstack_core::base::links;
 use rimstack_core::base::sentence::Sentence;
+use rimstack_core::kept::settings::Switch;
 use rimstack_core::mods::library::Library;
 use rimstack_core::sources::pack::announce::{self, Announcement};
 use rimstack_core::sources::pack::plan::{self, Looked, Proposal, Why};
@@ -73,6 +75,12 @@ pub struct Look {
     pub folders: HashMap<String, Vec<(PathBuf, bool)>>,
     /// Folders of mods chosen at an earlier look that are installed now: they join the list.
     pub arrived: Vec<PathBuf>,
+    /// Mods that left the pack and that the saved list let go of, which Steam still holds:
+    /// following the pack, Steam is asked to drop them. Empty where it is not followed.
+    pub unsubscribe: Vec<String>,
+    /// The game was running at the look: following the pack changes nothing until it is
+    /// closed.
+    pub game_running: bool,
 }
 
 impl Look {
@@ -140,6 +148,19 @@ pub fn bot_token_shaped(text: &str) -> bool {
 
 /// Asks Discord for a channel with a token: `ask(token, channel)`.
 type AskDiscord<'a> = dyn Fn(&str, &str) -> Result<Vec<Announcement>, Error> + 'a;
+
+/// Asks Steam to drop the subscriptions to the Workshop ids given.
+type AskSteam<'a> = dyn Fn(&[String]) -> Result<Sentence, Error> + 'a;
+
+/// Where Steam keeps the game's Workshop mods, where Steam is there to be asked: the folder the
+/// game reads, or the one its Mods folder links into.
+fn steam_content(paths: &rimstack_core::rimworld::paths::Paths) -> Option<PathBuf> {
+    let content = paths
+        .workshop
+        .clone()
+        .or_else(|| paths.steam_workshop.clone());
+    content.filter(|_| paths.steam)
+}
 
 impl App {
     fn pack_setup_file(&self) -> PathBuf {
@@ -370,6 +391,16 @@ impl App {
             arrived.len(),
             kept.announcements.len()
         );
+        let follows = self.settings().switch(Switch::PackApplies);
+        let unsubscribe = match steam_content(&self.paths()).filter(|_| follows) {
+            Some(content) => kept
+                .unsubscribe
+                .iter()
+                .filter(|id| content.join(id).is_dir())
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
         Ok(Look {
             proposals,
             members: kept.pack.members.len(),
@@ -377,6 +408,8 @@ impl App {
             first,
             folders,
             arrived,
+            unsubscribe,
+            game_running: follows && self.game_running(),
         })
     }
 
@@ -466,6 +499,99 @@ impl App {
 }
 
 impl App {
+    /// Steam is asked to drop the mods that left the pack and that the saved list let go of,
+    /// and their links in the game's Mods folder are taken away: Steam keeps a subscription,
+    /// and downloads its updates, until it is dropped. A mod Steam did not drop waits to be
+    /// asked again; one Steam no longer holds is let go of, with its link.
+    pub fn unsubscribe_left(self: &Arc<Self>) -> Done {
+        let ask = |ids: &[String]| self.ask_steam(SteamAsk::Unsubscribe, ids).note;
+        self.unsubscribe_left_asking(&ask)
+    }
+
+    fn unsubscribe_left_asking(&self, ask: &AskSteam) -> Done {
+        let file = self.pack_snapshot_file();
+        let queued = Snapshot::read(&file).unwrap_or_default().unsubscribe;
+        let paths = self.paths();
+        let Some(content) = steam_content(&paths) else {
+            return Done::told(Ok(Sentence::default()));
+        };
+        let (held, let_go): (Vec<String>, Vec<String>) =
+            queued.into_iter().partition(|id| content.join(id).is_dir());
+        let answer = match held.is_empty() {
+            true => Ok(Sentence::default()),
+            false => ask(&held),
+        };
+        // Steam names each mod it did not drop; naming none, it was not reached at all.
+        let refused: Vec<&String> = match &answer {
+            Ok(_) => Vec::new(),
+            Err(problem) => {
+                let said = problem.sentence().to_string();
+                let named: Vec<&String> = held.iter().filter(|id| said.contains(*id)).collect();
+                match named.is_empty() {
+                    true => held.iter().collect(),
+                    false => named,
+                }
+            }
+        };
+        let done: Vec<&String> = held
+            .iter()
+            .chain(&let_go)
+            .filter(|id| !refused.contains(id))
+            .collect();
+        // The links the mods were read through, and any named by the Workshop id, as RimStack
+        // and other tools name them.
+        let mut found: Vec<(PathBuf, String)> = Vec::new();
+        if let Ok((library, _)) = self.library().as_ref() {
+            for (mod_id, id) in self.linked_into_steam(library) {
+                if let (true, Some(m)) = (done.contains(&&id), library.get(mod_id)) {
+                    found.push((m.path.clone(), id));
+                }
+            }
+        }
+        if let Some(mods) = paths.local_mods() {
+            found.extend(done.iter().map(|id| (mods.join(id), (*id).clone())));
+        }
+        found.sort();
+        found.dedup();
+        let mut unlinked = 0;
+        for (link, id) in &found {
+            match links::unmake(link, &content.join(id)) {
+                Ok(true) => unlinked += 1,
+                Ok(false) => {}
+                Err(problem) => rimstack_core::problem!(
+                    "modpack link {} not taken away: {problem}",
+                    link.display()
+                ),
+            }
+        }
+        // Read again: a look may have kept something since.
+        let mut kept = Snapshot::read(&file).unwrap_or_default();
+        for id in &done {
+            kept.unsubscribe.remove(*id);
+        }
+        if let Err(problem) = kept.write(&file) {
+            rimstack_core::problem!("modpack unsubscriptions not kept: {problem}");
+        }
+        let dropped = held.len() - refused.len();
+        rimstack_core::note!(
+            "modpack unsubscribed in Steam from {dropped} of {} ({}), {} let go of, {unlinked} links taken away",
+            held.len(),
+            held.join(","),
+            let_go.len()
+        );
+        Done {
+            wrote: unlinked > 0,
+            note: answer.map(|_| match dropped {
+                0 => Sentence::default(),
+                n => rimstack_core::say_n!(
+                    n,
+                    "Unsubscribed in Steam from {} mod that left the pack.",
+                    "Unsubscribed in Steam from {} mods that left the pack."
+                ),
+            }),
+        }
+    }
+
     /// The pack's mods chosen at Apply that are not installed, subscribed to in Steam, which
     /// downloads them and keeps them up to date: each joins the load order once it is there.
     /// They leave the download list once Steam has taken them, and stay on it where it has
@@ -632,6 +758,8 @@ impl Facts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rimstack_core::sources::downloads::Origin;
+    use std::collections::BTreeSet;
 
     fn about(folder: &std::path::Path, id: &str, name: &str) {
         std::fs::create_dir_all(folder.join("About")).unwrap();
@@ -777,12 +905,13 @@ mod tests {
     }
 
     /// A copy of the game outside Steam, set by hand, beside a Steam library that holds the
-    /// game and its Workshop folder: a pack mod chosen at Apply that Steam has downloaded since
-    /// is linked into the copy's Mods folder and counts as installed; one Steam has not
-    /// downloaded yet is not touched.
+    /// game and its Workshop folder, as on a computer whose copy's Mods folder links into
+    /// Steam's: the app, Steam's Workshop folder and the copy's folder. Steam's record lists
+    /// `record`: each item's id, when it was published and its manifest.
     #[cfg(unix)]
-    #[test]
-    fn a_pack_mod_steam_downloaded_is_linked_into_a_copy_outside_steam_and_installed() {
+    pub(crate) fn outside_steam(
+        record: &[(&str, u64, u64)],
+    ) -> (tempfile::TempDir, Arc<App>, PathBuf, PathBuf) {
         use rimstack_core::rimworld::paths::Overrides;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -800,12 +929,18 @@ mod tests {
             "Core",
         );
         let content = library.join("steamapps/workshop/content/294100");
-        about(&content.join(NOT_INSTALLED), "Late.Arrival", "Not Yet Here");
+        std::fs::create_dir_all(&content).unwrap();
+        let items: String = record
+            .iter()
+            .map(|(id, updated, manifest)| {
+                format!(
+                    "\"{id}\" {{ \"size\" \"1\" \"timeupdated\" \"{updated}\" \"manifest\" \"{manifest}\" }} "
+                )
+            })
+            .collect();
         std::fs::write(
             library.join("steamapps/workshop/appworkshop_294100.acf"),
-            format!(
-                "\"AppWorkshop\" {{ \"WorkshopItemsInstalled\" {{ \"{NOT_INSTALLED}\" {{ \"size\" \"1\" \"timeupdated\" \"1\" }} }} }}"
-            ),
+            format!("\"AppWorkshop\" {{ \"WorkshopItemsInstalled\" {{ {items}}} }}"),
         )
         .unwrap();
         let copy = root.join("desktop/RimWorld");
@@ -829,6 +964,16 @@ mod tests {
             &root.join("data"),
             given,
         ));
+        (tmp, app, content, copy)
+    }
+
+    /// A pack mod chosen at Apply that Steam has downloaded since is linked into the copy's
+    /// Mods folder and counts as installed; one Steam has not downloaded yet is not touched.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_mod_steam_downloaded_is_linked_into_a_copy_outside_steam_and_installed() {
+        let (_tmp, app, content, copy) = outside_steam(&[(NOT_INSTALLED, 1, 0)]);
+        about(&content.join(NOT_INSTALLED), "Late.Arrival", "Not Yet Here");
         let paths = app.paths();
         assert_eq!(
             paths.workshop, None,
@@ -857,6 +1002,172 @@ mod tests {
             0,
             "an installed mod is not linked again"
         );
+    }
+
+    /// Three mods left the pack and the saved list let go of them: one linked in by its id,
+    /// one linked under a name of its own, and one whose folder Steam has taken away already.
+    #[cfg(unix)]
+    #[test]
+    fn a_mod_let_go_of_is_dropped_in_steam_with_its_link_and_one_steam_refused_waits() {
+        const ONE: &str = "3100000011";
+        const TWO: &str = "3100000012";
+        const GONE: &str = "3100000013";
+        let (_tmp, app, content, copy) = outside_steam(&[(ONE, 1, 0), (TWO, 1, 0)]);
+        assert!(app.paths().steam);
+        about(&content.join(ONE), "A.One", "One");
+        about(&content.join(TWO), "A.Two", "Two");
+        let mods = copy.join("Mods");
+        links::make(&content.join(ONE), &mods.join(ONE)).unwrap();
+        links::make(&content.join(TWO), &mods.join("Two, named")).unwrap();
+        std::fs::create_dir_all(content.join(GONE)).unwrap();
+        links::make(&content.join(GONE), &mods.join(GONE)).unwrap();
+        std::fs::remove_dir(content.join(GONE)).unwrap();
+        app.rescan();
+        let kept = Snapshot {
+            roots: pack::PROGRESSION.iter().map(|c| c.to_string()).collect(),
+            pack: pack_of(&[("3100000099", "Core")]),
+            at: 10,
+            unsubscribe: set(&[ONE, TWO, GONE]).into_iter().collect(),
+            ..Snapshot::default()
+        };
+        let file = app.pack_snapshot_file();
+        kept.write(&file).unwrap();
+        let look = app.look_at_pack(From::Kept).unwrap();
+        assert_eq!(
+            look.unsubscribe,
+            [ONE, TWO],
+            "Steam holds no folder of the third"
+        );
+        assert!(!look.game_running);
+        let waiting = || Snapshot::read(&file).unwrap().unsubscribe;
+        let gone = |link: &Path| std::fs::symlink_metadata(link).is_err();
+
+        // Steam drops the first and refuses the second, naming it.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let refuse_two = |ids: &[String]| {
+            asked.borrow_mut().push(ids.to_vec());
+            let said = format!("Steam did not do all it was asked: {TWO}: Steam refused it (2)");
+            Err(Error::program(Sentence::from(said)))
+        };
+        let done = app.unsubscribe_left_asking(&refuse_two);
+        assert_eq!(asked.borrow().as_slice(), [vec![ONE, TWO]]);
+        assert!(done.note.is_err() && done.wrote);
+        assert!(
+            gone(&mods.join(ONE)),
+            "the link to what Steam dropped is gone"
+        );
+        assert!(
+            content.join(ONE).join("About/About.xml").is_file(),
+            "Steam takes its own folder away, never RimStack"
+        );
+        assert!(gone(&mods.join(GONE)), "so is the link that led nowhere");
+        assert!(mods.join("Two, named").is_dir(), "refused: its link stays");
+        assert_eq!(waiting(), BTreeSet::from([TWO.to_string()]));
+
+        // Steam not reached at all: nothing is done and it still waits.
+        let unreached = |_: &[String]| -> Result<Sentence, Error> {
+            Err(Error::program(Sentence::from(
+                "Steam is not running, or does not own the game",
+            )))
+        };
+        let done = app.unsubscribe_left_asking(&unreached);
+        assert!(done.note.is_err() && !done.wrote);
+        assert!(mods.join("Two, named").is_dir());
+        assert_eq!(waiting().len(), 1);
+
+        // Asked again, Steam drops it: its link, named otherwise, goes too.
+        let drops = |_: &[String]| Ok(Sentence::from("Steam was asked about 1"));
+        let done = app.unsubscribe_left_asking(&drops);
+        let said = done.note.unwrap().to_string();
+        assert_eq!(said, "Unsubscribed in Steam from 1 mod that left the pack.");
+        assert!(gone(&mods.join("Two, named")));
+        assert!(waiting().is_empty());
+    }
+
+    /// Not followed, the pack asks nothing of Steam by itself: what waits stays as it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_not_followed_asks_steam_to_drop_nothing() {
+        const ONE: &str = "3100000011";
+        let (_tmp, app, content, _copy) = outside_steam(&[(ONE, 1, 0)]);
+        about(&content.join(ONE), "A.One", "One");
+        app.keep_setting("packApplies", "off").unwrap();
+        let kept = Snapshot {
+            roots: pack::PROGRESSION.iter().map(|c| c.to_string()).collect(),
+            pack: pack_of(&[("3100000099", "Core")]),
+            at: 10,
+            unsubscribe: set(&[ONE]).into_iter().collect(),
+            ..Snapshot::default()
+        };
+        kept.write(&app.pack_snapshot_file()).unwrap();
+        let look = app.look_at_pack(From::Kept).unwrap();
+        assert!(look.unsubscribe.is_empty() && !look.game_running);
+        let kept = Snapshot::read(&app.pack_snapshot_file()).unwrap();
+        assert_eq!(kept.unsubscribe.len(), 1);
+    }
+
+    /// The copy's Mods folder links into Steam's Workshop folder: those mods are Steam's to
+    /// update, by Steam's record, and never a checkout Git pulls into, nor a copy of unknown
+    /// version.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_into_steams_workshop_folder_is_updated_by_steam_and_never_by_git() {
+        use rimstack_core::kept::updates::LastCheck;
+        const ONE: &str = "3100000011";
+        const TWO: &str = "3100000012";
+        let (_tmp, app, content, copy) = outside_steam(&[(ONE, 100, 5), (TWO, 300, 7)]);
+        about(&content.join(ONE), "A.One", "One");
+        about(&content.join(TWO), "A.Two", "Two");
+        // The author shipped the first with its Git folder.
+        std::fs::create_dir_all(content.join(ONE).join(".git")).unwrap();
+        let mods = copy.join("Mods");
+        links::make(&content.join(ONE), &mods.join(ONE)).unwrap();
+        links::make(&content.join(TWO), &mods.join("Two, named")).unwrap();
+        // A copy SteamCMD made, named by its id, is not Steam's.
+        about(&mods.join("3100000013"), "A.Three", "Three");
+        app.rescan();
+        let loaded = app.library();
+        let (library, _) = loaded.as_ref().as_ref().unwrap();
+        let linked = app.linked_into_steam(library);
+        let mut ids: Vec<&str> = linked.values().map(String::as_str).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [ONE, TWO]);
+
+        let kept = LastCheck {
+            checked: Some(400),
+            now: [
+                (ONE.into(), 200),
+                (TWO.into(), 300),
+                ("3100000013".into(), 50),
+            ]
+            .into(),
+            manifests: [(ONE.into(), 6), (TWO.into(), 7)].into(),
+            ..LastCheck::default()
+        };
+        let report = app.updates_of(library, &kept);
+        let behind: Vec<(&str, Origin)> = report
+            .items
+            .iter()
+            .map(|row| (row.id.as_str(), row.origin))
+            .collect();
+        assert_eq!(behind, [(ONE, Origin::Steam)], "Two is as new as Steam's");
+        assert_eq!(report.by_steam().count(), 1);
+        let untracked: Vec<&str> = report.untracked.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            untracked,
+            ["Three"],
+            "the links are no copies of unknown version"
+        );
+        assert!(
+            report.checkouts.is_empty(),
+            "Steam's folder is never pulled into"
+        );
+
+        // Git asked about Workshop mods too: it is asked, and still never pulled into.
+        app.keep_setting("gitForWorkshop", "on").unwrap();
+        let report = app.updates_of(library, &kept);
+        assert_eq!(report.checkouts.len(), 1);
+        assert!(report.checkouts[0].workshop);
     }
 
     #[cfg(unix)]

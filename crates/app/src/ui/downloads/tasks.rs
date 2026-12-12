@@ -134,13 +134,14 @@ impl Downloads {
             return;
         }
         let app = crate::ui::app(cx);
-        let any_checkout = !checkouts.is_empty() || !copies.is_empty();
         crate::jobs::run(
             "updates applied",
             cx,
             move || {
-                let running = any_checkout && app.game_running();
-                let asked = !ids.is_empty();
+                // Nothing is fetched while the game runs: it would slow the game down, and the
+                // next check after it closes asks again.
+                let running = app.game_running();
+                let asked = !ids.is_empty() && !running;
                 let took = asked && app.ask_steam(SteamAsk::Download, &ids).note.is_ok();
                 (running, asked, took, ids)
             },

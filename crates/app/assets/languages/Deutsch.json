@@ -1719,5 +1719,11 @@
  "Subscribed to {} mod in Steam: it joins the load order once Steam has downloaded it.": "{} Mod in Steam abonniert: Er kommt in die Ladereihenfolge, sobald Steam ihn heruntergeladen hat.",
  "Subscribed to {} mods in Steam: they join the load order once Steam has downloaded them.": "{} Mods in Steam abonniert: Sie kommen in die Ladereihenfolge, sobald Steam sie heruntergeladen hat.",
  "They stay on the download list: press Subscribe in Steam there once Steam is running.": "Sie bleiben auf der Downloadliste: Drücke dort „In Steam abonnieren“, sobald Steam läuft.",
- "Waiting for its download": "Wartet auf den Download"
+ "Waiting for its download": "Wartet auf den Download",
+ "Follow the modpack by itself": "Dem Modpaket von selbst folgen",
+ "Followed by itself and saved: {} activated, {} deactivated.": "Von selbst übernommen und gesichert: {} aktiviert, {} deaktiviert.",
+ "The modpack's changes are made once the game is closed.": "Die Änderungen des Modpakets werden übernommen, sobald das Spiel geschlossen ist.",
+ "Unsubscribed in Steam from {} mod that left the pack.": "Abonnement von {} Mod in Steam beendet, der das Paket verlassen hat.",
+ "Unsubscribed in Steam from {} mods that left the pack.": "Abonnements von {} Mods in Steam beendet, die das Paket verlassen haben.",
+ "While the game is closed, the changes the Modpack card ticks are made as soon as RimStack sees them: a new mod is subscribed to in Steam and joins the load order, a mod that left is taken out of it and unsubscribed from, and the load order is saved unless it holds unsaved changes of your own. A change the pack's author says is not safe mid-save waits on the card for you.": "Solange das Spiel geschlossen ist, werden die Änderungen, die die Modpaket-Karte ankreuzt, übernommen, sobald RimStack sie sieht: Ein neuer Mod wird in Steam abonniert und kommt in die Ladereihenfolge, ein Mod, der das Paket verlassen hat, wird daraus entfernt und sein Abonnement beendet, und die Ladereihenfolge wird gesichert, sofern sie keine ungesicherten eigenen Änderungen enthält. Eine Änderung, die laut dem Autor des Pakets nicht sicher im laufenden Spielstand ist, wartet auf der Karte auf dich."
 }

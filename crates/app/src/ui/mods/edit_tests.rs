@@ -112,7 +112,7 @@ fn a_packs_change_is_one_step_in_the_load_order_and_waits_while_the_folders_are_
             );
             assert!(active.contains(&out) && inactive.contains(&joins));
             // 200 is not installed: it is waited for, and the rest is done.
-            mods.take_pack(vec![folder(5)], vec![folder(41), folder(200)], cx);
+            mods.take_pack(vec![folder(5)], vec![folder(41), folder(200)], false, cx);
             let now = names(mods, Side::Active, cx);
             assert!(!now.contains(&out) && now.contains(&joins));
             assert_eq!(now.len(), active.len());
@@ -122,7 +122,7 @@ fn a_packs_change_is_one_step_in_the_load_order_and_waits_while_the_folders_are_
             assert_eq!(names(mods, Side::Inactive, cx), inactive);
             // Asked while the mod folders are read: nothing moves until they are.
             mods.edit_list(cx, |list, _| list.rescanning = true);
-            mods.take_pack(vec![folder(5)], vec![folder(41)], cx);
+            mods.take_pack(vec![folder(5)], vec![folder(41)], false, cx);
             assert_eq!(names(mods, Side::Active, cx), active);
             mods.edit_list(cx, |list, _| list.rescanning = false);
             mods.take_pack_waiting(cx);
@@ -136,7 +136,7 @@ fn a_packs_change_is_one_step_in_the_load_order_and_waits_while_the_folders_are_
             // taken at once, it would keep the sort unasked.
             mods.preview_sort(cx);
             assert!(mods.list.read(cx).order.previewing());
-            mods.take_pack(vec![folder(5)], vec![folder(41)], cx);
+            mods.take_pack(vec![folder(5)], vec![folder(41)], false, cx);
             assert!(mods.list.read(cx).order.previewing());
             mods.end_sort(false, cx);
             let now = names(mods, Side::Active, cx);
@@ -164,6 +164,54 @@ fn a_packs_change_is_one_step_in_the_load_order_and_waits_while_the_folders_are_
         crate::ui::made_up::step(&cx);
     };
     assert_eq!(kept, 3);
+}
+
+/// Followed by itself, a pack's change is saved at once where the list held nothing unsaved of
+/// the player's own; where it did, the change is made and waits for the player's Save with it.
+#[test]
+fn a_packs_change_followed_is_saved_only_where_the_list_held_nothing_unsaved() {
+    let (tmp, mut cx, mods) = opened();
+    let folder = |n: u32| tmp.path().join(format!("fx/game/Mods/fixture-{n:03}"));
+    let file = tmp.path().join("fx/config/Config/ModsConfig.xml");
+    let saved = |id: &str| {
+        let text = std::fs::read_to_string(&file).unwrap();
+        text.contains(&format!("<li>{id}</li>"))
+    };
+    let dirty =
+        |cx: &mut HeadlessAppContext| cx.update(|cx| crate::ui::app(cx).session().is_dirty());
+    assert!(saved("fixture.mod005") && !saved("fixture.mod041"));
+    assert!(!dirty(&mut cx));
+    cx.update(|cx| {
+        mods.update(cx, |mods, cx| {
+            mods.take_pack(vec![folder(5)], vec![folder(41)], true, cx)
+        })
+    });
+    let started = Instant::now();
+    while dirty(&mut cx) || !saved("fixture.mod041") {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the pack's change was not saved"
+        );
+        crate::ui::made_up::step(&cx);
+    }
+    assert!(!saved("fixture.mod005"));
+
+    // The player takes it back with Undo and does not save: the pack's next change is made,
+    // and nothing is written.
+    cx.update(|cx| {
+        mods.update(cx, |mods, cx| {
+            mods.undo(cx);
+            assert!(crate::ui::app(cx).session().is_dirty());
+            mods.take_pack(Vec::new(), vec![folder(42)], true, cx);
+            let active = names(mods, Side::Active, cx);
+            assert!(active.contains(&"Fixture Mod 042".to_string()));
+        })
+    });
+    for _ in 0..100 {
+        crate::ui::made_up::step(&cx);
+    }
+    assert!(dirty(&mut cx));
+    assert!(saved("fixture.mod041") && !saved("fixture.mod005") && !saved("fixture.mod042"));
 }
 
 #[test]

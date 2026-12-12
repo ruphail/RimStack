@@ -31,13 +31,26 @@ With Discord set up, each change also shows the pack author's note from #pack-up
 - **Without Steam,** a ticked mod that is not installed goes on the Download list instead, and RimStack asks whether to download it with SteamCMD into the game's Mods folder (or to install SteamCMD first).
 - **Unticked changes are declined.** They are not asked again and move to the two lower groups, where you can still tick them later.
 
+## Following the pack by itself
+
+Settings → **Follow the modpack by itself** is on at first. With it on, RimStack does what Apply and Save would, each time a look finds a change, as long as RimStack is open and the game is closed:
+
+- **The ticked changes are made and saved.** Mods that left the pack are deactivated and new ones activated, placed as Apply places them, and the list is saved to the game at once. It is saved only if your list held no unsaved change of your own; otherwise the change is made and waits for your Save with the rest. The card says `Followed by itself and saved: … activated, … deactivated.`
+- **A new mod that is not installed is subscribed to in Steam**, linked into the game's Mods folder once Steam has downloaded it, and activated and saved then.
+- **A mod that left the pack is unsubscribed in Steam** once the saved list no longer holds it, and its link in the game's Mods folder is taken away. Steam deletes its own folder; RimStack never deletes anything in Steam's folder. A mod you keep in your list stays subscribed.
+- **What stays unticked waits on the card**, as a change the pack's author marked as not safe mid-save does. Tick it and press Apply when you are ready, or decline it.
+- **While the game runs, nothing is changed.** The card says `The modpack's changes are made once the game is closed.`, looks at the disk every minute, and makes the changes once the game has closed.
+- **When Steam cannot be asked** (it is not running, say), the card says why, and Steam is asked again half an hour later.
+
+Turn the setting off to make every change through Apply and Save yourself, as before.
+
 ## What it will not do
 
 - **It never removes a mod the pack did not hold** unless you tick it yourself in the last group. Your own patch mods that are not from the Workshop never appear at all.
 - **It never loses a change.** A change waits until the *saved* list holds it or you decline it. If you apply and then close without saving, it is proposed again.
 - **It never treats a Steam hiccup as a change.** If Steam does not return a collection, or the pack has shrunk to less than half its size, it proposes nothing and says why. What it found at the last good look stays on the card.
-- **It never subscribes or downloads on its own.** Only Apply, for the mods you ticked, or a button that says so does.
-- **It never unsubscribes.** A mod that left the pack is deactivated, and stays subscribed in Steam.
+- **Not followed by itself, it never subscribes, downloads or unsubscribes on its own.** Only Apply, for the mods you ticked, or a button that says so does, and a mod that left the pack is deactivated and stays subscribed in Steam.
+- **It never unsubscribes from a mod your saved list still holds**, and never from one that is not a pack mod that left the pack.
 
 ## How it keeps track
 
@@ -67,7 +80,7 @@ Only posts copied after you follow the channel reach your server.
 
 `rimstack --pack-discord=<channel id>` asks Discord for the channel with the token RimStack keeps, and exits 0 when the bot can read it. With `--token-stdin` it takes the token from the first line of its standard input, and keeps the channel id and the token once Discord has accepted them. A token Discord refuses, or a channel the bot cannot read, changes nothing.
 
-On Windows, the fork's workflow builds an **update folder** (the `rimstack-update` artifact of a run). Its `Update RimStack.cmd` puts that build over a RimStack that is already installed and keeps the `rimstack.exe` it replaced beside itself. Add a file `discord.txt` to the folder with two lines, `channel=<channel id>` and `application=<your bot's application id>`, and it does step 6 as well: it opens your bot's page, waits until you press **Reset Token** and then **Copy** there, and hands the copied token to RimStack. The token is never shown and never written to a file.
+On Windows, the fork's workflow builds an **update folder** (the `rimstack-update` artifact of a run). Its `Update RimStack.cmd` puts that build over a RimStack that is already installed, keeps the `rimstack.exe` it replaced beside itself, and opens RimStack when it is done. A file `settings.txt` in the folder, one `name=value` per line (for example `autoUpdates=on`), sets those settings once RimStack is closed, through `rimstack --keep-setting=name=value`; a setting RimStack refuses ends the run there with code 3, the new build already in place. Add a file `discord.txt` to the folder with two lines, `channel=<channel id>` and `application=<your bot's application id>`, and it does step 6 as well: it opens your bot's page, waits until you press **Reset Token** and then **Copy** there, and hands the copied token to RimStack. The token is never shown and never written to a file.
 
 The parser reads lines such as `➖ "Work History" has been removed from Core`, `➕ Dubs Paint Shop added to Content`, and `"X" was re-added to Core`, each with its Workshop link on the line, below it, or in the post's embed. A server's own emoji, Markdown links and emphasis are ignored. A line without a link is treated as chat, not as a change. Where an announcement and the collections disagree, the collections win.
 
@@ -83,6 +96,12 @@ A download counts as finished once Steam's record (`appworkshop_294100.acf`) lis
 
 A mod downloaded with SteamCMD instead (when Steam is not there) lands in that Mods folder as a real folder named by its Workshop id, next to your links. RimStack keeps such copies up to date itself; Steam does not.
 
+### Updates through the links
+
+A link into Steam's Workshop folder counts as Steam's mod, whatever the link is named. Steam does not always update these mods by itself while the game it knows is not played through Steam, which is why **Verify integrity of game files** in Steam brings updates in. RimStack does the same for each mod on its own: the Downloads tab compares Steam's record of the mod (`appworkshop_294100.acf`) with the Workshop and lists the ones behind, and with **Automatic updates** on (Settings) it asks Steam to download them. Nothing is fetched while the game runs; the next check after it closes asks again.
+
+RimStack never runs `git pull` inside Steam's Workshop folder, even for a mod whose author shipped its `.git` folder: Steam owns that folder, and a pull there would be undone, or would break, at Steam's next update.
+
 ## Files
 
 All of these are kept in RimStack's data folder:
@@ -90,6 +109,8 @@ All of these are kept in RimStack's data folder:
 - `pack-setup.json`: the collections and the channel id
 - `pack.json`: the pack as last read, the changes that still wait on you, the mods awaited, and the announcements already read
 - `snapshots/`: the load order as it was before each applied change
+
+`pack.json` also holds the mods that left the pack and wait to be unsubscribed in Steam. `diagnostics.log` notes each step that follows the pack: `modpack applied …`, `modpack subscribed in Steam to …`, `modpack linked …` and `modpack unsubscribed in Steam from …`.
 
 A `pack.json` written by the first version of this fork is read as it is. `pack-pending.json` from that version is no longer used.
 

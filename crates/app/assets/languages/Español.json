@@ -1719,5 +1719,11 @@
  "Subscribed to {} mod in Steam: it joins the load order once Steam has downloaded it.": "Suscrito a {} mod en Steam: entra en el orden de carga en cuanto Steam lo haya descargado.",
  "Subscribed to {} mods in Steam: they join the load order once Steam has downloaded them.": "Suscrito a {} mods en Steam: entran en el orden de carga en cuanto Steam los haya descargado.",
  "They stay on the download list: press Subscribe in Steam there once Steam is running.": "Siguen en la lista de descargas: pulsa allí «Suscribirse en Steam» cuando Steam esté abierto.",
- "Waiting for its download": "Esperando su descarga"
+ "Waiting for its download": "Esperando su descarga",
+ "Follow the modpack by itself": "Seguir el modpack por sí solo",
+ "Followed by itself and saved: {} activated, {} deactivated.": "Seguido por sí solo y guardado: {} activados, {} desactivados.",
+ "The modpack's changes are made once the game is closed.": "Los cambios del modpack se aplican en cuanto se cierre el juego.",
+ "Unsubscribed in Steam from {} mod that left the pack.": "Cancelada en Steam la suscripción a {} mod que salió del pack.",
+ "Unsubscribed in Steam from {} mods that left the pack.": "Cancelada en Steam la suscripción a {} mods que salieron del pack.",
+ "While the game is closed, the changes the Modpack card ticks are made as soon as RimStack sees them: a new mod is subscribed to in Steam and joins the load order, a mod that left is taken out of it and unsubscribed from, and the load order is saved unless it holds unsaved changes of your own. A change the pack's author says is not safe mid-save waits on the card for you.": "Mientras el juego está cerrado, los cambios que marca la tarjeta del modpack se aplican en cuanto RimStack los ve: un mod nuevo se suscribe en Steam y entra en el orden de carga, un mod que salió se quita de él y se cancela su suscripción, y el orden de carga se guarda salvo que tenga cambios tuyos sin guardar. Un cambio que el autor del pack dice que no es seguro a mitad de partida te espera en la tarjeta."
 }

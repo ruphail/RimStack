@@ -164,6 +164,14 @@ impl Settings {
                 )
                 .filled(),
         ));
+        let follows = report.pack_applies;
+        rows.push(Row::Line(
+            Line::new(0, "pack-applies", put(&say!("Follow the modpack by itself")))
+                .tip(put(&say!("While the game is closed, the changes the Modpack card ticks are made as soon as RimStack sees them: a new mod is subscribed to in Steam and joins the load order, a mod that left is taken out of it and unsubscribed from, and the load order is saved unless it holds unsaved changes of your own. A change the pack's author says is not safe mid-save waits on the card for you.")))
+                .changed(!follows, |s, _, cx| s.keep("packApplies", "", cx))
+                .held(Toggle::new("pack-applies-toggle", follows, put(&say!("Follow the modpack by itself"))).on_flip(act(cx, |s, on: bool, _, cx| s.keep("packApplies", if on { "on" } else { "off" }, cx))))
+                .filled(),
+        ));
         let git = match &report.git {
             Some(version) => (c.ink, put(&say!("Installed, version {}", version.clone()))),
             None => (

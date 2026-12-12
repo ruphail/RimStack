@@ -254,8 +254,12 @@ impl Mods {
                 mods.status.file_changed =
                     written.as_ref().err() == Some(&modsconfig::changed_outside());
                 mods.changed(cx);
+                let saved = written.is_ok();
                 if let (Ok(()), Some(then)) = (written, then) {
                     then(mods, cx);
+                }
+                if saved {
+                    mods.saved_for_pack(cx);
                 }
             },
         );

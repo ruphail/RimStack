@@ -80,6 +80,29 @@ fn pack_discord(app: &App, channel: &str) -> std::process::ExitCode {
     }
 }
 
+/// `rimstack --keep-setting=autoUpdates=on`, given once for each setting, for a script that
+/// installs RimStack: each is kept as Settings keeps it. Exits 0 when every one was kept; a
+/// setting refused is said on the error's output.
+fn keep_settings(app: &App, given: &[String]) -> std::process::ExitCode {
+    let mut refused = false;
+    for pair in given {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let (name, value) = (name.trim(), value.trim());
+        match app.keep_setting(name, value) {
+            Ok(()) => println!("{name}={value}"),
+            Err(problem) => {
+                eprintln!("{name}: {problem}");
+                refused = true;
+            }
+        }
+    }
+    app.settle_writes();
+    match refused {
+        false => std::process::ExitCode::SUCCESS,
+        true => std::process::ExitCode::FAILURE,
+    }
+}
+
 fn main() -> std::process::ExitCode {
     let steam_request =
         std::env::args().find_map(|a| a.strip_prefix("--steamworks=").map(String::from));
@@ -97,6 +120,12 @@ fn main() -> std::process::ExitCode {
         std::env::args().find_map(|a| Some(a.strip_prefix("--pack-discord=")?.to_string()))
     {
         return pack_discord(&app, &channel);
+    }
+    let settings: Vec<String> = std::env::args()
+        .filter_map(|a| Some(a.strip_prefix("--keep-setting=")?.to_string()))
+        .collect();
+    if !settings.is_empty() {
+        return keep_settings(&app, &settings);
     }
     STARTED.get_or_init(Instant::now);
     if let Err(problem) = rimstack_core::base::diagnostics::start(&app.diagnostics_file()) {

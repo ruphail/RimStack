@@ -253,6 +253,11 @@ pub struct Snapshot {
     /// downloaded, so they are shown and never asked.
     #[serde(default)]
     pub gone: BTreeSet<String>,
+    /// Mods that left the pack and that the saved list has let go of: Steam keeps a
+    /// subscription, and downloads its updates, until it is asked to drop it. Each waits here
+    /// until Steam has been asked.
+    #[serde(default)]
+    pub unsubscribe: BTreeSet<String>,
 }
 
 impl Snapshot {
@@ -313,6 +318,15 @@ impl Snapshot {
     /// which it no longer holds. What changes side in the pack stops waiting on its old one.
     pub fn settle(&mut self, saved: &HashSet<String>) {
         let pack = &self.pack;
+        // A removal the saved list has taken up is done with in the game: Steam is to drop it.
+        let let_go = self
+            .leaving
+            .keys()
+            .filter(|id| !pack.holds(id) && !saved.contains(*id))
+            .cloned();
+        self.unsubscribe.extend(let_go);
+        self.unsubscribe
+            .retain(|id| !pack.holds(id) && !saved.contains(id));
         self.fresh
             .retain(|id| pack.holds(id) && !saved.contains(id));
         self.leaving
@@ -574,7 +588,37 @@ mod tests {
         assert!(!kept.is_first());
         assert!(kept.pack.holds("1"));
         assert!(kept.fresh.is_empty() && kept.leaving.is_empty() && kept.roots.is_empty());
-        assert!(kept.gone.is_empty() && kept.titles.is_empty());
+        assert!(kept.gone.is_empty() && kept.titles.is_empty() && kept.unsubscribe.is_empty());
+    }
+
+    #[test]
+    fn a_mod_the_saved_list_let_go_of_after_it_left_the_pack_is_to_be_unsubscribed_from() {
+        let mut kept = Snapshot::default();
+        let all = pack_of(&[("1", "Core"), ("2", "Core"), ("3", "Core")]);
+        kept.follow(&all, &[], &ids(&["1", "2"]), 10);
+        // 2 leaves while the saved list holds it; 3 leaves, never in it.
+        let now = pack_of(&[("1", "Core")]);
+        kept.follow(&now, &[], &ids(&["1", "2"]), 20);
+        assert_eq!(
+            kept.unsubscribe,
+            BTreeSet::from(["3".to_string()]),
+            "no saved list keeps 3"
+        );
+        assert!(kept.leaving.contains_key("2"));
+        // Applied but not saved: 2 is still played.
+        kept.settle(&ids(&["1", "2"]));
+        assert!(!kept.unsubscribe.contains("2"));
+        // Saved without it.
+        kept.settle(&ids(&["1"]));
+        assert!(kept.unsubscribe.contains("2") && kept.leaving.is_empty());
+        // Put back in the list by hand before Steam was asked: the player keeps it.
+        kept.settle(&ids(&["1", "2"]));
+        assert!(!kept.unsubscribe.contains("2"));
+        kept.settle(&ids(&["1"]));
+        assert!(!kept.unsubscribe.contains("2"), "asked about once");
+        // Back in the pack before Steam was asked: nothing to drop.
+        kept.follow(&all, &[], &ids(&["1"]), 30);
+        assert!(kept.unsubscribe.is_empty());
     }
 
     #[test]

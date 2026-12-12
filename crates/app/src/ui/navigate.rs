@@ -13,9 +13,12 @@ pub enum Go {
     UseList(Vec<String>),
     /// The load order becomes these mods, unsaved, with the window left where it is.
     TakeList(Vec<String>),
-    /// A modpack's change, unsaved, with the window left where it is: the mods in the first
-    /// folders leave the load order, those in the second join it.
-    TakePack(Vec<std::path::PathBuf>, Vec<std::path::PathBuf>),
+    /// A modpack's change, with the window left where it is: the mods in the first folders
+    /// leave the load order, those in the second join it. Unsaved, unless the third says the
+    /// pack is followed by itself and the list holds no unsaved change of the player's own.
+    TakePack(Vec<std::path::PathBuf>, Vec<std::path::PathBuf>, bool),
+    /// A modpack's change followed by itself was saved.
+    PackSaved,
     StartHints,
     Distrust(ModId),
     SearchedInMods,

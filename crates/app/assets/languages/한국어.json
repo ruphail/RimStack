@@ -1719,5 +1719,11 @@
  "Subscribed to {} mod in Steam: it joins the load order once Steam has downloaded it.": "Steam에서 모드 {}개를 구독했습니다. Steam이 다운로드하면 배열에 추가됩니다.",
  "Subscribed to {} mods in Steam: they join the load order once Steam has downloaded them.": "Steam에서 모드 {}개를 구독했습니다. Steam이 다운로드하면 배열에 추가됩니다.",
  "They stay on the download list: press Subscribe in Steam there once Steam is running.": "다운로드 목록에 남아 있습니다. Steam이 실행되면 그곳에서 'Steam에서 구독'을 누르세요.",
- "Waiting for its download": "다운로드 대기 중"
+ "Waiting for its download": "다운로드 대기 중",
+ "Follow the modpack by itself": "모드팩 자동으로 따라가기",
+ "Followed by itself and saved: {} activated, {} deactivated.": "자동으로 따라가고 저장했습니다. {}개 활성화, {}개 비활성화.",
+ "The modpack's changes are made once the game is closed.": "게임을 닫으면 모드팩 변경 사항이 적용됩니다.",
+ "Unsubscribed in Steam from {} mod that left the pack.": "팩에서 빠진 모드 {}개를 Steam에서 구독 해제했습니다.",
+ "Unsubscribed in Steam from {} mods that left the pack.": "팩에서 빠진 모드 {}개를 Steam에서 구독 해제했습니다.",
+ "While the game is closed, the changes the Modpack card ticks are made as soon as RimStack sees them: a new mod is subscribed to in Steam and joins the load order, a mod that left is taken out of it and unsubscribed from, and the load order is saved unless it holds unsaved changes of your own. A change the pack's author says is not safe mid-save waits on the card for you.": "게임이 닫혀 있는 동안 모드팩 카드에 체크된 변경 사항은 RimStack이 발견하는 즉시 적용됩니다. 새 모드는 Steam에서 구독되어 배열에 추가되고, 팩에서 빠진 모드는 배열에서 제거되고 구독이 해제되며, 저장하지 않은 내 변경 사항이 없으면 배열이 저장됩니다. 팩 제작자가 진행 중인 세이브에서 안전하지 않다고 한 변경은 카드에서 기다립니다."
 }

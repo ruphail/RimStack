@@ -58,9 +58,115 @@ pub fn make(target: &Path, link: &Path) -> std::io::Result<()> {
     }
 }
 
+/// One place written two ways, as Windows allows: either separator, any case, with or without
+/// the `\\?\` it puts before a link's target, and a trailing separator or none. Failing that,
+/// the two are the same folder once every link and short name in them is followed.
+fn same_place(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    let alike = {
+        let key = |p: &Path| {
+            let text = p.to_string_lossy().replace('/', "\\");
+            let text = text.strip_prefix("\\\\?\\").unwrap_or(text.as_str());
+            let text = text.strip_prefix("\\??\\").unwrap_or(text);
+            text.trim_end_matches('\\').to_lowercase()
+        };
+        key(a) == key(b)
+    };
+    #[cfg(not(windows))]
+    let alike = a.components().eq(b.components());
+    let followed = |p: &Path| std::fs::canonicalize(p).ok();
+    alike || followed(a).is_some_and(|a| followed(b).is_some_and(|b| a == b))
+}
+
+/// Where `link` is a link (on Windows a junction or a symbolic link), the path written in it;
+/// a relative one is taken from the link's own folder. The path may no longer be there.
+fn target_of(link: &Path) -> Option<PathBuf> {
+    let is_link = std::fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink());
+    let to = std::fs::read_link(link).ok().filter(|_| is_link)?;
+    match to.is_relative() {
+        true => Some(link.parent()?.join(to)),
+        false => Some(to),
+    }
+}
+
+/// Whether `link` is a link whose target is `target`, whether or not the target is still
+/// there.
+pub fn leads_to(link: &Path, target: &Path) -> bool {
+    target_of(link).is_some_and(|to| same_place(&to, target))
+}
+
+/// Where `link` is a link to a folder directly inside `folder`, the name of that folder: a
+/// copy of the game outside Steam is fed with links into Steam's Workshop folder, each to a
+/// folder named by its Workshop id.
+pub fn leads_into(link: &Path, folder: &Path) -> Option<String> {
+    let to = target_of(link)?;
+    let name = to.file_name()?.to_string_lossy().into_owned();
+    same_place(to.parent()?, folder).then_some(name)
+}
+
+/// Takes away `link` where it is a link to `target`, never what it leads to: whether one was
+/// taken away. Anything else of that name is left as it is.
+pub fn unmake(link: &Path, target: &Path) -> std::io::Result<bool> {
+    if !leads_to(link, target) {
+        return Ok(false);
+    }
+    // Windows keeps a link to a folder as a folder of its own; elsewhere it is a file.
+    #[cfg(windows)]
+    std::fs::remove_dir(link)?;
+    #[cfg(not(windows))]
+    std::fs::remove_file(link)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_is_taken_away_only_where_it_leads_where_it_is_said_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("content/294100/3100000009");
+        std::fs::create_dir_all(target.join("About")).unwrap();
+        std::fs::write(target.join("About/About.xml"), "<ModMetaData/>").unwrap();
+        let mods = tmp.path().join("Mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        let link = mods.join("3100000009");
+        make(&target, &link).unwrap();
+        assert!(leads_to(&link, &target));
+        let content = tmp.path().join("content/294100");
+        assert_eq!(leads_into(&link, &content).as_deref(), Some("3100000009"));
+        assert_eq!(leads_into(&link, &mods), None);
+        assert_eq!(leads_into(&target, &content), None, "a folder is no link");
+        let elsewhere = tmp.path().join("content/294100/3100000008");
+        assert!(!leads_to(&link, &elsewhere));
+        assert!(
+            !unmake(&link, &elsewhere).unwrap(),
+            "a link to another folder stays"
+        );
+        // A real folder of that name is never taken.
+        let own = mods.join("3100000008");
+        std::fs::create_dir_all(&own).unwrap();
+        assert!(!unmake(&own, &elsewhere).unwrap());
+        assert!(own.is_dir());
+        assert!(unmake(&link, &target).unwrap());
+        assert!(
+            std::fs::symlink_metadata(&link).is_err(),
+            "the link is gone"
+        );
+        assert!(
+            target.join("About/About.xml").is_file(),
+            "what it led to stays"
+        );
+        // A link whose folder Steam has since taken away still goes.
+        make(&target, &link).unwrap();
+        std::fs::remove_dir_all(&target).unwrap();
+        assert!(unmake(&link, &target).unwrap());
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert!(
+            !unmake(&link, &target).unwrap(),
+            "nothing left to take away"
+        );
+    }
 
     #[test]
     fn a_link_made_leads_to_its_folder() {

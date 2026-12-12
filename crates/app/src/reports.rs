@@ -62,6 +62,8 @@ pub struct SettingsReport {
     pub git_for_workshop: bool,
     pub auto_updates: bool,
     pub auto_updates_asked: bool,
+    /// The modpack's changes are made, saved and subscribed to as soon as they are seen.
+    pub pack_applies: bool,
     pub update_every: Vec<Sentence>,
     pub update_every_at: usize,
     pub update_every_said: Sentence,
