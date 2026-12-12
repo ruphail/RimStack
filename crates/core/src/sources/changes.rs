@@ -170,6 +170,16 @@ pub fn fetch_steam_notes(workshop_id: &str) -> Result<Vec<Note>, NotesProblem> {
     Ok(steam_notes(&page))
 }
 
+/// What was already written to the diagnostics: the notes are read again at each look, and a
+/// checkout RimStack does not run Git in answers the same each time.
+static SAID: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn first_time(said: &str) -> bool {
+    use crate::base::locks::Held;
+    SAID.held().insert(said.to_string())
+}
+
 pub fn git_notes(checkout: &Path, since: u64) -> Vec<Note> {
     match crate::sources::git::commits_since(checkout, since) {
         Ok(commits) => commits
@@ -177,7 +187,10 @@ pub fn git_notes(checkout: &Path, since: u64) -> Vec<Note> {
             .map(|(time, text)| Note { time, text })
             .collect(),
         Err(problem) => {
-            crate::problem!("{}: {problem}", checkout.display());
+            let said = format!("{}: {problem}", checkout.display());
+            if first_time(&said) {
+                crate::problem!("{said}");
+            }
             Vec::new()
         }
     }
@@ -256,6 +269,14 @@ pub fn fetch_notes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_problem_with_a_checkout_is_written_down_once_a_run() {
+        let said = "/mods/a-checkout-written-once: not a Git checkout";
+        assert!(first_time(said));
+        assert!(!first_time(said));
+        assert!(first_time("/mods/another-checkout: not a Git checkout"));
+    }
 
     #[test]
     fn notes_are_fetched_one_at_a_time_waiting_after_a_refusal_and_giving_up_after_many() {

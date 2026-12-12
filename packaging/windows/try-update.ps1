@@ -92,6 +92,39 @@ if ($said -notmatch 'Discord refused the bot.s token') {
     Write-Host 'note: Discord did not answer this machine with a refusal of the token; see above'
 }
 
+Write-Host ''
+Write-Host '== a build left in the data folder, put in place by RimStack when it starts'
+# The same program under a commit of its own, so that it is not the build running.
+$drop = Join-Path $env:LOCALAPPDATA 'RimStack\update'
+New-Item -ItemType Directory -Force $drop | Out-Null
+Copy-Item -LiteralPath (Join-Path $folder 'rimstack.zip') $drop
+$left = Join-Path $drop 'build.txt'
+$size = (Get-Item -LiteralPath $target).Length
+"commit=0000000", "sha256=$($built.ToLower())", "size=$size" | Set-Content -LiteralPath $left -Encoding ASCII
+'autoUpdates=off' | Set-Content -LiteralPath (Join-Path $drop 'settings.txt') -Encoding ASCII
+$kept = Join-Path $installed 'rimstack-previous.exe'
+Remove-Item -LiteralPath $kept -ErrorAction SilentlyContinue
+$others = @(Get-Process rimstack -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+$first = Start-Process -FilePath $target -PassThru
+$deadline = (Get-Date).AddSeconds(60)
+while ((Test-Path -LiteralPath $left) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+Expect (-not (Test-Path -LiteralPath $left)) 'the build left is taken'
+Expect (-not (Test-Path -LiteralPath (Join-Path $drop 'rimstack.zip'))) 'with its zip'
+Expect ((Sha $target) -eq $built) 'the build left is in place'
+Expect (Test-Path -LiteralPath $kept) 'the build it replaced is kept beside it'
+Expect ($first.WaitForExit(30000)) 'the program that found it ends'
+# The settings left are kept by the build started, before it opens its window.
+$deadline = (Get-Date).AddSeconds(30)
+while ((Test-Path -LiteralPath (Join-Path $drop 'settings.txt')) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+Expect (-not (Test-Path -LiteralPath (Join-Path $drop 'settings.txt'))) 'the build put in place is started'
+$log = Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'RimStack\diagnostics.log') -Raw
+Write-Host (($log -split "`n") | Select-String -Pattern 'started on|put in place|kept, as it was left|left in' | Out-String)
+Expect ($log -match 'build 0000000 put in place of build') 'what it did is written down'
+Expect ($log -match 'setting autoUpdates=off kept, as it was left') 'and the setting left with it is kept'
+$started = @(Get-Process rimstack -ErrorAction SilentlyContinue | Where-Object { $others -notcontains $_.Id })
+Write-Host ("RimStack processes still running: {0}" -f $started.Count)
+$started | Stop-Process -Force -ErrorAction SilentlyContinue
+
 Remove-Item -LiteralPath $try -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ''
 Write-Host 'The update works on this machine.'

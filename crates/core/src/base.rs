@@ -2,6 +2,7 @@ pub mod aside;
 pub mod atomic_file;
 pub mod derived;
 pub mod diagnostics;
+pub mod dropped_build;
 pub mod elapsed;
 pub mod error;
 pub mod grouped;

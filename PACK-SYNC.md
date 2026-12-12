@@ -40,7 +40,7 @@ Settings → **Follow the modpack by itself** is on at first. With it on, RimSta
 - **A mod that left the pack is unsubscribed in Steam** once the saved list no longer holds it, and its link in the game's Mods folder is taken away. Steam deletes its own folder; RimStack never deletes anything in Steam's folder. A mod you keep in your list stays subscribed.
 - **What stays unticked waits on the card**, as a change the pack's author marked as not safe mid-save does. Tick it and press Apply when you are ready, or decline it.
 - **While the game runs, nothing is changed.** The card says `The modpack's changes are made once the game is closed.`, looks at the disk every minute, and makes the changes once the game has closed.
-- **When Steam cannot be asked** (it is not running, say), the card says why, and Steam is asked again half an hour later.
+- **When Steam cannot be asked** (it is not running, say), the card says why, and Steam is asked again ten minutes later. RimStack asks Steam one thing at a time, at least 10 seconds after the last ask ended: Steam refused asks made right after another. Each ask, and what Steam answered, is a line in diagnostics.log (`Steam asked to …`).
 
 Turn the setting off to make every change through Apply and Save yourself, as before.
 
@@ -117,5 +117,14 @@ A `pack.json` written by the first version of this fork is read as it is. `pack-
 ## Windows build
 
 `.github/workflows/fork-windows.yml` builds the installer and zip on every push to `progression-pack-sync`, and the run's **Artifacts** section holds them (`rimstack-windows`). The build publishes nothing. GitHub keeps Actions switched off on a new fork until you enable them in the fork's **Actions** tab.
+
+### A build left for RimStack to put in place
+
+On Windows, RimStack puts a new build in place by itself when it starts. Leave two files in the `update` folder inside RimStack's data folder (`%LOCALAPPDATA%\RimStack\update`), `rimstack.zip` first and `build.txt` last, as the update folder holds them:
+
+- `rimstack.zip` holds `rimstack.exe` alone;
+- `build.txt` gives its `commit=`, its `sha256=` and its `size=` in bytes.
+
+At the next start, before it shows anything, RimStack checks the size and the SHA-256, puts the new `rimstack.exe` in the place of the one running, keeps the one it replaced as `rimstack-previous.exe`, starts the new build with the same arguments and ends. It then takes the two files away. A build whose size or SHA-256 differs from `build.txt` is never put in place, and is taken away; one that could not be put in place for a file reason stays for the next start. A build left that is the one running is taken away. A started build never takes another one, so a build can never start itself in a loop. A `settings.txt` left in the same folder (`name=value` lines) is kept once, at the same start, and taken away. Each step is a line in `diagnostics.log` (`build … put in place of build …`).
 
 RimStack's update notice still watches upstream's releases. Installing an upstream release replaces this fork's build and removes the Modpack card.

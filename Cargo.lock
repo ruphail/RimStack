@@ -5318,6 +5318,7 @@ dependencies = [
  "libloading 0.9.1",
  "rayon",
  "regex",
+ "ring",
  "roxmltree 0.21.2",
  "ruzstd",
  "serde",

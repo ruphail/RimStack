@@ -6,21 +6,21 @@ use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
 const END: u32 = 0x0605_4b50;
 const END64_LOCATOR: u32 = 0x0706_4b50;
 const END64: u32 = 0x0606_4b50;
-const ENTRY: u32 = 0x0201_4b50;
+pub(crate) const ENTRY: u32 = 0x0201_4b50;
 const END_LEN: u64 = 22;
 const LONGEST_COMMENT: u64 = 0xFFFF;
 
-fn damaged(what: &str) -> Error {
+pub(crate) fn damaged(what: &str) -> Error {
     Error::new(ErrorKind::InvalidData, format!("not a zip file: {what}"))
 }
 
-fn u16_at(bytes: &[u8], at: usize) -> Option<u64> {
+pub(crate) fn u16_at(bytes: &[u8], at: usize) -> Option<u64> {
     Some(u64::from(u16::from_le_bytes(
         bytes.get(at..at + 2)?.try_into().ok()?,
     )))
 }
 
-fn u32_at(bytes: &[u8], at: usize) -> Option<u64> {
+pub(crate) fn u32_at(bytes: &[u8], at: usize) -> Option<u64> {
     Some(u64::from(u32::from_le_bytes(
         bytes.get(at..at + 4)?.try_into().ok()?,
     )))
@@ -30,7 +30,11 @@ fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
 }
 
-fn read_at(file: &mut (impl Read + Seek), at: u64, len: u64) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_at(
+    file: &mut (impl Read + Seek),
+    at: u64,
+    len: u64,
+) -> std::io::Result<Vec<u8>> {
     file.seek(SeekFrom::Start(at))?;
     let mut bytes = Vec::new();
     file.take(len).read_to_end(&mut bytes)?;
@@ -41,7 +45,7 @@ fn read_at(file: &mut (impl Read + Seek), at: u64, len: u64) -> std::io::Result<
 }
 
 /// Where the central directory starts and how long it is.
-fn directory(file: &mut (impl Read + Seek), length: u64) -> std::io::Result<(u64, u64)> {
+pub(crate) fn directory(file: &mut (impl Read + Seek), length: u64) -> std::io::Result<(u64, u64)> {
     let tail_len = length.min(END_LEN + LONGEST_COMMENT);
     let tail_at = length - tail_len;
     let tail = read_at(file, tail_at, tail_len)?;

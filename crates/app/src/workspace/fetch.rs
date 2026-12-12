@@ -5,6 +5,8 @@ use rimstack_core::mods::library::ModId;
 use rimstack_core::sources::{git, redownload};
 use rimstack_core::{said, say};
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub struct Done {
     pub note: Result<Sentence>,
@@ -22,6 +24,30 @@ impl Done {
             note,
         }
     }
+}
+
+/// When the last ask of Steam ended. Each ask is the game started and stopped in Steam's
+/// eyes, and Steam refused asks made right after another: on Dec 12 a download and an
+/// unsubscribe that followed a subscribe at once were refused, and the same unsubscribe,
+/// asked alone ten minutes later, was done. So one is asked at a time, `STEAM_GAP` apart.
+static LAST_STEAM_ASK: Mutex<Option<Instant>> = Mutex::new(None);
+const STEAM_GAP: Duration = Duration::from_secs(10);
+
+/// How long an ask waits for the gap after the one before, which ended at `last`.
+fn steam_wait(last: Option<Instant>, now: Instant, gap: Duration) -> Duration {
+    last.map(|ended| gap.saturating_sub(now.saturating_duration_since(ended)))
+        .unwrap_or_default()
+}
+
+/// What RimStack said, without what Steam's library wrote before it: its own last line.
+fn steam_said(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let last = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty());
+    last.unwrap_or_default().to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,8 +80,9 @@ impl App {
     }
 
     /// Through the program started again: Steam shows the game as running
-    /// while its library is in use.
+    /// while its library is in use. One ask at a time, apart from the one before.
     pub fn ask_steam(&self, what: SteamAsk, ids: &[String]) -> Done {
+        use rimstack_core::base::locks::Held;
         let request = format!("--steamworks={}:{}", what.word(), ids.join(","));
         // On Linux through /proc: the path of a program rebuilt or
         // updated while it runs no longer leads to it.
@@ -64,22 +91,44 @@ impl App {
             true => Ok(own.to_path_buf()),
             false => std::env::current_exe(),
         };
+        let mut last = LAST_STEAM_ASK.held();
+        let waited = steam_wait(*last, Instant::now(), STEAM_GAP);
+        std::thread::sleep(waited);
         let ran = program.and_then(|program| {
             rimstack_core::base::program::run(
                 rimstack_core::base::program::command(program).arg(&request),
                 rimstack_core::base::program::NETWORK,
             )
         });
+        *last = Some(Instant::now());
+        drop(last);
+        let asked = format!(
+            "Steam asked to {} {} (after {} s)",
+            what.word(),
+            ids.join(","),
+            waited.as_secs()
+        );
         Done::told(match ran {
-            Ok(out) if out.status.success() && what == SteamAsk::Download => {
-                Ok(say!("Steam was asked to update {}", ids.len()))
+            Ok(out) if out.status.success() => {
+                rimstack_core::note!("{asked}: done");
+                match what {
+                    SteamAsk::Download => Ok(say!("Steam was asked to update {}", ids.len())),
+                    _ => Ok(say!("Steam was asked about {}", ids.len())),
+                }
             }
-            Ok(out) if out.status.success() => Ok(say!("Steam was asked about {}", ids.len())),
-            Ok(out) => Err(Error::program(said!(
-                "Steam did not do all it was asked: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))),
-            Err(problem) => Err(Error::program(said!("Steam was not asked: {}", problem))),
+            Ok(out) => {
+                // The program asked said it in the player's language already.
+                let said = steam_said(&out.stderr);
+                rimstack_core::problem!("{asked}: {said} ({})", out.status);
+                Err(Error::program(match said.is_empty() {
+                    true => said!("Steam did not do all it was asked: {}", out.status),
+                    false => Sentence::from(said),
+                }))
+            }
+            Err(problem) => {
+                rimstack_core::problem!("{asked}: not started: {problem}");
+                Err(Error::program(said!("Steam was not asked: {}", problem)))
+            }
         })
     }
 
@@ -235,6 +284,32 @@ mod tests {
     use rimstack_core::mods::library::ModId;
     use std::fs;
     use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn an_ask_of_steam_waits_out_the_gap_after_the_one_before() {
+        let gap = Duration::from_secs(10);
+        let now = Instant::now();
+        assert_eq!(super::steam_wait(None, now, gap), Duration::ZERO);
+        let ended = now - Duration::from_secs(3);
+        assert_eq!(
+            super::steam_wait(Some(ended), now, gap),
+            Duration::from_secs(7)
+        );
+        let long_ago = now - Duration::from_secs(60);
+        assert_eq!(super::steam_wait(Some(long_ago), now, gap), Duration::ZERO);
+        // A clock read before the last ask ended waits the whole gap, never more.
+        assert_eq!(super::steam_wait(Some(now), ended, gap), gap);
+    }
+
+    #[test]
+    fn what_steam_s_library_writes_is_left_out_of_what_rimstack_said() {
+        let stderr = b"Setting breakpad minidump AppID = 294100\r\n\
+            SteamInternal_SetMinidumpSteamID:  Caching Steam ID:  1 [API loaded no]\r\n\
+            Steam refused 6 of 6\r\n\r\n";
+        assert_eq!(super::steam_said(stderr), "Steam refused 6 of 6");
+        assert_eq!(super::steam_said(b""), "");
+    }
 
     #[test]
     fn a_local_mod_is_not_downloaded_again_and_a_gone_one_is_not_updated() {

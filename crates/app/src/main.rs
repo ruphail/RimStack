@@ -103,6 +103,70 @@ fn keep_settings(app: &App, given: &[String]) -> std::process::ExitCode {
     }
 }
 
+/// A new build left in the data folder's `update` folder takes the place of this program,
+/// which then starts it and ends: the code to end with. Windows only, where builds are left so;
+/// never in the program a new build started, so that a build can never start itself again.
+fn take_new_build(app: &App) -> Option<std::process::ExitCode> {
+    use rimstack_core::base::dropped_build::{self, Taken};
+    const STARTED_BY_UPDATE: &str = "RIMSTACK_STARTED_BY_UPDATE";
+    if !cfg!(windows) || std::env::var_os(STARTED_BY_UPDATE).is_some() {
+        return None;
+    }
+    let folder = dropped_build::folder(app.data_dir());
+    let program = std::env::current_exe().ok()?;
+    let running = option_env!("RIMSTACK_COMMIT").unwrap_or_default();
+    match dropped_build::take(&folder, &program, running) {
+        Ok(Taken::Nothing) => None,
+        Ok(Taken::Running) => {
+            rimstack_core::note!("the build left in {} is the one running", folder.display());
+            None
+        }
+        Ok(Taken::Installed(build)) => {
+            rimstack_core::note!(
+                "build {} put in place of build {running} from {}",
+                build.commit,
+                folder.display()
+            );
+            let started = std::process::Command::new(&program)
+                .args(std::env::args_os().skip(1))
+                .env(STARTED_BY_UPDATE, &build.commit)
+                .spawn();
+            match started {
+                Ok(_) => {
+                    app.settle_writes();
+                    Some(std::process::ExitCode::SUCCESS)
+                }
+                // The files are in place: the next start is the new build.
+                Err(problem) => {
+                    rimstack_core::problem!("build {} not started: {problem}", build.commit);
+                    None
+                }
+            }
+        }
+        Err(problem) => {
+            rimstack_core::problem!(
+                "build left in {} not put in place: {problem}",
+                folder.display()
+            );
+            None
+        }
+    }
+}
+
+/// Settings left in the data folder's `update` folder are kept, once, before anything reads
+/// them.
+fn take_new_settings(app: &App) {
+    let folder = rimstack_core::base::dropped_build::folder(app.data_dir());
+    for (name, value) in rimstack_core::base::dropped_build::take_settings(&folder) {
+        match app.keep_setting(&name, &value) {
+            Ok(()) => rimstack_core::note!("setting {name}={value} kept, as it was left"),
+            Err(problem) => {
+                rimstack_core::problem!("setting {name}={value} left, not kept: {problem}")
+            }
+        }
+    }
+}
+
 fn main() -> std::process::ExitCode {
     let steam_request =
         std::env::args().find_map(|a| a.strip_prefix("--steamworks=").map(String::from));
@@ -137,6 +201,11 @@ fn main() -> std::process::ExitCode {
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS
     );
+    // Before anything else runs: a new build left for this one replaces it now.
+    if let Some(ended) = take_new_build(&app) {
+        return ended;
+    }
+    take_new_settings(&app);
     // Before the mods are read: their problems are put in words as they are.
     words::show_in(words::Words::of(&app.speak()));
     if !std::env::args().any(|a| a == "--demo" || a == "--selftest") {

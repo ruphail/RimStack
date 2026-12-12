@@ -40,8 +40,8 @@ const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 const WATCH_LONGEST: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// Following the pack, how long after Steam failed to subscribe or unsubscribe it is asked
-/// again.
-const ASK_STEAM_AGAIN: u64 = 30 * 60;
+/// again: a refusal is most often Steam busy for a moment.
+const ASK_STEAM_AGAIN: u64 = 10 * 60;
 
 pub(super) struct PackCard {
     busy: bool,
