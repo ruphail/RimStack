@@ -96,6 +96,18 @@ A download counts as finished once Steam's record (`appworkshop_294100.acf`) lis
 
 A mod downloaded with SteamCMD instead (when Steam is not there) lands in that Mods folder as a real folder named by its Workshop id, next to your links. RimStack keeps such copies up to date itself; Steam does not.
 
+### Every mod linked, when RimStack opens and before Play
+
+When RimStack opens, and each time **Play** starts the copy directly (Settings → Play starts the game → directly), RimStack keeps the copy's Mods folder in step, as a launch script that links Workshop mods would:
+
+- Each folder that holds an `About/About.xml` in Steam's Workshop folder (`steamapps\workshop\content\294100`), then in RimSort's SteamCMD folder (`%LOCALAPPDATA%\RimSort\instances\Default\steam\steamapps\workshop\content\294100`), then in the game's `LocalMods` folder, gets a link in the Mods folder named as its folder. The first of those folders that holds a name wins.
+- A link that leads nowhere, as one to a mod Steam has since deleted, is moved into `LinkBackup-RimStack` beside the Mods folder. A link that leads to another copy of a mod wanted from an earlier folder is moved there too, and made again to the one wanted.
+- A link whose mod's `About.xml` cannot be read through it is taken away again, and the link it replaced is put back.
+- A folder of the Mods folder's own, as your own patch mods, is never touched, and nothing is ever deleted.
+- It does nothing while Steam's Workshop folder is not there, nor where the game reads Steam's folder itself, and it makes no change at all when more than 100 would be due at once (a game folder or a drive set wrongly). `diagnostics.log` notes what it did as `mod links kept in step …`.
+
+A mod linked this way is in the Mods folder, not in your list: a pack mod joins the list through the pack, and any other you activate yourself.
+
 ### Updates through the links
 
 A link into Steam's Workshop folder counts as Steam's mod, whatever the link is named. Steam does not always update these mods by itself while the game it knows is not played through Steam, which is why **Verify integrity of game files** in Steam brings updates in. RimStack does the same for each mod on its own: the Downloads tab compares Steam's record of the mod (`appworkshop_294100.acf`) with the Workshop and lists the ones behind, and with **Automatic updates** on (Settings) it asks Steam to download them. Nothing is fetched while the game runs; the next check after it closes asks again.

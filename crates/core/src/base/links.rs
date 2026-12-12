@@ -89,6 +89,16 @@ fn target_of(link: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Whether `path` is a link (on Windows a junction or a symbolic link), wherever it leads.
+pub fn is_link(path: &Path) -> bool {
+    target_of(path).is_some()
+}
+
+/// Whether `link` is a link whose target is no longer there.
+pub fn leads_nowhere(link: &Path) -> bool {
+    target_of(link).is_some_and(|to| std::fs::metadata(&to).is_err())
+}
+
 /// Whether `link` is a link whose target is `target`, whether or not the target is still
 /// there.
 pub fn leads_to(link: &Path, target: &Path) -> bool {

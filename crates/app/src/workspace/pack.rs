@@ -967,6 +967,41 @@ mod tests {
         (tmp, app, content, copy)
     }
 
+    /// Started outside Steam, the copy reads only its own Mods folder: before Play, each mod
+    /// of Steam's Workshop folder and of the game's LocalMods gets a link there, even when the
+    /// game then fails to start, and a link that leads nowhere is set aside beside it.
+    #[cfg(unix)]
+    #[test]
+    fn before_play_every_mod_is_linked_into_a_copy_outside_steam_and_a_dead_link_set_aside() {
+        use rimstack_core::base::links;
+        const ONE: &str = "3100000021";
+        const GONE: &str = "3100000022";
+        let (_tmp, app, content, copy) = outside_steam(&[(ONE, 1, 0)]);
+        about(&content.join(ONE), "ann.one", "One");
+        about(&copy.join("LocalMods/MyPatch"), "me.patch", "Patch");
+        let mods = copy.join("Mods");
+        let gone = content.join(GONE);
+        about(&gone, "ann.gone", "Gone");
+        links::make(&gone, &mods.join(GONE)).unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+        app.set_setting("launch", "direct").unwrap();
+        assert!(
+            app.launch(false).is_err(),
+            "the copy here has no game to start"
+        );
+        assert!(links::leads_to(&mods.join(ONE), &content.join(ONE)));
+        assert!(links::leads_to(
+            &mods.join("MyPatch"),
+            &copy.join("LocalMods/MyPatch")
+        ));
+        assert!(mods.join(GONE).symlink_metadata().is_err());
+        assert!(links::leads_to(
+            &copy.join("LinkBackup-RimStack").join(GONE),
+            &gone
+        ));
+        assert!(!app.sync_mod_links("at start"), "in step, nothing changes");
+    }
+
     /// A pack mod chosen at Apply that Steam has downloaded since is linked into the copy's
     /// Mods folder and counts as installed; one Steam has not downloaded yet is not touched.
     #[cfg(unix)]

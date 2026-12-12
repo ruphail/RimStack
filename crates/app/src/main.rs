@@ -211,6 +211,8 @@ fn main() -> std::process::ExitCode {
     if !std::env::args().any(|a| a == "--demo" || a == "--selftest") {
         let early = app.clone();
         jobs::spawn("early read", move || {
+            // Before the mods are read: what Steam downloaded since the last start is there.
+            early.sync_mod_links("at start");
             early.settle_downloads();
             early.community();
             early.library();

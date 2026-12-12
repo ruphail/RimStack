@@ -80,6 +80,9 @@ impl App {
         if through_steam(rimstack_core::base::sandbox::sandboxed(), directly) {
             return Ok(Some(steam_address(&arguments)));
         }
+        // Started outside Steam, the game reads only its own Mods folder: what Steam has
+        // downloaded since RimStack opened is linked into it first.
+        self.sync_mod_links("before Play");
         let paths = self.paths();
         let game = paths
             .game
@@ -87,6 +90,59 @@ impl App {
             .ok_or_else(|| Error::refused(said!("The game's folder is not known")))?;
         rimstack_core::sources::maintenance::start_game(game, &arguments)?;
         Ok(None)
+    }
+
+    /// A copy of the game played outside Steam reads only its own Mods folder, fed with links:
+    /// each mod folder of Steam's Workshop folder, of RimSort's SteamCMD folder and of the
+    /// game's `LocalMods` gets a link there named as its folder, and a link that leads nowhere
+    /// is set aside in `LinkBackup-RimStack` beside it, as the player's launch script did.
+    /// Never where the game reads Steam's folder itself, nor while Steam's folder is not
+    /// there. Whether anything changed.
+    pub fn sync_mod_links(&self, when: &str) -> bool {
+        use rimstack_core::rimworld::mod_links;
+        let paths = self.paths();
+        let (Some(workshop), Some(mods), Some(game)) = (
+            paths.steam_workshop.clone(),
+            paths.local_mods(),
+            paths.game.clone(),
+        ) else {
+            return false;
+        };
+        if paths.workshop.is_some() || !workshop.is_dir() || !mods.is_dir() {
+            return false;
+        }
+        let mut sources = vec![workshop];
+        if let Some(local) = self.data_dir().parent() {
+            let rimsort = local.join("RimSort/instances/Default/steam/steamapps/workshop/content");
+            sources.push(rimsort.join(APP_ID.to_string()));
+        }
+        sources.push(game.join("LocalMods"));
+        let aside = game.join("LinkBackup-RimStack");
+        let synced = mod_links::sync(&sources, &mods, &aside);
+        for (name, why) in &synced.failed {
+            rimstack_core::problem!("mod link {name} not kept in step ({when}): {why}");
+        }
+        if let Some(due) = synced.too_many {
+            rimstack_core::problem!(
+                "mod links not kept in step ({when}): {due} changes due, more than {} at once",
+                mod_links::MOST
+            );
+        }
+        if synced.changed() {
+            let named = |names: &[String]| match names.is_empty() {
+                true => "0".to_string(),
+                false => format!("{} ({})", names.len(), names.join(",")),
+            };
+            rimstack_core::note!(
+                "mod links kept in step ({when}): made {}, pointed again {}, set aside {} into {}",
+                named(&synced.made),
+                named(&synced.pointed_again),
+                named(&synced.set_aside),
+                aside.display()
+            );
+        }
+        // The game watcher sees the Mods folder change, and the mods are read again.
+        synced.changed()
     }
 
     pub fn mods_config_list(&self) -> Option<Vec<String>> {
