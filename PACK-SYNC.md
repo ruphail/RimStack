@@ -1,5 +1,12 @@
 # Modpack sync (Progression)
 
+To manage individual Workshop mods yourself, put their numeric Workshop IDs, one per
+line, in `pack-manual.txt` beside `pack.json` in RimStack's data folder. On Windows
+this is `%LOCALAPPDATA%\RimStack`. Each pack check leaves their active state and
+subscription alone, including when a mod leaves and returns to the collection.
+They remain visible for manual choices. Removing an ID restores following for future
+changes. It does not replay previously skipped additions or removals.
+
 This fork adds a **Modpack** card to the Downloads tab. It follows a modpack kept as Steam Workshop collections and proposes the changes your load order needs to match it. By default it follows The Progression Modpack's three collections, all by ferny:
 
 | Collection | Workshop id |

@@ -41,6 +41,19 @@ pub struct Setup {
     pub discord_channel: String,
 }
 
+// Local Workshop IDs managed by the player, even if the collection drops and
+// later re-adds them. Keep them in the snapshot so membership stays accurate.
+fn respect_local_choices(snapshot: &mut Snapshot, choices: &str) {
+    for id in choices.trim_start_matches('\u{feff}').lines().map(str::trim) {
+        if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+            snapshot.fresh.remove(id);
+            snapshot.awaited.remove(id);
+            snapshot.leaving.remove(id);
+            snapshot.unsubscribe.remove(id);
+        }
+    }
+}
+
 impl Default for Setup {
     fn default() -> Self {
         Self {
@@ -329,6 +342,16 @@ impl App {
                 self.read_titles(&mut kept, &facts);
             }
             None => kept.settle(&facts.saved),
+        }
+        let choices = self.data_dir().join("pack-manual.txt");
+        match std::fs::read_to_string(&choices) {
+            Ok(text) => respect_local_choices(&mut kept, &text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(Error::refused(rimstack_core::said!(
+                    "Could not read pack-manual.txt"
+                )));
+            }
         }
         // A mod chosen at an earlier look that is installed now joins the list.
         let came: Vec<String> = kept
@@ -760,6 +783,21 @@ mod tests {
     use super::*;
     use rimstack_core::sources::downloads::Origin;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn manual_mods_are_not_added_on_arrival_or_removed_on_pack_changes() {
+        let mut snapshot = Snapshot::default();
+        snapshot.fresh.extend(["12".to_string(), "123".to_string()]);
+        snapshot.awaited.insert("12".to_string());
+        snapshot.leaving.insert("34".to_string(), "Core".to_string());
+        snapshot.unsubscribe.insert("34".to_string());
+        respect_local_choices(&mut snapshot, "\u{feff}12\r\n 34 \n");
+        assert!(snapshot.fresh.contains("123"));
+        assert!(!snapshot.fresh.contains("12"));
+        assert!(snapshot.awaited.is_empty());
+        assert!(snapshot.leaving.is_empty());
+        assert!(snapshot.unsubscribe.is_empty());
+    }
 
     fn about(folder: &std::path::Path, id: &str, name: &str) {
         std::fs::create_dir_all(folder.join("About")).unwrap();
