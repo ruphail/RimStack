@@ -224,6 +224,10 @@ pub struct Snapshot {
     pub pack: Pack,
     /// Seconds since 1970; 0 before the first look.
     pub at: u64,
+    /// When the first look was, in seconds since 1970; 0 where a build that did not keep it
+    /// made that look.
+    #[serde(default)]
+    pub since: u64,
     /// The newest announcement read, so the next read starts after it.
     #[serde(default)]
     pub last_announcement: Option<String>,
@@ -286,7 +290,9 @@ impl Snapshot {
         saved: &HashSet<String>,
         at: u64,
     ) {
-        if !self.is_first() {
+        if self.is_first() {
+            self.since = at;
+        } else {
             for id in now.members.keys().filter(|id| !self.pack.holds(id)) {
                 self.fresh.insert(id.clone());
             }

@@ -45,9 +45,9 @@ Settings → **Follow the modpack by itself** is on at first. With it on, RimSta
 - **The ticked changes are made and saved.** Mods that left the pack are deactivated and new ones activated, placed as Apply places them, and the list is saved to the game at once. It is saved only if your list held no unsaved change of your own; otherwise the change is made and waits for your Save with the rest. The card says `Followed by itself and saved: … activated, … deactivated.`
 - **A new mod that is not installed is subscribed to in Steam**, linked into the game's Mods folder once Steam has downloaded it, and activated and saved then.
 - **A mod that left the pack is unsubscribed in Steam** once the saved list no longer holds it, and its link in the game's Mods folder is taken away. Steam deletes its own folder; RimStack never deletes anything in Steam's folder. A mod you keep in your list stays subscribed.
-- **What stays unticked waits on the card**, as a change the pack's author marked as not safe mid-save does. Tick it and press Apply when you are ready, or decline it.
+- **What stays unticked waits on the card**, as a change the pack's author marked as not safe mid-save does. Tick it and press Apply when you are ready, or decline it. What you untick stays unticked when RimStack starts again.
 - **While the game runs, nothing is changed.** The card says `The modpack's changes are made once the game is closed.`, looks at the disk every minute, and makes the changes once the game has closed.
-- **When Steam cannot be asked** (it is not running, say), the card says why, and Steam is asked again ten minutes later. RimStack asks Steam one thing at a time, at least 10 seconds after the last ask ended: Steam refused asks made right after another. Each ask, and what Steam answered, is a line in diagnostics.log (`Steam asked to …`).
+- **When Steam cannot be asked** (it is not running, say), the card says why, and Steam is asked again ten minutes later, or when RimStack starts again. RimStack asks Steam one thing at a time, at least 10 seconds after the last ask ended: Steam refused asks made right after another. Each ask, and what Steam answered, is a line in diagnostics.log (`Steam asked to …`).
 
 Turn the setting off to make every change through Apply and Save yourself, as before.
 
@@ -56,8 +56,9 @@ Turn the setting off to make every change through Apply and Save yourself, as be
 - **It never removes a mod the pack did not hold** unless you tick it yourself in the last group. Your own patch mods that are not from the Workshop never appear at all.
 - **It never loses a change.** A change waits until the *saved* list holds it or you decline it. If you apply and then close without saving, it is proposed again.
 - **It never treats a Steam hiccup as a change.** If Steam does not return a collection, or the pack has shrunk to less than half its size, it proposes nothing and says why. What it found at the last good look stays on the card.
+- **It never takes a list the game emptied for yours.** On a new version the game leaves only its own mods in its list. Until your list is back, nothing is changed or unsubscribed, and the card says why.
 - **Not followed by itself, it never subscribes, downloads or unsubscribes on its own.** Only Apply, for the mods you ticked, or a button that says so does, and a mod that left the pack is deactivated and stays subscribed in Steam.
-- **It never unsubscribes from a mod your saved list still holds**, and never from one that is not a pack mod that left the pack.
+- **It never unsubscribes from a mod your saved list still holds**, also while that mod cannot be read in the Mods folder, and never from one that is not a pack mod that left the pack.
 
 ## How it keeps track
 
@@ -70,7 +71,7 @@ Each look writes one line to `diagnostics.log` in RimStack's data folder, starti
 
 ## Discord setup (optional, about 5 minutes)
 
-The collections alone drive everything above. Discord only adds the author's notes, and catches changes announced in the week before your first read.
+The collections alone drive everything above. Discord only adds the author's notes. The first time it is read, it also catches changes announced in the week before, where they came before RimStack's first look at the pack. A post read later never asks about its change again.
 
 Discord only lets bots read channels in servers where the bot is a member. Using your own account login would break Discord's terms, so this needs a bot in a server you own:
 

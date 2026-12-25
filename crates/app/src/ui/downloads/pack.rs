@@ -53,7 +53,7 @@ pub(super) struct PackCard {
     /// Why Steam could not be asked at the last look, while an earlier look stays shown.
     problem: Option<Sentence>,
     /// The player's own ticks, where they differ from how a proposal starts; kept from one
-    /// look to the next.
+    /// look to the next. What is unticked is kept from one start to the next, too.
     ticks: HashMap<String, bool>,
     /// How many changes the last notice told of, so the same ones are told once.
     told: usize,
@@ -77,7 +77,8 @@ pub(super) struct PackCard {
     /// Steam is being asked to drop what left the pack.
     unsubscribing: bool,
     /// After Steam failed to subscribe or to unsubscribe, when following the pack asks it again;
-    /// 0 for not before it fails.
+    /// 0 for not before it fails. RimStack may have ended before Steam could be asked to
+    /// subscribe: it starts as due.
     subscribe_again_at: u64,
     unsubscribe_again_at: u64,
 }
@@ -91,13 +92,14 @@ impl PackCard {
         };
         let token = field(cx);
         token.update(cx, |t, _| t.set_masked(true));
+        let unticked = super::super::app(cx).pack_unticked();
         Self {
             busy: false,
             again: None,
             asked_at: 0,
             look: None,
             problem: None,
-            ticks: HashMap::new(),
+            ticks: unticked.into_iter().map(|id| (id, false)).collect(),
             told: 0,
             rest_open: false,
             outside_open: false,
@@ -112,7 +114,7 @@ impl PackCard {
             followed: None,
             held: false,
             unsubscribing: false,
-            subscribe_again_at: 0,
+            subscribe_again_at: 1,
             unsubscribe_again_at: 0,
         }
     }
@@ -196,7 +198,9 @@ impl Downloads {
         let follows = self.follows_pack(cx);
         if let Ok(look) = &look {
             let proposed = |id: &String| look.proposals.iter().any(|p| p.workshop_id == *id);
-            self.pack.ticks.retain(|id, _| proposed(id));
+            let ticks = &mut self.pack.ticks;
+            ticks.retain(|id, _| proposed(id) || look.waiting.contains(id));
+            self.keep_unticked(cx);
             if !look.arrived.is_empty() && !follows {
                 let count = look.arrived.len();
                 navigate::go(Go::TakePack(Vec::new(), look.arrived.clone(), false), cx);
@@ -241,8 +245,9 @@ impl Downloads {
         self.pack.held = false;
         let now = crate::workspace::now_secs();
         let unsubscribe = !look.unsubscribe.is_empty() && now >= self.pack.unsubscribe_again_at;
-        // Subscribed to before, and not installed yet: asked again only once Steam failed.
-        let again = self.pack.subscribe_again_at != 0 && now >= self.pack.subscribe_again_at;
+        // Subscribed to before, and not installed yet: asked again only once Steam failed, or
+        // RimStack started anew.
+        let again = self.subscribes_again();
         let made = |p: &&Proposal| {
             let waits = p.awaited && !again;
             p.asked() && self.pack.ticked(p) && !p.gone && !waits
@@ -376,15 +381,25 @@ impl Downloads {
         self.pack.told = asked;
     }
 
+    /// It is time for Steam to be asked again to subscribe to what waits for it.
+    fn subscribes_again(&self) -> bool {
+        let at = self.pack.subscribe_again_at;
+        self.list.action.subscribe && at != 0 && crate::workspace::now_secs() >= at
+    }
+
     /// Looks again every half hour. The player's ticks are kept from one look to the next.
     /// Mods subscribed to from the pack are looked for in Steam's Workshop folder each time.
     pub(super) fn pack_tick(&mut self, cx: &mut Context<Self>) {
         let due = crate::workspace::now_secs().saturating_sub(self.pack.asked_at) >= EVERY;
         let by_itself = super::super::app(cx).pack_by_itself();
+        let wanted = |p: &Proposal| p.awaited && self.pack.ticked(p);
+        let waits = matches!(&self.pack.look, Some(Ok(look)) if look.proposals.iter().any(wanted));
+        let again = waits && self.follows_pack(cx) && self.subscribes_again();
         if by_itself && due && !self.pack.busy && !self.pack.setup_open {
             self.check_pack(From::Steam, cx);
-        } else if self.pack.held && !self.pack.busy {
-            // Following waits for the game: the disk alone is looked at, and the game with it.
+        } else if (self.pack.held || again) && !self.pack.busy {
+            // Following waits for the game, or for Steam: the disk alone is looked at, and the
+            // game with it.
             self.check_pack(From::Kept, cx);
         }
         if self.pack_awaits() {
@@ -490,7 +505,14 @@ impl Downloads {
 
     fn choose_in_pack(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
         self.pack.ticks.insert(id.to_string(), on);
+        self.keep_unticked(cx);
         cx.notify();
+    }
+
+    fn keep_unticked(&self, cx: &Context<Self>) {
+        let unticked = self.pack.ticks.iter().filter(|(_, on)| !**on);
+        let ids = unticked.map(|(id, _)| id.clone()).collect();
+        super::super::app(cx).keep_pack_unticked(ids);
     }
 
     /// Settles what is shown: what is kept of it is written off the window's thread, and the
@@ -593,6 +615,7 @@ impl Downloads {
             true => self.pack.ticks.retain(|id, _| !chosen.contains(id)),
             false => self.pack.ticks.clear(),
         }
+        self.keep_unticked(cx);
         self.tell_pack(cx);
         if to_download > 0 && by_steam {
             let ids = applied
@@ -1089,6 +1112,16 @@ impl Downloads {
 
     pub(super) fn tick_in_pack(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
         self.choose_in_pack(id, on, cx);
+    }
+
+    pub(super) fn pack_busy(&self) -> bool {
+        self.pack.busy
+    }
+
+    /// The wait after Steam failed to subscribe is over.
+    pub(super) fn steam_may_be_asked_again(&mut self) {
+        assert!(self.pack.subscribe_again_at > crate::workspace::now_secs());
+        self.pack.subscribe_again_at = 1;
     }
 
     /// The lines the card says under its title, and whether it says it waits for the game.

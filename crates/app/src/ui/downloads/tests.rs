@@ -493,6 +493,139 @@ fn the_pack_followed_by_itself_is_saved_at_once_and_what_it_does_not_make_waits_
     );
 }
 
+/// Waits until `done`, moving the window's clock on.
+#[cfg(target_os = "linux")]
+fn wait(cx: &mut HeadlessAppContext, what: &str, done: &dyn Fn(&gpui::App) -> bool) {
+    let started = Instant::now();
+    while !cx.update(|cx| done(cx)) {
+        assert!(started.elapsed() < Duration::from_secs(20), "{what}");
+        crate::ui::made_up::step(cx);
+    }
+}
+
+/// RimStack closed and opened again: the card starts anew from what is on the disk.
+#[cfg(target_os = "linux")]
+fn started_again(cx: &mut HeadlessAppContext, downloads: &Entity<Downloads>) {
+    cx.update(|cx| {
+        let theme = cx.global::<Theme>().clone();
+        downloads.update(cx, |d, cx| {
+            d.pack = super::pack::PackCard::new(&theme, cx);
+            d.start_pack(cx);
+        })
+    });
+}
+
+/// Beta left the pack and the player unticked it to keep it. Followed by itself, the pack's other
+/// changes are made at the next start and Beta stays, on the card and in the saved list, until it
+/// is ticked again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_change_unticked_stays_unticked_when_rimstack_starts_again() {
+    use rimstack_core::sources::pack::plan::Why;
+    const BETA: &str = "3000000002";
+    let first = |_: &Theme| size(crate::ui::WINDOW.0, crate::ui::WINDOW.1);
+    let by_hand = |root: &std::path::Path, app: &App| {
+        a_kept_pack(root);
+        app.keep_setting("packApplies", "off").unwrap();
+    };
+    let (tmp, mut cx, _shell, downloads) = opened_with(1.0, &first, by_hand);
+    let saved = |id: &str| {
+        let file = tmp.path().join("fx/config/Config/ModsConfig.xml");
+        let text = std::fs::read_to_string(file).unwrap();
+        text.contains(&format!("<li>{id}</li>"))
+    };
+    let beta = |cx: &gpui::App| {
+        let shown = downloads.read(cx).pack_shown()?;
+        shown.into_iter().find(|row| row.0 == BETA)
+    };
+    wait(&mut cx, "the pack was not looked at", &|cx| {
+        beta(cx).is_some()
+    });
+    cx.update(|cx| downloads.update(cx, |d, cx| d.tick_in_pack(BETA, false, cx)));
+    for _ in 0..20 {
+        crate::ui::made_up::step(&cx);
+    }
+
+    cx.update(|cx| {
+        crate::ui::app(cx)
+            .keep_setting("packApplies", "on")
+            .unwrap()
+    });
+    started_again(&mut cx, &downloads);
+    wait(&mut cx, "the pack's other change was not made", &|_| {
+        saved("fixture.workshop3")
+    });
+    for _ in 0..50 {
+        crate::ui::made_up::step(&cx);
+    }
+    assert!(saved("fixture.workshop1"), "Beta, unticked, was taken away");
+    let row = (BETA.to_string(), Why::LeftThePack, false, false);
+    assert_eq!(cx.update(|cx| beta(cx)), Some(row), "it waits on the card");
+
+    // Ticked again, that is kept too: Beta leaves at the next start.
+    cx.update(|cx| downloads.update(cx, |d, cx| d.tick_in_pack(BETA, true, cx)));
+    for _ in 0..20 {
+        crate::ui::made_up::step(&cx);
+    }
+    started_again(&mut cx, &downloads);
+    wait(&mut cx, "Beta, ticked again, did not leave", &|_| {
+        !saved("fixture.workshop1")
+    });
+}
+
+/// An earlier run of RimStack could not ask Steam for a new mod of the pack, and was closed. The
+/// next one asks again by itself, and again once the wait after a refusal is over.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mod_steam_was_not_asked_for_is_asked_for_when_rimstack_starts_again() {
+    const MISSING: &str = "3100000009";
+    let first = |_: &Theme| size(crate::ui::WINDOW.0, crate::ui::WINDOW.1);
+    let awaited = |root: &std::path::Path, app: &App| {
+        use rimstack_core::sources::pack::Snapshot;
+        a_kept_pack(root);
+        let file = root.join("data/RimStack/pack.json");
+        let mut kept = Snapshot::read(&file).unwrap();
+        kept.awaited.insert(MISSING.to_string());
+        kept.leaving.clear();
+        kept.fresh.retain(|id| id == MISSING);
+        kept.write(&file).unwrap();
+        // Steam is on this computer, and cannot be asked: the program asked is the test's own.
+        std::fs::create_dir_all(root.join("home/.local/share/Steam/steamapps")).unwrap();
+        app.reread_folders();
+        assert!(app.paths().steam);
+    };
+    let (_tmp, mut cx, _shell, downloads) = opened_with(1.0, &first, awaited);
+    let refused = |cx: &gpui::App| {
+        let (said, _) = downloads.read(cx).pack_said();
+        let stays = |line: &String| line.contains("They stay on the download list");
+        said.iter().any(stays)
+    };
+    started_again(&mut cx, &downloads);
+    wait(&mut cx, "Steam was not asked again", &|cx| refused(cx));
+
+    // Refused, it is not asked before its time, and then without waiting for the next half hour.
+    let looks = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            downloads.update(cx, |d, cx| {
+                d.pack_tick(cx);
+                d.pack_busy()
+            })
+        })
+    };
+    assert!(!looks(&mut cx), "asked again at once");
+    cx.update(|cx| downloads.update(cx, |d, _| d.steam_may_be_asked_again()));
+    let tick = |cx: &mut HeadlessAppContext, on: bool| {
+        cx.update(|cx| downloads.update(cx, |d, cx| d.tick_in_pack(MISSING, on, cx)))
+    };
+    tick(&mut cx, false);
+    assert!(!looks(&mut cx), "unticked, it is not wanted");
+    tick(&mut cx, true);
+    assert!(
+        looks(&mut cx),
+        "the ten minutes are over and Steam is not asked"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn downloads_fits_the_first_window_at_every_text_size() {

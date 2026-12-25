@@ -9,11 +9,12 @@ use rimstack_core::base::links;
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::kept::settings::Switch;
 use rimstack_core::mods::library::Library;
+use rimstack_core::rimworld::{about, id};
 use rimstack_core::sources::pack::announce::{self, Announcement};
 use rimstack_core::sources::pack::plan::{self, Looked, Proposal, Why};
 use rimstack_core::sources::pack::{self, Pack, Snapshot};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -24,6 +25,9 @@ const KEPT_ANNOUNCEMENTS: usize = 400;
 /// The first time the announcements are read, those older than this only lend their notes:
 /// the player has most likely dealt with them already.
 const FIRST_READ_FRESH: u64 = 7 * 24 * 60 * 60;
+
+/// The setting that keeps the Workshop ids of the changes unticked.
+const UNTICKED: &str = "packUnticked";
 
 /// Titles asked of Steam in one look, for pack mods that are not installed.
 const MOST_TITLES: usize = 300;
@@ -88,6 +92,8 @@ pub struct Look {
     pub folders: HashMap<String, Vec<(PathBuf, bool)>>,
     /// Folders of mods chosen at an earlier look that are installed now: they join the list.
     pub arrived: Vec<PathBuf>,
+    /// The mods whose change still waits on the player, shown at this look or not.
+    pub waiting: HashSet<String>,
     /// Mods that left the pack and that the saved list let go of, which Steam still holds:
     /// following the pack, Steam is asked to drop them. Empty where it is not followed.
     pub unsubscribe: Vec<String>,
@@ -164,6 +170,23 @@ type AskDiscord<'a> = dyn Fn(&str, &str) -> Result<Vec<Announcement>, Error> + '
 
 /// Asks Steam to drop the subscriptions to the Workshop ids given.
 type AskSteam<'a> = dyn Fn(&[String]) -> Result<Sentence, Error> + 'a;
+
+/// Which of the announcements just `read` ask for their change themselves. What the pack changed
+/// since RimStack first looked at it the collections have told, most often before the post is
+/// read: asked for by the post as well, a change the player declined meanwhile would come back.
+/// So only those from before that look ask, the first time the announcements are read.
+fn asking(read: &[Announcement], kept: &Snapshot, now: u64) -> Vec<Announcement> {
+    if kept.last_announcement.is_some() {
+        return Vec::new();
+    }
+    let week_ago = announce::snowflake_at(now.saturating_sub(FIRST_READ_FRESH));
+    let looked = announce::snowflake_at(kept.since);
+    let asks = |a: &&Announcement| {
+        let before = kept.is_first() || announce::older(&a.message_id, &looked).is_lt();
+        before && announce::older(&a.message_id, &week_ago).is_gt()
+    };
+    read.iter().filter(asks).cloned().collect()
+}
 
 /// Where Steam keeps the game's Workshop mods, where Steam is there to be asked: the folder the
 /// game reads, or the one its Mods folder links into.
@@ -309,6 +332,15 @@ impl App {
         if !kept.roots.is_empty() && kept.roots != roots {
             kept = Snapshot::default();
         }
+        // On a new version the game leaves only its own mods in its list. The player let go of
+        // none of the others: nothing is followed, or asked of Steam, until the list is back.
+        if let Some(played) = self.list_reset_by_game() {
+            return Err(Error::refused(rimstack_core::say_n!(
+                played.len(),
+                "The game emptied its list of mods, as it does on a new version. The last launch from RimStack had {} mod.",
+                "The game emptied its list of mods, as it does on a new version. The last launch from RimStack had {} mods."
+            )));
+        }
         let first = kept.is_first();
         let fetched = match from {
             From::Steam => Some(self.fetch_pack(&roots, &kept)?),
@@ -323,19 +355,16 @@ impl App {
         };
         let loaded = self.library();
         let (library, _) = loaded.as_ref().as_ref().map_err(Clone::clone)?;
-        let facts = Facts::of(self, library);
+        let mut facts = Facts::of(self, library);
+        let asking = asking(&read, &kept, now());
+        let now_in = fetched.as_ref().unwrap_or(&kept.pack);
+        let told = asking.iter().filter_map(|a| a.workshop_id.as_ref());
+        let left = kept.pack.members.keys().chain(kept.leaving.keys());
+        let left = left.chain(told).filter(|id| !now_in.holds(id));
+        let unread = self.saved_unread(left, &kept.unsubscribe, &facts.installed);
+        facts.saved.extend(unread);
         match fetched {
             Some(fetched) => {
-                let asking: Vec<Announcement> = match kept.last_announcement {
-                    Some(_) => read.clone(),
-                    None => {
-                        let week_ago =
-                            announce::snowflake_at(now().saturating_sub(FIRST_READ_FRESH));
-                        let fresh =
-                            |a: &&Announcement| announce::older(&a.message_id, &week_ago).is_gt();
-                        read.iter().filter(fresh).cloned().collect()
-                    }
-                };
                 kept.follow(&fetched, &asking, &facts.saved, now().max(1));
                 kept.roots = roots;
                 kept.remember(read, KEPT_ANNOUNCEMENTS);
@@ -431,9 +460,57 @@ impl App {
             first,
             folders,
             arrived,
+            waiting: kept
+                .fresh
+                .into_iter()
+                .chain(kept.leaving.into_keys())
+                .collect(),
             unsubscribe,
             game_running: follows && self.game_running(),
         })
+    }
+
+    /// Those of the mods that `left` the pack, or wait to be dropped in Steam, that the saved
+    /// list still names though they are not among the mods read, as while a fresh copy of the
+    /// game has no link to them: Steam's own folder of each tells its name. Where nobody can
+    /// tell, as while Steam writes that folder, a removal that waits goes on waiting.
+    fn saved_unread<'a>(
+        &self,
+        left: impl Iterator<Item = &'a String>,
+        unsubscribe: &'a BTreeSet<String>,
+        installed: &HashSet<String>,
+    ) -> Vec<String> {
+        let Some(content) = steam_content(&self.paths()) else {
+            return Vec::new();
+        };
+        let saved = self.session().saved().to_vec();
+        let saved: HashSet<String> = saved.iter().map(|id| id::split_steam(id).0).collect();
+        let unread = |id: &&String| !installed.contains(*id) && content.join(id).is_dir();
+        let named = |id: &String| -> Option<bool> {
+            let file = about::locate(&content.join(id))?;
+            let about = about::parse(&std::fs::read(file).ok()?).ok()?;
+            Some(saved.contains(&id::split_steam(&about.package_id).0))
+        };
+        let waits = left.filter(unread).filter(|id| named(id) != Some(false));
+        let dropped = unsubscribe.iter().filter(unread);
+        let taken_back = dropped.filter(|id| named(id) == Some(true));
+        waits.chain(taken_back).cloned().collect()
+    }
+
+    /// The changes the player unticked and did not apply: each stays unticked at the next start.
+    pub fn pack_unticked(&self) -> Vec<String> {
+        let settings = self.settings();
+        settings.listed(UNTICKED).map(String::from).collect()
+    }
+
+    pub fn keep_pack_unticked(&self, mut ids: Vec<String>) {
+        ids.sort();
+        if ids == self.pack_unticked() {
+            return;
+        }
+        if let Err(problem) = self.set_setting(UNTICKED, &ids.join(",")) {
+            rimstack_core::problem!("modpack ticks not kept: {problem}");
+        }
     }
 
     /// Steam is asked about the pack's mods that are not installed: its titles show each by
@@ -782,7 +859,6 @@ impl Facts {
 mod tests {
     use super::*;
     use rimstack_core::sources::downloads::Origin;
-    use std::collections::BTreeSet;
 
     #[test]
     fn manual_mods_are_not_added_on_arrival_or_removed_on_pack_changes() {
@@ -1155,6 +1231,145 @@ mod tests {
         assert_eq!(said, "Unsubscribed in Steam from 1 mod that left the pack.");
         assert!(gone(&mods.join("Two, named")));
         assert!(waiting().is_empty());
+    }
+
+    /// A mod that left the pack, whose folder Steam holds and the copy's Mods folder does not
+    /// link, as in a fresh copy of the game: not read among the mods, it is told by Steam's own
+    /// folder that the saved list still names it, and Steam is not asked to delete it.
+    #[cfg(unix)]
+    #[test]
+    fn a_mod_the_saved_list_names_is_not_let_go_of_while_it_is_not_read() {
+        const ONE: &str = "3100000011";
+        let (tmp, app, content, _copy) = outside_steam(&[(ONE, 1, 0)]);
+        about(&content.join(ONE), "Ann.One", "One");
+        let list = tmp.path().join("config/Config/ModsConfig.xml");
+        let save = |mods: &str| {
+            let xml = format!(
+                "<ModsConfigData><activeMods><li>ludeon.rimworld</li><li>other.mod</li>{mods}</activeMods></ModsConfigData>"
+            );
+            std::fs::write(&list, xml).unwrap();
+            app.reread_folders();
+        };
+        let file = app.pack_snapshot_file();
+        let waits = || {
+            let kept = Snapshot::read(&file).unwrap();
+            (kept.leaving.contains_key(ONE), kept.unsubscribe.len())
+        };
+        let kept = Snapshot {
+            roots: pack::PROGRESSION.iter().map(|c| c.to_string()).collect(),
+            pack: pack_of(&[("3100000099", "Core")]),
+            at: 10,
+            leaving: [(ONE.to_string(), "Core".to_string())].into(),
+            ..Snapshot::default()
+        };
+        kept.write(&file).unwrap();
+        // Written in the saved list as the game writes a Workshop copy beside a local one, too.
+        for named in ["<li>ann.one</li>", "<li>ann.one_steam</li>"] {
+            save(named);
+            let look = app.look_at_pack(From::Kept).unwrap();
+            assert!(look.unsubscribe.is_empty(), "{named} is still played");
+            assert_eq!(waits(), (true, 0), "{named}: its removal still waits");
+        }
+        // Steam is writing its folder: nobody can tell which mod it is.
+        let xml = content.join(ONE).join("About/About.xml");
+        let whole = std::fs::read(&xml).unwrap();
+        std::fs::write(&xml, "<ModMeta").unwrap();
+        assert!(app.look_at_pack(From::Kept).unwrap().unsubscribe.is_empty());
+        assert_eq!(waits(), (true, 0));
+        std::fs::write(&xml, whole).unwrap();
+        // Saved without it: Steam is asked to drop it.
+        save("");
+        assert_eq!(app.look_at_pack(From::Kept).unwrap().unsubscribe, [ONE]);
+        assert_eq!(waits(), (false, 1));
+        // Put back in the list by hand before Steam was asked: the player keeps it.
+        save("<li>ann.one</li>");
+        assert!(app.look_at_pack(From::Kept).unwrap().unsubscribe.is_empty());
+        assert_eq!(waits(), (false, 0));
+    }
+
+    /// The game empties its list on a new version: the player let go of nothing, so what left
+    /// the pack stays subscribed, and nothing is changed until the list is back.
+    #[cfg(unix)]
+    #[test]
+    fn a_list_the_game_emptied_lets_go_of_nothing_and_the_pack_waits_until_it_is_back() {
+        let (tmp, app) = linked();
+        changed_pack(&app);
+        let file = app.pack_snapshot_file();
+        let list = tmp.path().join("config/Config/ModsConfig.xml");
+        let whole = std::fs::read_to_string(&list).unwrap();
+        let played = app.session().saved().to_vec();
+        rimstack_core::kept::launches::record(&app.launches_file(), &played, 1).unwrap();
+        let before = Snapshot::read(&file).unwrap();
+        assert!(before.leaving.contains_key(WORK_HISTORY) && before.fresh.contains(DIVIDERS));
+
+        std::fs::write(
+            &list,
+            "<ModsConfigData><activeMods><li>ludeon.rimworld</li></activeMods></ModsConfigData>",
+        )
+        .unwrap();
+        app.reread_folders();
+        let said = app.look_at_pack(From::Kept).unwrap_err().to_string();
+        assert!(
+            said.starts_with("The game emptied its list of mods"),
+            "{said}"
+        );
+        assert_eq!(Snapshot::read(&file).unwrap(), before, "nothing let go of");
+
+        std::fs::write(&list, whole).unwrap();
+        app.reread_folders();
+        let look = app.look_at_pack(From::Kept).unwrap();
+        assert_eq!(summary(&look)[0], (WORK_HISTORY, Why::LeftThePack, true));
+        assert_eq!(Snapshot::read(&file).unwrap().unsubscribe.len(), 0);
+    }
+
+    /// A change is told by the collections; its post is most often read later. By then the
+    /// player may have declined it, and the post only lends its note. The first time the posts
+    /// are read, those from the week before RimStack first looked still ask.
+    #[test]
+    fn a_post_read_after_its_change_was_declined_does_not_ask_about_it_again() {
+        const DAY: u64 = 24 * 60 * 60;
+        const FIRST_LOOK: u64 = 1_798_000_000;
+        let post = |secs: u64, change, id: &str| Announcement {
+            message_id: announce::snowflake_at(secs),
+            change,
+            workshop_id: Some(id.into()),
+            collection: "Core".into(),
+            ..Announcement::default()
+        };
+        use announce::Change;
+        let saved = set(&["1", "2"]);
+        let mut kept = Snapshot::default();
+        let before = pack_of(&[("1", "Core"), ("2", "Core")]);
+        kept.follow(&before, &[], &saved, FIRST_LOOK);
+        let now_in = pack_of(&[("1", "Core"), ("3", "Core")]);
+        kept.follow(&now_in, &[], &saved, FIRST_LOOK + DAY);
+        assert!(kept.fresh.contains("3") && kept.leaving.contains_key("2"));
+        // Both declined, then their posts are read, with one from before the first look.
+        kept.fresh.clear();
+        kept.leaving.clear();
+        let read = [
+            post(FIRST_LOOK - DAY, Change::Removed, "5"),
+            post(FIRST_LOOK - 30 * DAY, Change::Removed, "6"),
+            post(FIRST_LOOK + DAY, Change::Added, "3"),
+            post(FIRST_LOOK + DAY, Change::Removed, "2"),
+        ];
+        let at = FIRST_LOOK + 2 * DAY;
+        let ids = |asking: Vec<Announcement>| -> Vec<String> {
+            asking.into_iter().filter_map(|a| a.workshop_id).collect()
+        };
+        assert_eq!(ids(asking(&read, &kept, at)), ["5"], "Discord just set up");
+        kept.last_announcement = Some(announce::snowflake_at(FIRST_LOOK));
+        assert!(
+            asking(&read, &kept, at).is_empty(),
+            "the posts were read before"
+        );
+        // A pack never looked at takes all of the last week's.
+        let first = Snapshot::default();
+        assert_eq!(ids(asking(&read, &first, at)), ["5", "3", "2"]);
+        // A look kept by an earlier build does not tell when it began: nothing is asked twice.
+        kept.last_announcement = None;
+        kept.since = 0;
+        assert!(asking(&read, &kept, at).is_empty());
     }
 
     /// Not followed, the pack asks nothing of Steam by itself: what waits stays as it is.
