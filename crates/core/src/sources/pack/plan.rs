@@ -106,14 +106,16 @@ pub fn plan(looked: &Looked) -> Vec<Proposal> {
             true => Why::NotInYourList,
             false => why,
         };
+        let awaited = adds && !installed && !gone && looked.awaited.contains(id);
         Proposal {
             workshop_id: id.to_string(),
             title: title(id),
             why,
             collection: collection.to_string(),
             installed,
-            chosen: matches!(why, Why::LeftThePack | Why::NewInPack) && !unsafe_now,
-            awaited: adds && !installed && !gone && looked.awaited.contains(id),
+            // The player chose what waits for its download, whatever its author says of it.
+            chosen: matches!(why, Why::LeftThePack | Why::NewInPack) && (!unsafe_now || awaited),
+            awaited,
             gone,
             announcement,
         }
@@ -360,6 +362,12 @@ mod tests {
         let p = case.plan();
         assert!(p[0].awaited && !p[0].installed);
         assert!(!p[1].awaited, "4 is installed: it is no longer waited for");
+        // Chosen though its author calls it not safe mid-save, it stays chosen while it waits.
+        case.announcements = vec![announced("3", Change::Added, MidSave::Unsafe)];
+        let chosen = |case: &Case| case.plan().iter().any(|p| p.workshop_id == "3" && p.chosen);
+        assert!(chosen(&case));
+        case.awaited.clear();
+        assert!(!chosen(&case));
     }
 
     #[test]

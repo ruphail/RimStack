@@ -171,6 +171,8 @@ pub struct App {
     records_waiting: Arc<Mutex<std::collections::VecDeque<Write>>>,
     records_writes: crate::jobs::Single<()>,
     bus: Arc<crate::changes::Bus>,
+    #[cfg(test)]
+    pub(crate) steam_stand_in: Mutex<Option<fetch::StandIn>>,
 }
 
 impl App {
@@ -265,6 +267,8 @@ impl App {
             records_waiting: Arc::default(),
             records_writes: crate::jobs::Single::default(),
             bus: Arc::default(),
+            #[cfg(test)]
+            steam_stand_in: Mutex::default(),
         }
     }
 

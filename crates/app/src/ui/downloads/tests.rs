@@ -573,57 +573,189 @@ fn a_change_unticked_stays_unticked_when_rimstack_starts_again() {
     });
 }
 
-/// An earlier run of RimStack could not ask Steam for a new mod of the pack, and was closed. The
-/// next one asks again by itself, and again once the wait after a refusal is over.
+/// A pack of two mods, one in the list and one not installed, followed by itself on a computer
+/// with Steam; `prepare` changes what is kept of it, and `refuses` is what Steam answers.
 #[cfg(target_os = "linux")]
-#[test]
-fn a_mod_steam_was_not_asked_for_is_asked_for_when_rimstack_starts_again() {
-    const MISSING: &str = "3100000009";
+fn followed_with_steam(
+    refuses: bool,
+    prepare: impl FnOnce(&mut rimstack_core::sources::pack::Snapshot, &App),
+) -> (
+    tempfile::TempDir,
+    HeadlessAppContext,
+    WindowHandle<Shell>,
+    Entity<Downloads>,
+) {
+    use rimstack_core::sources::pack::Snapshot;
     let first = |_: &Theme| size(crate::ui::WINDOW.0, crate::ui::WINDOW.1);
-    let awaited = |root: &std::path::Path, app: &App| {
-        use rimstack_core::sources::pack::Snapshot;
+    let (tmp, mut cx, shell, downloads) = opened_with(1.0, &first, |root, app| {
         a_kept_pack(root);
         let file = root.join("data/RimStack/pack.json");
         let mut kept = Snapshot::read(&file).unwrap();
-        kept.awaited.insert(MISSING.to_string());
+        let two = |id: &String| ["3000000001", MISSING].contains(&id.as_str());
+        kept.pack.members.retain(|id, _| two(id));
         kept.leaving.clear();
-        kept.fresh.retain(|id| id == MISSING);
+        kept.fresh.clear();
+        prepare(&mut kept, app);
         kept.write(&file).unwrap();
-        // Steam is on this computer, and cannot be asked: the program asked is the test's own.
         std::fs::create_dir_all(root.join("home/.local/share/Steam/steamapps")).unwrap();
         app.reread_folders();
         assert!(app.paths().steam);
-    };
-    let (_tmp, mut cx, _shell, downloads) = opened_with(1.0, &first, awaited);
-    let refused = |cx: &gpui::App| {
-        let (said, _) = downloads.read(cx).pack_said();
-        let stays = |line: &String| line.contains("They stay on the download list");
-        said.iter().any(stays)
-    };
-    started_again(&mut cx, &downloads);
-    wait(&mut cx, "Steam was not asked again", &|cx| refused(cx));
+        *app.steam_stand_in.lock().unwrap() = Some(crate::workspace::fetch::StandIn {
+            refuses,
+            ..Default::default()
+        });
+    });
+    wait(&mut cx, "the download list was not read", &|cx| {
+        downloads.read(cx).list.action.subscribe
+    });
+    (tmp, cx, shell, downloads)
+}
 
-    // Refused, it is not asked before its time, and then without waiting for the next half hour.
-    let looks = |cx: &mut HeadlessAppContext| {
-        cx.update(|cx| {
-            downloads.update(cx, |d, cx| {
-                d.pack_tick(cx);
-                d.pack_busy()
-            })
-        })
-    };
-    assert!(!looks(&mut cx), "asked again at once");
+/// A mod of the pack that is not installed.
+#[cfg(target_os = "linux")]
+const MISSING: &str = "3100000009";
+
+/// What Steam was asked for so far, after a minute's tick and the look it takes, if any.
+#[cfg(target_os = "linux")]
+fn asked_by_now(cx: &mut HeadlessAppContext, downloads: &Entity<Downloads>) -> Vec<String> {
+    use crate::workspace::pack::From;
+    cx.update(|cx| downloads.update(cx, |d, cx| d.pack_tick(cx)));
+    cx.update(|cx| downloads.update(cx, |d, cx| d.check_pack(From::Kept, cx)));
+    for _ in 0..50 {
+        crate::ui::made_up::step(cx);
+    }
+    let app = cx.update(|cx| crate::ui::app(cx));
+    let steam = app.steam_stand_in.lock().unwrap();
+    steam.as_ref().unwrap().asked.clone()
+}
+
+/// An earlier run of RimStack could not ask Steam for a new mod of the pack, and was closed. The
+/// next one asks by itself, and again once the wait after a refusal is over; once Steam has taken
+/// it, no more.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mod_steam_was_not_asked_for_is_asked_for_when_rimstack_starts_again() {
+    let (_tmp, mut cx, _shell, downloads) = followed_with_steam(true, |kept, _| {
+        kept.fresh.insert(MISSING.to_string());
+        kept.awaited.insert(MISSING.to_string());
+    });
+    let subscribe = format!("subscribe {MISSING}");
+    for _ in 0..3 {
+        let asked = asked_by_now(&mut cx, &downloads);
+        assert_eq!(asked, [&*subscribe], "refused, not asked before its time");
+    }
+    let (said, _) = cx.update(|cx| downloads.read(cx).pack_said());
+    let stays = |line: &String| line.contains("They stay on the download list");
+    assert!(said.iter().any(stays), "{said:?}");
+
+    let app = cx.update(|cx| crate::ui::app(cx));
+    *app.steam_stand_in.lock().unwrap() = Some(Default::default());
     cx.update(|cx| downloads.update(cx, |d, _| d.steam_may_be_asked_again()));
-    let tick = |cx: &mut HeadlessAppContext, on: bool| {
-        cx.update(|cx| downloads.update(cx, |d, cx| d.tick_in_pack(MISSING, on, cx)))
+    for _ in 0..3 {
+        let asked = asked_by_now(&mut cx, &downloads);
+        assert_eq!(asked, [&*subscribe, &*format!("download {MISSING}")]);
+    }
+}
+
+/// What Apply asks of Steam is not asked again by the pack followed by itself a minute later.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mod_chosen_by_hand_is_asked_of_steam_once() {
+    let (_tmp, mut cx, _shell, downloads) = followed_with_steam(false, |_, _| {});
+    assert!(asked_by_now(&mut cx, &downloads).is_empty(), "only shown");
+    cx.update(|cx| {
+        downloads.update(cx, |d, cx| {
+            d.tick_in_pack(MISSING, true, cx);
+            d.apply_pack(cx);
+        })
+    });
+    let once = [
+        format!("subscribe {MISSING}"),
+        format!("download {MISSING}"),
+    ];
+    for _ in 0..3 {
+        assert_eq!(asked_by_now(&mut cx, &downloads), once);
+    }
+}
+
+/// The mod that waits is unticked when RimStack starts, and another change is followed. Ticked
+/// again, it is asked for.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mod_ticked_again_is_asked_of_steam_whatever_was_followed_before() {
+    use rimstack_core::sources::pack::Snapshot;
+    const DELTA: &str = "3000000004";
+    let (tmp, mut cx, _shell, downloads) = followed_with_steam(false, |kept, app| {
+        kept.pack.members.insert(DELTA.into(), "Core".into());
+        kept.fresh.insert(MISSING.to_string());
+        kept.awaited.insert(MISSING.to_string());
+        app.keep_pack_unticked(vec![MISSING.to_string()]);
+    });
+    assert!(asked_by_now(&mut cx, &downloads).is_empty(), "unticked");
+    let file = tmp.path().join("data/RimStack/pack.json");
+    crate::jobs::waiting_here(|| {
+        let mut kept = Snapshot::read(&file).unwrap();
+        kept.fresh.insert(DELTA.to_string());
+        kept.write(&file).unwrap();
+    });
+    assert!(asked_by_now(&mut cx, &downloads).is_empty());
+    let list = tmp.path().join("fx/config/Config/ModsConfig.xml");
+    let list = std::fs::read_to_string(list).unwrap();
+    assert!(list.contains("fixture.workshop3"), "Delta was followed");
+    cx.update(|cx| downloads.update(cx, |d, cx| d.tick_in_pack(MISSING, true, cx)));
+    assert_eq!(asked_by_now(&mut cx, &downloads).len(), 2);
+}
+
+/// The game emptied its list. Followed by itself, the pack changes nothing in what is left of it
+/// and the card says what it waits for; once the list is back, the changes are made.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_pack_followed_by_itself_waits_for_the_whole_list_to_be_back() {
+    let first = |_: &Theme| size(crate::ui::WINDOW.0, crate::ui::WINDOW.1);
+    let (mut whole, mut emptied) = (String::new(), String::new());
+    let (tmp, mut cx, _shell, downloads) = opened_with(1.0, &first, |root, app| {
+        a_kept_pack(root);
+        let list = root.join("fx/config/Config/ModsConfig.xml");
+        whole = std::fs::read_to_string(&list).unwrap();
+        let (from, to) = ("<activeMods>", "</activeMods>");
+        let (before, rest) = whole.split_once(from).unwrap();
+        let (_, after) = rest.split_once(to).unwrap();
+        emptied = format!("{before}{from}<li>ludeon.rimworld</li>{to}{after}");
+        std::fs::write(&list, &emptied).unwrap();
+        app.reread_folders();
+    });
+    let list = tmp.path().join("fx/config/Config/ModsConfig.xml");
+    let says = |cx: &gpui::App| downloads.read(cx).pack_said();
+    wait(&mut cx, "the pack was not looked at", &|cx| says(cx).1);
+    for _ in 0..50 {
+        crate::ui::made_up::step(&cx);
+    }
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), emptied);
+    assert!(cx.update(|cx| says(cx)).0.is_empty());
+
+    // Not followed by itself any more, nothing waits.
+    let follows = |cx: &mut gpui::App, on: &str| {
+        let kept = crate::ui::app(cx).keep_setting("packApplies", on);
+        kept.unwrap();
+        downloads.update(cx, |d, cx| d.pack_tick(cx));
     };
-    tick(&mut cx, false);
-    assert!(!looks(&mut cx), "unticked, it is not wanted");
-    tick(&mut cx, true);
-    assert!(
-        looks(&mut cx),
-        "the ten minutes are over and Steam is not asked"
-    );
+    cx.update(|cx| follows(cx, "off"));
+    wait(&mut cx, "the card still says it waits", &|cx| !says(cx).1);
+    cx.update(|cx| {
+        follows(cx, "on");
+        downloads.update(cx, |d, cx| {
+            d.check_pack(crate::workspace::pack::From::Kept, cx)
+        });
+    });
+    wait(&mut cx, "the pack does not wait again", &|cx| says(cx).1);
+
+    std::fs::write(&list, &whole).unwrap();
+    cx.update(|cx| crate::jobs::waiting_here(|| crate::ui::app(cx).reread_folders()));
+    cx.update(|cx| downloads.update(cx, |d, cx| d.pack_tick(cx)));
+    wait(&mut cx, "the changes were not made", &|cx| {
+        let done = "Followed by itself and saved: 1 activated, 1 deactivated.";
+        says(cx).0.iter().any(|line| line == done) && !says(cx).1
+    });
 }
 
 #[cfg(target_os = "linux")]

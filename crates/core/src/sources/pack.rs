@@ -148,7 +148,10 @@ pub fn walk(
         let answered = children_of(&level)?;
         let mut next = Vec::new();
         for id in &level {
-            let Some((_, children)) = answered.iter().find(|(c, _)| c == id) else {
+            // One the player follows that comes without a mod was not given either.
+            let given = answered.iter().find(|(c, _)| c == id);
+            let given = given.filter(|(_, held)| !held.is_empty() || !roots.contains(id));
+            let Some((_, children)) = given else {
                 // Half a pack would read as every missing mod removed from it.
                 return Err(Error::network(said!(
                     "Steam did not give the collection {}; nothing is proposed until it does",
@@ -545,6 +548,13 @@ mod tests {
             {"publishedfileid":"200","result":9}]}}"#;
         let mut partly = |_: &[String]| parse_tree(refused);
         assert!(walk(&s(&["100"]), &mut partly, &mut titles).is_err());
+        // Nor may those of a collection the player follows, when Steam gives it without them.
+        let bare = r#"{"response":{"collectiondetails":[
+            {"publishedfileid":"100","result":1,"children":[{"publishedfileid":"1","filetype":0}]},
+            {"publishedfileid":"300","result":1}]}}"#;
+        let mut bare = |_: &[String]| parse_tree(bare);
+        assert!(walk(&s(&["100", "300"]), &mut bare, &mut titles).is_err());
+        assert!(walk(&s(&["100"]), &mut bare, &mut titles).is_ok());
     }
 
     fn pack_of(members: &[(&str, &str)]) -> Pack {

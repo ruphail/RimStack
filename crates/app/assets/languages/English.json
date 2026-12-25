@@ -1160,6 +1160,7 @@
  "The modpack changed: {} change to look over": "The modpack changed: {} change to look over",
  "The modpack changed: {} changes to look over": "The modpack changed: {} changes to look over",
  "The modpack's changes are made once the game is closed.": "The modpack's changes are made once the game is closed.",
+ "The modpack's changes wait until your whole list of mods is back; Apply makes them now.": "The modpack's changes wait until your whole list of mods is back; Apply makes them now.",
  "The mods that need this one.": "The mods that need this one.",
  "The mods this one needs.": "The mods this one needs.",
  "The mods whose first tag this is. Click to hide them.": "The mods whose first tag this is. Click to hide them.",

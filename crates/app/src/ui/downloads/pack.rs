@@ -72,13 +72,13 @@ pub(super) struct PackCard {
     /// Following the pack: the mods the last change activated and deactivated, until the
     /// Mods view says it was saved.
     followed: Option<(usize, usize)>,
-    /// Following the pack waits for the game to be closed.
-    held: bool,
+    /// Following the pack waits, and for what: the game to be closed, or the list to be back.
+    held: Option<Sentence>,
     /// Steam is being asked to drop what left the pack.
     unsubscribing: bool,
     /// After Steam failed to subscribe or to unsubscribe, when following the pack asks it again;
     /// 0 for not before it fails. RimStack may have ended before Steam could be asked to
-    /// subscribe: it starts as due.
+    /// subscribe: until this run has asked, it is due.
     subscribe_again_at: u64,
     unsubscribe_again_at: u64,
 }
@@ -112,7 +112,7 @@ impl PackCard {
             watching: false,
             linking: false,
             followed: None,
-            held: false,
+            held: None,
             unsubscribing: false,
             subscribe_again_at: 1,
             unsubscribe_again_at: 0,
@@ -217,8 +217,9 @@ impl Downloads {
         };
         self.pack.look = Some(look);
         self.tell_pack(cx);
-        if follows {
-            self.follow_pack(arrived, cx);
+        match follows {
+            true => self.follow_pack(arrived, cx),
+            false => self.pack.held = None,
         }
     }
 
@@ -227,22 +228,30 @@ impl Downloads {
         super::super::app(cx).settings().switch(Switch::PackApplies)
     }
 
-    /// Following the pack by itself, once a look is back and while the game is closed: the
-    /// changes ticked are made in the load order and saved, a new mod that is not installed is
-    /// subscribed to in Steam, and Steam is asked to drop the mods that left the pack once the
-    /// saved list let go of them. A change left unticked, as one the pack's author says is not
-    /// safe mid-save starts, waits on the card. A mod that arrived while the game ran is
-    /// proposed again at the next look, and taken then.
+    /// Following the pack by itself, once a look is back, while the game is closed and the
+    /// saved list is the player's whole one: the changes ticked are made in the load order and
+    /// saved, a new mod that is not installed is subscribed to in Steam, and Steam is asked to
+    /// drop the mods that left the pack once the saved list let go of them. A change left
+    /// unticked, as one the pack's author says is not safe mid-save starts, waits on the card. A
+    /// mod that arrived while the game ran is proposed again at the next look, and taken then.
     fn follow_pack(&mut self, arrived: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(Ok(look)) = &self.pack.look else {
             return;
         };
-        if look.game_running {
-            let waits = look.asked() > 0 || !arrived.is_empty() || !look.unsubscribe.is_empty();
-            self.pack.held = waits;
+        let waits = look.asked() > 0 || !arrived.is_empty() || !look.unsubscribe.is_empty();
+        self.pack.held = match (look.game_running, look.short) {
+            _ if !waits => None,
+            (true, _) => Some(say!(
+                "The modpack's changes are made once the game is closed."
+            )),
+            (_, true) => Some(say!(
+                "The modpack's changes wait until your whole list of mods is back; Apply makes them now."
+            )),
+            _ => None,
+        };
+        if look.game_running || look.short {
             return;
         }
-        self.pack.held = false;
         let now = crate::workspace::now_secs();
         let unsubscribe = !look.unsubscribe.is_empty() && now >= self.pack.unsubscribe_again_at;
         // Subscribed to before, and not installed yet: asked again only once Steam failed, or
@@ -269,9 +278,6 @@ impl Downloads {
                 self.pack_applied(applied, &HashSet::new(), true, cx);
             }
             return;
-        }
-        if again {
-            self.pack.subscribe_again_at = 0;
         }
         let chosen: HashSet<String> = made
             .proposals
@@ -392,14 +398,11 @@ impl Downloads {
     pub(super) fn pack_tick(&mut self, cx: &mut Context<Self>) {
         let due = crate::workspace::now_secs().saturating_sub(self.pack.asked_at) >= EVERY;
         let by_itself = super::super::app(cx).pack_by_itself();
-        let wanted = |p: &Proposal| p.awaited && self.pack.ticked(p);
-        let waits = matches!(&self.pack.look, Some(Ok(look)) if look.proposals.iter().any(wanted));
-        let again = waits && self.follows_pack(cx) && self.subscribes_again();
         if by_itself && due && !self.pack.busy && !self.pack.setup_open {
             self.check_pack(From::Steam, cx);
-        } else if (self.pack.held || again) && !self.pack.busy {
-            // Following waits for the game, or for Steam: the disk alone is looked at, and the
-            // game with it.
+        } else if self.pack.held.is_some() && !self.pack.busy {
+            // Following waits for the game, or for the list: the disk alone is looked at, and
+            // the game with it.
             self.check_pack(From::Kept, cx);
         }
         if self.pack_awaits() {
@@ -462,6 +465,7 @@ impl Downloads {
     /// The pack's mods chosen that are not installed are subscribed to in Steam, which is
     /// asked to download them at once; what Steam answered is said on the card.
     fn subscribe_from_pack(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        self.pack.subscribe_again_at = 0;
         let app = super::super::app(cx);
         let count = ids.len();
         let asking = say!("Subscribing to {} in Steam…", count);
@@ -919,11 +923,7 @@ impl Downloads {
             true => put(&say!("Never checked")),
         };
         body.extend(self.pack.said.iter().map(|said| line(put(said))));
-        if self.pack.held {
-            body.push(line(put(&say!(
-                "The modpack's changes are made once the game is closed."
-            ))));
-        }
+        body.extend(self.pack.held.iter().map(|held| line(put(held))));
         if self.pack.setup_open {
             body.extend(self.pack_setup_body(theme, window, cx));
         } else {
@@ -1114,19 +1114,15 @@ impl Downloads {
         self.choose_in_pack(id, on, cx);
     }
 
-    pub(super) fn pack_busy(&self) -> bool {
-        self.pack.busy
-    }
-
     /// The wait after Steam failed to subscribe is over.
     pub(super) fn steam_may_be_asked_again(&mut self) {
         assert!(self.pack.subscribe_again_at > crate::workspace::now_secs());
         self.pack.subscribe_again_at = 1;
     }
 
-    /// The lines the card says under its title, and whether it says it waits for the game.
+    /// The lines the card says under its title, and whether it says it waits.
     pub(super) fn pack_said(&self) -> (Vec<String>, bool) {
         let said = self.pack.said.iter().map(|line| line.to_string()).collect();
-        (said, self.pack.held)
+        (said, self.pack.held.is_some())
     }
 }

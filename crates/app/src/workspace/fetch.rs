@@ -67,6 +67,14 @@ impl SteamAsk {
     }
 }
 
+/// Steam in a test: whether it does what it is asked, and what it was asked.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct StandIn {
+    pub refuses: bool,
+    pub asked: Vec<String>,
+}
+
 impl App {
     fn mod_folder(&self, id: ModId) -> Result<(PathBuf, String)> {
         let loaded = self.library();
@@ -83,6 +91,16 @@ impl App {
     /// while its library is in use. One ask at a time, apart from the one before.
     pub fn ask_steam(&self, what: SteamAsk, ids: &[String]) -> Done {
         use rimstack_core::base::locks::Held;
+        #[cfg(test)]
+        if let Some(steam) = &mut *self.steam_stand_in.held() {
+            steam
+                .asked
+                .push(format!("{} {}", what.word(), ids.join(",")));
+            return Done::told(match steam.refuses {
+                true => Err(Error::program(Sentence::from("Steam is not running"))),
+                false => Ok(Sentence::default()),
+            });
+        }
         let request = format!("--steamworks={}:{}", what.word(), ids.join(","));
         // On Linux through /proc: the path of a program rebuilt or
         // updated while it runs no longer leads to it.
