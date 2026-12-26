@@ -1198,11 +1198,19 @@ impl Downloads {
                     if changes.peek().is_some() {
                         let makes = changes.any(|p| self.pack.ticked(p));
                         let apply = put(&say!("Apply"));
+                        let tip = match self.list.action.subscribe {
+                            true => say!(
+                                "Makes the ticked changes in the load order, each mod placed where its category and rules put it, and subscribes in Steam to a ticked mod that is not installed. Changes left unticked are not asked again. Nothing reaches the game before Save."
+                            ),
+                            false => say!(
+                                "Makes the ticked changes in the load order, each mod placed where its category and rules put it, and puts a ticked mod that is not installed on the download list. Changes left unticked are not asked again. Nothing reaches the game before Save."
+                            ),
+                        };
                         actions.1 += btn_width(window, theme, &apply, true, false);
                         actions.0.push(
                             Btn::new("pack-apply", apply)
                                 .icon("check")
-                                .tip(put(&say!("Makes the ticked changes in the load order, each mod placed where its category and rules put it, and puts a ticked mod that is not installed on the download list. Changes left unticked are not asked again. Nothing reaches the game before Save.")))
+                                .tip(put(&tip))
                                 .primary_if(makes)
                                 .enabled(!self.pack.busy)
                                 .on_click(cx.listener(|d, _, _, cx| d.apply_pack(cx)))

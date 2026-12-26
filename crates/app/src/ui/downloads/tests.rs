@@ -645,8 +645,8 @@ fn a_mod_steam_was_not_asked_for_is_asked_for_when_rimstack_starts_again() {
         assert_eq!(asked, [&*subscribe], "refused, not asked before its time");
     }
     let (said, _) = cx.update(|cx| downloads.read(cx).pack_said());
-    let stays = |line: &String| line.contains("They stay on the download list");
-    assert!(said.iter().any(stays), "{said:?}");
+    let again = |line: &String| line.contains("RimStack asks Steam again in a few minutes");
+    assert!(said.iter().any(again), "{said:?}");
 
     let app = cx.update(|cx| crate::ui::app(cx));
     *app.steam_stand_in.lock().unwrap() = Some(Default::default());
@@ -689,8 +689,9 @@ fn a_mod_on_its_way_from_steam_asks_nothing_of_the_player() {
     assert!(said.is_empty() && applies, "{said:?}");
 }
 
-/// One mod waited for Steam already, and one is new in the pack: one visit asks for both. Each
-/// leaves the download list as it comes, and a single line counts what was saved.
+/// One mod waited for Steam already, and one is new in the pack: one visit asks for both, and a
+/// single line counts what was saved. The new one is not put on the download list, which would
+/// offer SteamCMD for it; one that is there from an earlier RimStack leaves it as it comes.
 #[cfg(target_os = "linux")]
 #[test]
 fn mods_that_come_one_after_the_other_are_asked_for_at_once_and_counted_in_one_line() {
@@ -712,7 +713,7 @@ fn mods_that_come_one_after_the_other_are_asked_for_at_once_and_counted_in_one_l
         let ids = cx.update(|cx| crate::ui::app(cx).listed_ids());
         ids.iter().any(|listed| listed == id)
     };
-    assert!(listed(&mut cx, MISSING) && listed(&mut cx, SECOND));
+    assert!(listed(&mut cx, MISSING) && !listed(&mut cx, SECOND));
 
     let comes = |cx: &mut HeadlessAppContext, id: &str, package: &str| {
         let folder = tmp.path().join("fx/game/Mods").join(id).join("About");
@@ -733,12 +734,10 @@ fn mods_that_come_one_after_the_other_are_asked_for_at_once_and_counted_in_one_l
         counted(cx) == [ONE_SAVED]
     });
     assert!(!listed(&mut cx, MISSING), "nothing is left to download");
-    assert!(listed(&mut cx, SECOND));
     comes(&mut cx, SECOND, "Later.Arrival");
     wait(&mut cx, "the second did not join the list", &|cx| {
         counted(cx) == [BOTH_SAVED]
     });
-    assert!(!listed(&mut cx, SECOND));
 }
 
 /// What Apply asks of Steam is not asked again by the pack followed by itself a minute later.
@@ -757,6 +756,11 @@ fn a_mod_chosen_by_hand_is_asked_of_steam_once() {
     for _ in 0..3 {
         assert_eq!(asked_by_now(&mut cx, &downloads), once);
     }
+    let listed = cx.update(|cx| crate::ui::app(cx).listed_ids());
+    assert!(
+        !listed.contains(&MISSING.to_string()),
+        "Steam brings it: {listed:?}"
+    );
 }
 
 /// The mod that waits is unticked when RimStack starts, and another change is followed. Ticked

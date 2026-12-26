@@ -543,9 +543,10 @@ impl App {
     }
 
     /// Settles every proposal of `look`: the chosen ones are handed back for the views to
-    /// make in the load order, unsaved, or put on the download list where the mod is not
-    /// installed; the others are declined and not asked again. Only what was declined or is
-    /// awaited is kept here: a chosen change keeps waiting until the saved list holds it.
+    /// make in the load order, unsaved; a mod that is not installed goes on the download list
+    /// where there is no Steam to bring it. The others are declined and not asked again. Only
+    /// what was declined or is awaited is kept here: a chosen change keeps waiting until the
+    /// saved list holds it.
     pub fn apply_pack(&self, look: &Look, chosen: &HashSet<String>) -> Result<Applied, Error> {
         let file = self.pack_snapshot_file();
         let mut kept = Snapshot::read(&file).unwrap_or_default();
@@ -586,7 +587,8 @@ impl App {
             }
         }
         kept.write(&file)?;
-        if !applied.to_download.is_empty() {
+        // Where Steam brings them, the list would only offer SteamCMD for them.
+        if !applied.to_download.is_empty() && !self.paths().steam {
             self.add_pack_to_list(&applied.to_download);
         }
         for id in &dropped {
@@ -688,9 +690,9 @@ impl App {
     }
 
     /// The pack's mods chosen that are not installed, subscribed to in Steam, which downloads
-    /// them and keeps them up to date: each joins the load order once it is there. They leave
-    /// the download list once Steam has taken them, and stay on it where it has not. Slow: it
-    /// lasts while Steam brings them.
+    /// them and keeps them up to date: each joins the load order once it is there. One that is
+    /// on the download list leaves it once Steam has taken it. Slow: it lasts while Steam
+    /// brings them.
     pub fn subscribe_pack(self: &Arc<Self>, ids: &[String], asker: Asker) -> Done {
         let answer = self.ask_steam(SteamAsk::Subscribe, ids, asker).note;
         let refused = refused_of(ids, &answer);
@@ -703,10 +705,8 @@ impl App {
         self.link_awaited();
         Done::told(answer.map(|_| Sentence::default()).map_err(|problem| {
             rimstack_core::problem!("modpack subscriptions: {problem}");
-            let stay = rimstack_core::say!(
-                "They stay on the download list; RimStack asks Steam again in a few minutes."
-            );
-            let said = Sentence::joined(". ", vec![problem.sentence().clone(), stay]);
+            let again = rimstack_core::say!("RimStack asks Steam again in a few minutes.");
+            let said = Sentence::joined(". ", vec![problem.sentence().clone(), again]);
             Error::new(problem.kind(), said)
         }))
     }
