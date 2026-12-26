@@ -29,21 +29,11 @@ use std::time::Duration;
 
 const TICK: Duration = Duration::from_secs(60);
 
-/// What is done on the window's thread with how a task went, once it has.
-type Then = Box<
-    dyn FnOnce(
-        &mut Downloads,
-        &rimstack_core::base::error::Result<rimstack_core::base::sentence::Sentence>,
-        &mut Context<Downloads>,
-    ),
->;
-
 /// A task waiting for the one before it: two would write the same SteamCMD folder.
 struct Waiting {
     doing: String,
     updating: Option<ModId>,
     work: Box<dyn FnOnce() -> crate::workspace::fetch::Done + Send>,
-    then: Option<Then>,
 }
 
 #[derive(Default)]
@@ -52,7 +42,6 @@ struct Tasks {
     note: String,
     updating: Option<ModId>,
     cloning: Option<usize>,
-    then: Option<Then>,
     waiting: VecDeque<Waiting>,
 }
 
@@ -81,6 +70,8 @@ pub struct Downloads {
     updates: Updates,
     updates_busy: bool,
     asked_of_steam: HashSet<String>,
+    /// Seconds since 1970 of the last time RimStack asked Steam for updates by itself.
+    steam_asked_at: u64,
     steam_waits: bool,
     tried: u64,
     looked_up: Result<Queue, Error>,
@@ -191,6 +182,7 @@ impl Downloads {
             updates: Updates::default(),
             updates_busy: false,
             asked_of_steam: HashSet::new(),
+            steam_asked_at: 0,
             steam_waits: false,
             tried: 0,
             looked_up: Ok(Queue::default()),
@@ -255,6 +247,7 @@ impl Downloads {
                 downloads.replacements = read.replacements;
                 downloads.steamcmd = read.steamcmd;
                 downloads.list = Rc::new(read.list);
+                downloads.ask_for_missing(cx);
                 cx.notify();
             },
         );

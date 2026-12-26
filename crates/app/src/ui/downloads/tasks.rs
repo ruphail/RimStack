@@ -5,13 +5,17 @@ use super::{Downloads, Waiting};
 use crate::ui::prompt::{self, Answer, Line, Question};
 use crate::words::put;
 use crate::workspace::changed::{MOST_ASKED, MOST_NOTES, NotesState, notes_asked};
-use crate::workspace::fetch::{Done, SteamAsk};
+use crate::workspace::fetch::{Asker, Done, SteamAsk};
 use crate::workspace::now_secs;
 use gpui::{Context, Window};
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::mods::library::ModId;
 use rimstack_core::sources::changes::{self, Fetching};
 use rimstack_core::{say, say_n};
+
+/// Seconds between RimStack's own asks for updates. Steam updates its mods by itself about every
+/// 45 minutes; asked by name it does so at once, and stops what it is downloading for that.
+const ASK_FOR_UPDATES_EVERY: u64 = 30 * 60;
 
 impl Downloads {
     pub(super) fn task(
@@ -21,18 +25,6 @@ impl Downloads {
         work: impl FnOnce() -> Done + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.task_then(doing, updating, work, None, cx);
-    }
-
-    /// A task, and what is done with how it went once it has: `then`.
-    pub(super) fn task_then(
-        &mut self,
-        doing: Sentence,
-        updating: Option<ModId>,
-        work: impl FnOnce() -> Done + Send + 'static,
-        then: Option<super::Then>,
-        cx: &mut Context<Self>,
-    ) {
         if self.demo {
             return;
         }
@@ -40,7 +32,6 @@ impl Downloads {
             doing: put(&doing),
             updating,
             work: Box::new(work),
-            then,
         };
         match self.tasks.running {
             true => self.tasks.waiting.push_back(waits),
@@ -52,7 +43,6 @@ impl Downloads {
         self.tasks.running = true;
         self.tasks.note = waits.doing;
         self.tasks.updating = waits.updating;
-        self.tasks.then = waits.then;
         crate::jobs::run("download task", cx, waits.work, |downloads, done, cx| {
             downloads.finish(done, cx);
             if let Some(next) = downloads.tasks.waiting.pop_front() {
@@ -66,9 +56,6 @@ impl Downloads {
         let app = crate::ui::app(cx);
         if done.wrote {
             app.rescan_soon();
-        }
-        if let Some(then) = self.tasks.then.take() {
-            then(self, &done.note, cx);
         }
         self.tasks.note = match done.note {
             Ok(did) => {
@@ -97,7 +84,7 @@ impl Downloads {
         self.task(
             say!("Asking Steam…"),
             None,
-            move || app.ask_steam(what, &ids),
+            move || app.ask_steam(what, &ids, Asker::Player),
             cx,
         );
     }
@@ -109,12 +96,10 @@ impl Downloads {
     }
 
     pub(super) fn apply(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<String> = self
-            .updates
-            .by_steam()
-            .map(|row| row.id.clone())
-            .filter(|id| !self.asked_of_steam.contains(id))
-            .collect();
+        // What is still behind then is asked for again.
+        let due = now_secs().saturating_sub(self.steam_asked_at) >= ASK_FOR_UPDATES_EVERY;
+        let behind = self.updates.by_steam().filter(|_| due);
+        let ids: Vec<String> = behind.map(|row| row.id.clone()).collect();
         let copies: Vec<String> = match self.tasks.running {
             true => Vec::new(),
             false => self
@@ -137,24 +122,40 @@ impl Downloads {
         crate::jobs::run(
             "updates applied",
             cx,
-            move || {
+            move || app.game_running(),
+            move |downloads, running, cx| {
                 // Nothing is fetched while the game runs: it would slow the game down, and the
                 // next check after it closes asks again.
-                let running = app.game_running();
-                let asked = !ids.is_empty() && !running;
-                let took = asked && app.ask_steam(SteamAsk::Download, &ids).note.is_ok();
-                (running, asked, took, ids)
-            },
-            move |downloads, (running, asked, took, ids), cx| {
-                downloads.steam_waits = asked && !took;
-                if took {
-                    downloads.asked_of_steam.extend(ids);
+                if running {
+                    return;
                 }
-                if !running {
-                    for id in checkouts {
-                        downloads.update_from_git(id, cx);
-                    }
-                    downloads.update_copies(copies, cx);
+                for id in checkouts {
+                    downloads.update_from_git(id, cx);
+                }
+                downloads.update_copies(copies, cx);
+                downloads.ask_for_updates(ids, cx);
+            },
+        );
+    }
+
+    /// RimStack asks Steam by itself for the mods that are behind, in a job of its own: it may
+    /// last minutes, and nothing else has to wait for it.
+    fn ask_for_updates(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.steam_asked_at = now_secs();
+        let app = crate::ui::app(cx);
+        crate::jobs::run(
+            "updates asked of Steam",
+            cx,
+            move || (app.update_by_itself(&ids), ids),
+            |downloads, (took, ids), cx| {
+                downloads.steam_waits = !took;
+                match took {
+                    true => downloads.asked_of_steam.extend(ids),
+                    // The next check asks again.
+                    false => downloads.steam_asked_at = 0,
                 }
                 cx.notify();
             },

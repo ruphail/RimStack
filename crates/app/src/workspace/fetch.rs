@@ -6,6 +6,7 @@ use rimstack_core::sources::{git, redownload};
 use rimstack_core::{said, say};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub struct Done {
@@ -32,6 +33,12 @@ impl Done {
 /// asked alone ten minutes later, was done. So one is asked at a time, `STEAM_GAP` apart.
 static LAST_STEAM_ASK: Mutex<Option<Instant>> = Mutex::new(None);
 const STEAM_GAP: Duration = Duration::from_secs(10);
+
+/// How long Steam is given to be there and signed in: from closed it took 22 seconds.
+const STEAM_STARTS: Duration = Duration::from_secs(2 * 60);
+
+/// RimStack opened Steam by itself: once is enough, as the player may have closed it since.
+static STEAM_OPENED: AtomicBool = AtomicBool::new(false);
 
 /// How long an ask waits for the gap after the one before, which ended at `last`.
 fn steam_wait(last: Option<Instant>, now: Instant, gap: Duration) -> Duration {
@@ -65,6 +72,24 @@ impl SteamAsk {
             SteamAsk::Download => "download",
         }
     }
+
+    /// How long the program asked stays while Steam brings the mods. Each ask begins with Steam
+    /// stopping what it was downloading, so one that stays until new mods are there takes the
+    /// place of many. Steam goes on by itself after.
+    fn stays(self) -> Duration {
+        match self {
+            SteamAsk::Subscribe => Duration::from_secs(5 * 60),
+            SteamAsk::Unsubscribe | SteamAsk::Download => Duration::from_secs(90),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asker {
+    /// The player pressed a button: Steam is opened wherever it is closed.
+    Player,
+    /// RimStack by itself: it opens Steam once while it runs, and lets it be after.
+    RimStack,
 }
 
 /// Steam in a test: whether it does what it is asked, and what it was asked.
@@ -87,9 +112,65 @@ impl App {
         Ok((m.path.clone(), m.display_name().to_string()))
     }
 
+    /// Steam runs, and is downloading or putting in place what it downloaded. Asked for
+    /// something now it would stop that for a while: what can wait, waits.
+    pub fn steam_at_work(&self) -> bool {
+        use rimstack_core::{rimworld::steam_log, sources::maintenance};
+        steam_log::downloads(&self.home).at_work && maintenance::steam_running()
+    }
+
+    /// Why Steam's last download came to nothing, unless it is at another.
+    pub fn steam_problem(&self) -> Option<String> {
+        let downloads = rimstack_core::rimworld::steam_log::downloads(&self.home);
+        downloads.problem.filter(|_| !downloads.at_work)
+    }
+
+    /// Steam is opened, with no window, where it is closed and its program is known. How long
+    /// it is then waited for: not at all where it stays closed.
+    fn have_steam_open(&self, asker: Asker) -> Duration {
+        use rimstack_core::sources::maintenance::{open_steam, steam_program, steam_running};
+        let Some(program) = steam_program(&self.home) else {
+            return Duration::ZERO;
+        };
+        if steam_running() {
+            return STEAM_STARTS;
+        }
+        if asker == Asker::RimStack && STEAM_OPENED.swap(true, Ordering::Relaxed) {
+            return Duration::ZERO;
+        }
+        match open_steam(&program) {
+            Ok(()) => {
+                rimstack_core::note!("Steam was closed: opened with no window");
+                STEAM_STARTS
+            }
+            Err(problem) => {
+                rimstack_core::problem!("Steam not opened: {problem}");
+                Duration::ZERO
+            }
+        }
+    }
+
+    /// RimStack asks Steam by itself to update `ids`. Steam looks for updates as it opens, and
+    /// every so often while it runs: found at work, or closed and opened now, it is left to
+    /// that. Whether Steam is there for them.
+    pub fn update_by_itself(&self, ids: &[String]) -> bool {
+        let running = rimstack_core::sources::maintenance::steam_running();
+        let opens = || !running && !self.have_steam_open(Asker::RimStack).is_zero();
+        if self.steam_at_work() || opens() {
+            rimstack_core::note!(
+                "Steam is at its own updates: not asked for {}",
+                ids.join(",")
+            );
+            return true;
+        }
+        let asked = self.ask_steam(SteamAsk::Download, ids, Asker::RimStack);
+        asked.note.is_ok()
+    }
+
     /// Through the program started again: Steam shows the game as running
-    /// while its library is in use. One ask at a time, apart from the one before.
-    pub fn ask_steam(&self, what: SteamAsk, ids: &[String]) -> Done {
+    /// while its library is in use. One ask at a time, apart from the one before. Slow: it lasts
+    /// until Steam has brought the mods, or `SteamAsk::stays`.
+    pub fn ask_steam(&self, what: SteamAsk, ids: &[String], asker: Asker) -> Done {
         use rimstack_core::base::locks::Held;
         #[cfg(test)]
         if let Some(steam) = &mut *self.steam_stand_in.held() {
@@ -112,10 +193,15 @@ impl App {
         let mut last = LAST_STEAM_ASK.held();
         let waited = steam_wait(*last, Instant::now(), STEAM_GAP);
         std::thread::sleep(waited);
+        // Opened here and not by the program asked: what that one starts is the game to Steam.
+        let patience = self.have_steam_open(asker);
         let ran = program.and_then(|program| {
             rimstack_core::base::program::run(
-                rimstack_core::base::program::command(program).arg(&request),
-                rimstack_core::base::program::NETWORK,
+                rimstack_core::base::program::command(program)
+                    .arg(&request)
+                    .arg(format!("--steam-patience={}", patience.as_secs()))
+                    .arg(format!("--steam-stay={}", what.stays().as_secs())),
+                patience + what.stays() + Duration::from_secs(60),
             )
         });
         *last = Some(Instant::now());
@@ -128,7 +214,7 @@ impl App {
         );
         Done::told(match ran {
             Ok(out) if out.status.success() => {
-                rimstack_core::note!("{asked}: done");
+                rimstack_core::note!("{asked}: done, {}", steam_said(&out.stdout));
                 match what {
                     SteamAsk::Download => Ok(say!("Steam was asked to update {}", ids.len())),
                     _ => Ok(say!("Steam was asked about {}", ids.len())),
@@ -155,7 +241,7 @@ impl App {
             return Done::told(Err(Error::refused(said!("Not a Workshop mod"))));
         };
         self.take_back_own_files(id);
-        self.ask_steam(SteamAsk::Unsubscribe, &[workshop])
+        self.ask_steam(SteamAsk::Unsubscribe, &[workshop], Asker::Player)
     }
 
     /// The DDS files RimStack made are deleted and the textures it set aside put back, so the
@@ -250,7 +336,7 @@ impl App {
         if ids.is_empty() {
             return Done::told(Err(Self::nothing_to_ask()));
         }
-        let done = self.ask_steam(SteamAsk::Subscribe, &ids);
+        let done = self.ask_steam(SteamAsk::Subscribe, &ids, Asker::Player);
         if done.note.is_ok() {
             self.forget_listed(&ids);
         }

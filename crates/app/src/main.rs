@@ -37,19 +37,35 @@ fn put_among_applications() {
     }
 }
 
-/// `rimstack --steamworks=subscribe:1,2`; exits 0 when Steam took the requests.
+/// The value of `name` among the arguments, as `--steam-stay=90`, in seconds.
+fn seconds(name: &str) -> Option<std::time::Duration> {
+    let given = std::env::args().find_map(|a| a.strip_prefix(name)?.parse::<u64>().ok());
+    given.map(std::time::Duration::from_secs)
+}
+
+/// `rimstack --steamworks=subscribe:1,2`; exits 0 when Steam took the requests, and says on the
+/// standard output what came of them. `--steam-patience=` and `--steam-stay=` are how many
+/// seconds Steam is given to be there, and to bring the mods.
 fn steamworks(app: &App, request: &str) -> std::process::ExitCode {
     use rimstack_core::base::error::Error;
     use rimstack_core::rimworld::steamworks;
     let asked = steamworks::parse(request).ok_or_else(|| Error::refused("not a request"));
     let library = steamworks::library_of(&app.paths());
+    let usual = steamworks::Patience::default();
+    let patience = steamworks::Patience {
+        to_start: seconds("--steam-patience=").unwrap_or(usual.to_start),
+        to_stay: seconds("--steam-stay=").unwrap_or(usual.to_stay),
+    };
     let done = asked.and_then(|(action, ids)| {
         let library = library
             .ok_or_else(|| Error::program(said!("the game's Steam library was not found")))?;
-        steamworks::act(&library, action, &ids)
+        steamworks::act(&library, action, &ids, patience)
     });
     match done {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(visit) => {
+            println!("{visit}");
+            std::process::ExitCode::SUCCESS
+        }
         Err(problem) => {
             eprintln!("{problem}");
             std::process::ExitCode::FAILURE

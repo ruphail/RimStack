@@ -26,7 +26,7 @@ The card sorts what it finds into four groups:
 - **In the pack, not in your list:** pack mods you left out before RimStack first looked, or declined since. Unticked; tick one to add it. A mod with a **Not on the Workshop** chip is one a collection still lists although Steam tells nothing of it (removed, hidden or private): it cannot be downloaded, so it is listed last here and never counts as a change.
 - **In your list, not in the pack:** Workshop mods in your list that the pack does not hold, folded until you press Show. These are your own additions, or mods that left the pack before RimStack first looked. Unticked, and they stay unless you tick them.
 
-Only the first two groups count as changes. Their number is shown on the Downloads tab and in the Mods tab's review list, and a notice tells you once when it grows.
+Only the first two groups count as changes, and of those only the ones that wait for you: not a mod that is on its way from Steam, nor a ticked change while the pack is followed by itself. Their number is shown on the Downloads tab and in the Mods tab's review list, and a notice tells you once when it grows.
 
 With Discord set up, each change also shows the pack author's note from #pack-updates, with a chip when the note says whether the change is safe mid-save. A change marked as not safe mid-save starts unticked.
 
@@ -34,7 +34,7 @@ With Discord set up, each change also shows the pack author's note from #pack-up
 
 - **Ticked changes are made in the load order, in one step.** Mods that leave are deactivated. Mods that join are placed where their category and the load-order rules put them, the way a mod you activate by hand is placed. No other mod moves, and no Sort is needed.
 - **Nothing reaches the game before Save.** Undo takes the whole step back, and the list as it was is kept in the history ("Before the modpack's changes").
-- **A ticked mod that is not installed is subscribed to in Steam.** Steam must be running. RimStack subscribes through Steam's own copy of the game and asks Steam to download the mod at once; Steam then keeps it up to date like any other subscription. The card shows "Waiting for its download" until the mod is there, and it then joins the load order by itself; there is no second Apply. If Steam cannot be asked (it is not running, say), the mod stays on the Download list and the card says why: press **Subscribe in Steam** there once Steam runs.
+- **A ticked mod that is not installed is subscribed to in Steam.** RimStack subscribes through Steam's own copy of the game, to all of them in one visit, and stays until Steam has brought them, for five minutes at most; Steam goes on by itself after, and keeps each mod up to date like any other subscription. The card shows "Waiting for its download" until the mod is there, and it then joins the load order by itself. There is no second Apply: the button is not shown when all that is left is a download. If Steam cannot be asked (it has no connection, say), the mod stays on the Download list, the card says why, and RimStack asks again by itself.
 - **Without Steam,** a ticked mod that is not installed goes on the Download list instead, and RimStack asks whether to download it with SteamCMD into the game's Mods folder (or to install SteamCMD first).
 - **Unticked changes are declined.** They are not asked again and move to the two lower groups, where you can still tick them later.
 
@@ -47,7 +47,18 @@ Settings → **Follow the modpack by itself** is on at first. With it on, RimSta
 - **A mod that left the pack is unsubscribed in Steam** once the saved list no longer holds it, and its link in the game's Mods folder is taken away. Steam deletes its own folder; RimStack never deletes anything in Steam's folder. A mod you keep in your list stays subscribed.
 - **What stays unticked waits on the card**, as a change the pack's author marked as not safe mid-save does. Tick it and press Apply when you are ready, or decline it. What you untick stays unticked when RimStack starts again.
 - **While the game runs, nothing is changed.** The card says `The modpack's changes are made once the game is closed.`, looks at the disk every minute, and makes the changes once the game has closed.
-- **When Steam cannot be asked** (it is not running, say), the card says why, and Steam is asked again at the first look ten minutes or more later, or when RimStack starts again. RimStack asks Steam one thing at a time, at least 10 seconds after the last ask ended: Steam refused asks made right after another. Each ask, and what Steam answered, is a line in diagnostics.log (`Steam asked to …`).
+- **A mod that has not come is asked for again**, with nothing to press: 3, 10 and 30 minutes after the last ask, then every hour, and each time RimStack starts. Steam is left to finish first what it is downloading. The card says how many mods are on their way and, where Steam's last download came to nothing, why, in Steam's own words (`File locked`, `No connection`). A mod that could not be unsubscribed from is asked about again ten minutes later.
+- **Steam is opened when it is closed** (on Windows), with no window, as it opens with the system. RimStack does so by itself once while it runs: if you close Steam again, it stays closed until you press something that needs it.
+
+### How Steam is asked
+
+Steam takes each ask of RimStack's for the game starting and closing. What it does then was seen in its logs in December 2026:
+
+- As the ask begins, Steam stops what it is downloading for the game, and goes on once the ask is over. Many short asks one after another kept a download from ever ending.
+- In the first seconds it loads its list of subscriptions, and forgets the ones made before that is done.
+- Asked to download several mods "at once" (its high priority), it brings only the last one named.
+
+So RimStack asks for one thing at a time, at least 10 seconds after the last ask ended. An ask waits 3 seconds, subscribes to everything there is to subscribe to, and stays while Steam downloads it all in one go; a subscription Steam forgets is made again, and a mod is asked for by name only after 20 seconds in which nothing moved, never at high priority. Each ask, and what came of it, is a line in `diagnostics.log`: `Steam asked to subscribe …: done, 14 of 14 here, 95 s`.
 
 Turn the setting off to make every change through Apply and Save yourself, as before.
 
@@ -118,7 +129,7 @@ A mod linked this way is in the Mods folder, not in your list: a pack mod joins 
 
 ### Updates through the links
 
-A link into Steam's Workshop folder counts as Steam's mod, whatever the link is named. Steam updates these mods by itself, also while the game is not played through Steam, but it stops after an update that failed, and a file some program holds open is enough for that: `File locked` in `Steam\logs\content_log.txt` names the file. Until that is over Steam leaves RimWorld and its mods alone; **Verify integrity of game files** wakes it, and while the game's own update keeps failing, each ask of RimStack's brings in one mod at most. RimStack looks after each mod on its own: the Downloads tab compares Steam's record of the mod (`appworkshop_294100.acf`) with the Workshop and lists the ones behind, and with **Automatic updates** on (Settings) it asks Steam to download them. Nothing is fetched while the game runs; the next check after it closes asks again.
+A link into Steam's Workshop folder counts as Steam's mod, whatever the link is named. Steam updates these mods by itself, also while the game is not played through Steam, but it stops after an update that failed, and a file some program holds open is enough for that: `File locked` in `Steam\logs\content_log.txt` names the file. Until that is over Steam leaves RimWorld and its mods alone; **Verify integrity of game files** wakes it. An ask of RimStack's brings the mods even so: while it stays, Steam takes the game for running, and downloads the mods without the game's own update. RimStack looks after each mod on its own: the Downloads tab compares Steam's record of the mod (`appworkshop_294100.acf`) with the Workshop and lists the ones behind, and with **Automatic updates** on (Settings) it asks Steam for them, every half hour at most while some are behind. A Steam that is at its own updates, or was closed and is opened for them, is left to bring them by itself. Nothing is fetched while the game runs; the next check after it closes asks again.
 
 RimStack never runs `git pull` inside Steam's Workshop folder, even for a mod whose author shipped its `.git` folder: Steam owns that folder, and a pull there would be undone, or would break, at Steam's next update.
 

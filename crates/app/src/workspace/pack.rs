@@ -3,7 +3,7 @@
 //! are made here and applied by the views, unsaved, like any other change to the list.
 
 use super::App;
-use super::fetch::{Done, SteamAsk};
+use super::fetch::{Asker, Done, SteamAsk};
 use rimstack_core::base::error::Error;
 use rimstack_core::base::links;
 use rimstack_core::base::sentence::Sentence;
@@ -48,7 +48,11 @@ pub struct Setup {
 // Local Workshop IDs managed by the player, even if the collection drops and
 // later re-adds them. Keep them in the snapshot so membership stays accurate.
 fn respect_local_choices(snapshot: &mut Snapshot, choices: &str) {
-    for id in choices.trim_start_matches('\u{feff}').lines().map(str::trim) {
+    for id in choices
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+    {
         if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
             snapshot.fresh.remove(id);
             snapshot.awaited.remove(id);
@@ -103,13 +107,6 @@ pub struct Look {
     /// The saved list is not the player's whole one, as once the game emptied it or while a
     /// broken mod is searched for: following the pack changes nothing until it is back.
     pub short: bool,
-}
-
-impl Look {
-    /// How many changes the pack made that the list has not followed.
-    pub fn asked(&self) -> usize {
-        self.proposals.iter().filter(|p| p.asked()).count()
-    }
 }
 
 /// What applying the chosen proposals asks of the views.
@@ -610,7 +607,10 @@ impl App {
     /// and downloads its updates, until it is dropped. A mod Steam did not drop waits to be
     /// asked again; one Steam no longer holds is let go of, with its link.
     pub fn unsubscribe_left(self: &Arc<Self>) -> Done {
-        let ask = |ids: &[String]| self.ask_steam(SteamAsk::Unsubscribe, ids).note;
+        let ask = |ids: &[String]| {
+            let asked = self.ask_steam(SteamAsk::Unsubscribe, ids, Asker::RimStack);
+            asked.note
+        };
         self.unsubscribe_left_asking(&ask)
     }
 
@@ -625,18 +625,7 @@ impl App {
             true => Ok(Sentence::default()),
             false => ask(&held),
         };
-        // Steam names each mod it did not drop; naming none, it was not reached at all.
-        let refused: Vec<&String> = match &answer {
-            Ok(_) => Vec::new(),
-            Err(problem) => {
-                let said = problem.sentence().to_string();
-                let named: Vec<&String> = held.iter().filter(|id| said.contains(*id)).collect();
-                match named.is_empty() {
-                    true => held.iter().collect(),
-                    false => named,
-                }
-            }
-        };
+        let refused = refused_of(&held, &answer);
         let done: Vec<&String> = held
             .iter()
             .chain(&let_go)
@@ -696,33 +685,28 @@ impl App {
         }
     }
 
-    /// The pack's mods chosen at Apply that are not installed, subscribed to in Steam, which
-    /// downloads them and keeps them up to date: each joins the load order once it is there.
-    /// They leave the download list once Steam has taken them, and stay on it where it has
-    /// not.
-    pub fn subscribe_pack(self: &Arc<Self>, ids: &[String]) -> Done {
-        let subscribed = self.ask_steam(SteamAsk::Subscribe, ids);
-        if let Err(problem) = subscribed.note {
+    /// The pack's mods chosen that are not installed, subscribed to in Steam, which downloads
+    /// them and keeps them up to date: each joins the load order once it is there. They leave
+    /// the download list once Steam has taken them, and stay on it where it has not. Slow: it
+    /// lasts while Steam brings them.
+    pub fn subscribe_pack(self: &Arc<Self>, ids: &[String], asker: Asker) -> Done {
+        let answer = self.ask_steam(SteamAsk::Subscribe, ids, asker).note;
+        let refused = refused_of(ids, &answer);
+        let taken = ids.iter().filter(|id| !refused.contains(id));
+        let taken: Vec<String> = taken.cloned().collect();
+        if !taken.is_empty() {
+            self.forget_listed(&taken);
+            rimstack_core::note!("modpack subscribed in Steam to {}", taken.join(","));
+        }
+        self.link_awaited();
+        Done::told(answer.map(|_| Sentence::default()).map_err(|problem| {
             rimstack_core::problem!("modpack subscriptions: {problem}");
             let stay = rimstack_core::say!(
-                "They stay on the download list: press Subscribe in Steam there once Steam is running."
+                "They stay on the download list; RimStack asks Steam again in a few minutes."
             );
-            let said = Sentence::joined(" ", vec![problem.sentence().clone(), stay]);
-            return Done::told(Err(Error::new(problem.kind(), said)));
-        }
-        self.forget_listed(ids);
-        // Steam downloads what is subscribed to by itself, sometimes only once the game is
-        // started through it; asked, it starts at once.
-        if let Err(problem) = self.ask_steam(SteamAsk::Download, ids).note {
-            rimstack_core::problem!("modpack downloads not asked of Steam: {problem}");
-        }
-        rimstack_core::note!("modpack subscribed in Steam to {}", ids.join(","));
-        self.link_awaited();
-        Done::told(Ok(rimstack_core::say_n!(
-            ids.len(),
-            "Subscribed to {} mod in Steam: it joins the load order once Steam has downloaded it.",
-            "Subscribed to {} mods in Steam: they join the load order once Steam has downloaded them."
-        )))
+            let said = Sentence::joined(". ", vec![problem.sentence().clone(), stay]);
+            Error::new(problem.kind(), said)
+        }))
     }
 
     /// Where the copy of the game played is one outside Steam, it loads only its own Mods
@@ -780,6 +764,20 @@ impl App {
             self.rescan_soon();
         }
         made
+    }
+}
+
+/// The mods of `ids` that Steam did not do what it was asked with. It names each of them; naming
+/// none, it was not reached at all.
+fn refused_of<'a>(ids: &'a [String], answer: &Result<Sentence, Error>) -> Vec<&'a String> {
+    let Err(problem) = answer else {
+        return Vec::new();
+    };
+    let said = problem.sentence().to_string();
+    let named: Vec<&String> = ids.iter().filter(|id| said.contains(*id)).collect();
+    match named.is_empty() {
+        true => ids.iter().collect(),
+        false => named,
     }
 }
 
@@ -894,7 +892,9 @@ mod tests {
         let mut snapshot = Snapshot::default();
         snapshot.fresh.extend(["12".to_string(), "123".to_string()]);
         snapshot.awaited.insert("12".to_string());
-        snapshot.leaving.insert("34".to_string(), "Core".to_string());
+        snapshot
+            .leaving
+            .insert("34".to_string(), "Core".to_string());
         snapshot.unsubscribe.insert("34".to_string());
         respect_local_choices(&mut snapshot, "\u{feff}12\r\n 34 \n");
         assert!(snapshot.fresh.contains("123"));
@@ -923,6 +923,11 @@ mod tests {
 
     fn set(ids: &[&str]) -> HashSet<String> {
         ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// How many changes the pack made that the list has not followed.
+    fn asks(look: &Look) -> usize {
+        look.proposals.iter().filter(|p| p.asked()).count()
     }
 
     fn summary(look: &Look) -> Vec<(&str, Why, bool)> {
@@ -1703,7 +1708,7 @@ mod tests {
                 (OWN_EXTRA, Why::NotInPack, false),
             ]
         );
-        assert_eq!((look.asked(), look.members, look.first), (3, 3, false));
+        assert_eq!((asks(&look), look.members, look.first), (3, 3, false));
         assert_eq!(look.proposals[2].title.as_deref(), Some("Not Yet Here"));
         assert_eq!(
             look.proposals[4].title.as_deref(),
@@ -1749,7 +1754,7 @@ mod tests {
         let saved = app.session().current().to_vec();
         app.session().record(changed.clone());
         let look = app.look_at_pack(From::Kept).unwrap();
-        assert_eq!(look.asked(), 1, "only the mod still to download");
+        assert_eq!(asks(&look), 1, "only the mod still to download");
         assert!(look.proposals[0].awaited);
         // Thrown away instead of saved, as when the window is closed: everything asks again.
         app.session().record(saved);
@@ -1765,7 +1770,7 @@ mod tests {
         // Made again and saved: settled. Deactivated by hand later, it is the player's choice.
         app.session().record(changed.clone());
         app.session().mark_saved_as(changed);
-        assert_eq!(app.look_at_pack(From::Kept).unwrap().asked(), 1);
+        assert_eq!(asks(&app.look_at_pack(From::Kept).unwrap()), 1);
         let by_hand: Vec<String> = ["ludeon.rimworld", "ann.roads"]
             .iter()
             .map(|s| s.to_string())
@@ -1805,7 +1810,7 @@ mod tests {
                 (WORK_HISTORY, Why::NotInPack, false),
             ]
         );
-        assert_eq!(look.asked(), 0);
+        assert_eq!(asks(&look), 0);
         // Picked later from those only shown: the player's own extra leaves, the Dividers join.
         let applied = app.apply_pack(&look, &set(&[OWN_EXTRA, DIVIDERS])).unwrap();
         assert_eq!(applied.off.len(), 1);
@@ -1856,7 +1861,7 @@ mod tests {
         app.apply_pack(&look, &HashSet::new()).unwrap();
         assert!(app.listed_ids().is_empty(), "taken off the download list");
         let look = app.look_at_pack(From::Kept).unwrap();
-        assert_eq!(look.asked(), 0);
+        assert_eq!(asks(&look), 0);
         assert!(look.proposals.iter().all(|p| !p.awaited));
     }
 
@@ -1875,7 +1880,7 @@ mod tests {
         assert!(gone.gone && !gone.chosen);
         assert_eq!(gone.why, Why::NotInYourList);
         assert!(!of(DIVIDERS).unwrap().gone);
-        assert_eq!(look.asked(), 2, "Work History leaves and the Dividers join");
+        assert_eq!(asks(&look), 2, "Work History leaves and the Dividers join");
     }
 
     #[test]

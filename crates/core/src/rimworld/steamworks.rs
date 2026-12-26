@@ -152,8 +152,32 @@ struct Answer {
 const SUBSCRIBE_ANSWER: i32 = 1313;
 const UNSUBSCRIBE_ANSWER: i32 = 1315;
 const RESULT_OK: i32 = 1;
+
+// EItemState.
 const STATE_SUBSCRIBED: u32 = 1;
+const STATE_INSTALLED: u32 = 4;
+const STATE_NEEDS_UPDATE: u32 = 8;
+const STATE_DOWNLOADING: u32 = 16;
+const STATE_DOWNLOAD_PENDING: u32 = 32;
+/// Steam has yet to bring the mod, or is bringing it.
+const STATE_ON_ITS_WAY: u32 = STATE_NEEDS_UPDATE | STATE_DOWNLOADING | STATE_DOWNLOAD_PENDING;
+
+/// How often Steam's library is let work, and what it says is looked at.
+const STEP: Duration = Duration::from_millis(100);
+/// As the game starts in its eyes, Steam asks its server for the list of subscriptions, and
+/// drops from its own the mods subscribed to before the answer is there: nothing is asked of
+/// it until the list has settled.
+const SETTLING: Duration = Duration::from_secs(3);
+/// How long Steam's answers are waited for.
 const LONGEST: Duration = Duration::from_secs(10);
+/// Nothing moved for this long: Steam is asked by name for the mods that are missing.
+const STILL: Duration = Duration::from_secs(20);
+/// Nothing moved for this long: the visit ends, and Steam goes on by itself.
+const GIVEN_UP: Duration = Duration::from_secs(60);
+/// How often a subscription Steam lost again is made anew.
+const MOST_AGAIN: usize = 3;
+/// How long the visit goes on once every mod is there.
+const LINGERING: Duration = Duration::from_secs(1);
 
 fn answered(result: i32) -> Outcome {
     match result {
@@ -173,6 +197,7 @@ fn seen(action: Action, state: u32) -> Outcome {
 fn result_name(result: i32) -> Option<Sentence> {
     Some(match result {
         2 => say!("failure"),
+        3 => say!("no connection"),
         9 => say!("file not found"),
         15 => say!("access denied"),
         16 => say!("timed out"),
@@ -203,15 +228,234 @@ fn reported(outcomes: &[(u64, Outcome)]) -> Result<(), Error> {
     }
 }
 
-fn pump(run: impl Fn(), longest: Duration, mut settled: impl FnMut() -> bool) {
-    let deadline = Instant::now() + longest;
-    loop {
-        run();
-        if settled() || Instant::now() >= deadline {
-            return;
+/// Steam's library as a visit uses it, apart from the visit so that what is asked, and when, is
+/// tested without Steam.
+trait Workshop {
+    /// Lets the library work for a moment: Steam takes requests and answers them only then.
+    fn step(&mut self);
+    /// How long the visit has lasted.
+    fn now(&self) -> Duration;
+    /// The mod's `EItemState`; `None` where the library does not tell.
+    fn state(&self, id: u64) -> Option<u32>;
+    /// How much of the mod has been downloaded, where Steam is at it.
+    fn downloaded(&self, id: u64) -> u64;
+    /// Subscribes to the mod, or unsubscribes from it: the call to look for an answer to.
+    fn ask(&mut self, action: Action, id: u64) -> u64;
+    /// Steam's answer to a call, once it is there: `Some(None)` where it cannot be read.
+    fn answer(&mut self, action: Action, call: u64) -> Option<Option<Outcome>>;
+    /// Asks for the mod to be downloaded, or updated, after those asked for before it. Never as
+    /// a high priority: such a request takes the place of the one before, so that of many only
+    /// the last is brought, and it stops what Steam is downloading. Whether Steam took it.
+    fn fetch(&mut self, id: u64) -> bool;
+}
+
+/// How long a visit may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Patience {
+    /// For Steam to be there and signed in: it takes a while from its start.
+    pub to_start: Duration,
+    /// For Steam to bring the mods asked for. It goes on by itself after.
+    pub to_stay: Duration,
+}
+
+impl Default for Patience {
+    fn default() -> Self {
+        Self {
+            to_start: Duration::ZERO,
+            to_stay: Duration::from_secs(90),
         }
-        std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// What came of a visit, for the log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Visit {
+    /// How many of the mods asked about are there and up to date.
+    pub here: usize,
+    pub of: usize,
+    /// How many subscriptions Steam had lost again were made anew.
+    pub again: usize,
+    /// How many mods Steam was asked for by name, having stood still.
+    pub named: usize,
+    /// The mods that are not there, each with its `EItemState`.
+    pub missing: Vec<(u64, u32)>,
+    pub took: Duration,
+}
+
+impl std::fmt::Display for Visit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut said = Vec::new();
+        if self.of > 0 {
+            said.push(format!("{} of {} here", self.here, self.of));
+        }
+        if self.again > 0 {
+            said.push(format!("{} subscribed to again", self.again));
+        }
+        if self.named > 0 {
+            said.push(format!("{} asked for by name", self.named));
+        }
+        if !self.missing.is_empty() {
+            let first = self.missing.iter().take(20);
+            let missing: Vec<String> = first.map(|(id, state)| format!("{id}={state}")).collect();
+            said.push(format!("missing {}", missing.join(",")));
+        }
+        said.push(format!("{} s", self.took.as_secs()));
+        f.write_str(&said.join(", "))
+    }
+}
+
+fn wait(steam: &mut impl Workshop, longest: Duration) {
+    let until = steam.now() + longest;
+    while steam.now() < until {
+        steam.step();
+    }
+}
+
+/// Subscribes or unsubscribes, and waits for the answers; what is not answered is judged by the
+/// state the mod is in then.
+fn asked(steam: &mut impl Workshop, action: Action, ids: &[u64]) -> Vec<(u64, Outcome)> {
+    let calls: Vec<u64> = ids.iter().map(|id| steam.ask(action, *id)).collect();
+    let mut answers: Vec<Option<Outcome>> = vec![None; ids.len()];
+    let mut waiting: Vec<usize> = (0..ids.len()).filter(|i| calls[*i] != 0).collect();
+    let until = steam.now() + LONGEST;
+    while !waiting.is_empty() && steam.now() < until {
+        steam.step();
+        waiting.retain(|&i| match steam.answer(action, calls[i]) {
+            Some(answer) => {
+                answers[i] = answer;
+                false
+            }
+            None => true,
+        });
+    }
+    ids.iter()
+        .zip(answers)
+        .map(|(id, answer)| {
+            let judged = || match steam.state(*id) {
+                Some(state) => seen(action, state),
+                None => Outcome::Unconfirmed,
+            };
+            (*id, answer.unwrap_or_else(judged))
+        })
+        .collect()
+}
+
+fn is_here(state: u32) -> bool {
+    state & STATE_INSTALLED != 0 && state & STATE_ON_ITS_WAY == 0
+}
+
+/// Stays while Steam brings `ids`: until all are there, nothing moves any more or `longest` is
+/// over. Asked by itself Steam begins at once, with all it is subscribed to in one go; only once
+/// it stands still is it asked by name for what is missing. Where the mods are `subscribed` to, a
+/// subscription Steam loses meanwhile is made again.
+fn stay(steam: &mut impl Workshop, ids: &[u64], subscribed: bool, longest: Duration) -> Visit {
+    let mut visit = Visit {
+        of: ids.len(),
+        ..Visit::default()
+    };
+    if ids.iter().any(|id| steam.state(*id).is_none()) {
+        wait(steam, SETTLING);
+        return visit;
+    }
+    let started = steam.now();
+    let (mut moved, mut tries, mut whole) = (started, 0, None);
+    let mut before = Vec::new();
+    loop {
+        steam.step();
+        let now = steam.now();
+        let look = |id: &u64| (steam.state(*id).unwrap_or(0), steam.downloaded(*id));
+        let after: Vec<(u32, u64)> = ids.iter().map(look).collect();
+        if after != before {
+            moved = now;
+            before = after;
+        }
+        let with = |is: &dyn Fn(u32) -> bool| -> Vec<u64> {
+            let found = ids.iter().zip(&before).filter(|(_, (state, _))| is(*state));
+            found.map(|(id, _)| *id).collect()
+        };
+        let lost = with(&|state| state & STATE_SUBSCRIBED == 0);
+        let missing = with(&|state| !is_here(state));
+        visit.here = ids.len() - missing.len();
+        if subscribed && !lost.is_empty() && tries < MOST_AGAIN {
+            tries += 1;
+            visit.again += lost.len();
+            asked(steam, Action::Subscribe, &lost);
+            moved = steam.now();
+            continue;
+        }
+        let done = match missing.is_empty() {
+            true => now - *whole.get_or_insert(now) >= LINGERING,
+            false => {
+                whole = None;
+                now - moved >= GIVEN_UP
+            }
+        };
+        if done || now - started >= longest {
+            let state = |id: &u64| (*id, steam.state(*id).unwrap_or(0));
+            visit.missing = missing.iter().map(state).collect();
+            return visit;
+        }
+        if visit.named == 0 && now - moved >= STILL {
+            visit.named = missing.len();
+            for id in missing {
+                steam.fetch(id);
+            }
+        }
+    }
+}
+
+/// One visit to Steam, once it is there and signed in.
+fn visit(
+    steam: &mut impl Workshop,
+    action: Action,
+    ids: &[u64],
+    longest: Duration,
+) -> Result<Visit, Error> {
+    wait(steam, SETTLING);
+    let (outcomes, mut visit): (Vec<(u64, Outcome)>, Visit) = match action {
+        Action::Subscribe => {
+            let there = |id: &u64| steam.state(*id).unwrap_or(0) & STATE_SUBSCRIBED != 0;
+            let new: Vec<u64> = ids.iter().copied().filter(|id| !there(id)).collect();
+            let outcomes = asked(steam, action, &new);
+            let refused = |id: &u64| {
+                let refusal = |outcome: &Outcome| matches!(outcome, Outcome::Refused(_));
+                outcomes
+                    .iter()
+                    .any(|(of, outcome)| of == id && refusal(outcome))
+            };
+            let taken: Vec<u64> = ids.iter().copied().filter(|id| !refused(id)).collect();
+            let visit = stay(steam, &taken, true, longest);
+            // What was only not confirmed at first may have been taken since.
+            let judged = |(id, outcome): (u64, Outcome)| match (outcome, steam.state(id)) {
+                (Outcome::Unconfirmed, Some(state)) => (id, seen(action, state)),
+                _ => (id, outcome),
+            };
+            (outcomes.into_iter().map(judged).collect(), visit)
+        }
+        Action::Unsubscribe => {
+            let outcomes = asked(steam, action, ids);
+            wait(steam, LINGERING);
+            (outcomes, Visit::default())
+        }
+        Action::Download => {
+            // What Steam knows to be out of date it brings by itself, all in one go.
+            let known = |id: &u64| steam.state(*id).unwrap_or(0) & STATE_ON_ITS_WAY != 0;
+            let unknown: Vec<u64> = ids.iter().copied().filter(|id| !known(id)).collect();
+            let took = |id: &u64| steam.fetch(*id);
+            let refused = unknown.iter().map(took).filter(|took| !took).count();
+            if refused > 0 && refused == ids.len() {
+                wait(steam, LINGERING);
+                return Err(Error::program(said!(
+                    "Steam refused {} of {}",
+                    refused,
+                    ids.len()
+                )));
+            }
+            (Vec::new(), stay(steam, ids, false, longest))
+        }
+    };
+    visit.took = steam.now();
+    reported(&outcomes).map(|()| visit)
 }
 
 fn missing(what: &str) -> Error {
@@ -221,6 +465,10 @@ fn missing(what: &str) -> Error {
 // SteamAPI_InitFlat(SteamErrMsg *) -> ESteamAPIInitResult: SteamErrMsg is
 // char[1024], 0 is k_ESteamAPIInitResult_OK.
 type Flat = unsafe extern "C" fn(*mut [u8; 1024]) -> c_int;
+/// k_ESteamAPIInitResult_NoSteamClient.
+const NO_STEAM: c_int = 2;
+/// Of what Steam says while it is open and has not signed in.
+const NOT_SIGNED_IN: &str = "ConnectToGlobalUser";
 
 /// # Safety
 /// `steam` is a Steamworks library and `start` was found in it.
@@ -244,7 +492,11 @@ unsafe fn started(steam: &libloading::Library, start: Start) -> Result<(), Error
                 let mut message = [0u8; 1024];
                 match init(&mut message) {
                     0 => Ok(()),
+                    NO_STEAM => Err(Error::program(refused())),
                     _ => Err(Error::program(match said_by_steam(&message) {
+                        Some(message) if message.contains(NOT_SIGNED_IN) => {
+                            said!("Steam is open, but not signed in yet")
+                        }
                         Some(message) => {
                             said!("Steam could not be started for the game: {}", message)
                         }
@@ -262,130 +514,218 @@ fn said_by_steam(message: &[u8]) -> Option<String> {
     (!message.is_empty()).then(|| message.to_string())
 }
 
-/// The process's environment must hold `environment()`. Slow: waits up to ten
-/// seconds for Steam's answers.
-pub fn act(library: &Path, action: Action, ids: &[u64]) -> Result<(), Error> {
-    type Item = unsafe extern "C" fn(*mut c_void, u64) -> u64;
-    // ISteamUGC::DownloadItem(id, high priority): true when Steam took it.
-    type Fetch = unsafe extern "C" fn(*mut c_void, u64, bool) -> bool;
-    type State = unsafe extern "C" fn(*mut c_void, u64) -> u32;
-    type Completed = unsafe extern "C" fn(*mut c_void, u64, *mut bool) -> bool;
-    type Answered =
-        unsafe extern "C" fn(*mut c_void, u64, *mut c_void, i32, i32, *mut bool) -> bool;
-    enum Ask<'a> {
-        Item(libloading::Symbol<'a, Item>),
-        Fetch(libloading::Symbol<'a, Fetch>),
+/// Tried again until `until`: Steam that was only just opened is not there at first, and then
+/// not signed in.
+///
+/// # Safety
+/// As `started`.
+unsafe fn started_by(
+    steam: &libloading::Library,
+    start: Start,
+    until: Instant,
+) -> Result<(), Error> {
+    loop {
+        // SAFETY: the caller's.
+        let tried = unsafe { started(steam, start) };
+        if tried.is_ok() || Instant::now() >= until {
+            return tried;
+        }
+        std::thread::sleep(Duration::from_millis(500));
     }
-    // SAFETY: the game's own Steamworks library, called as its flat C
-    // interface is declared (steam_api.json): Init before anything else, the
-    // Workshop and Utils interfaces only while initialised, Shutdown last.
-    // Each call handle is one SubscribeItem/UnsubscribeItem returned, and
-    // GetAPICallResult writes at most the size it is given into an `Answer`.
+}
+
+type Callbacks = unsafe extern "C" fn();
+
+/// Waits, until `until`, for Steam to be connected: without its servers it takes a subscription
+/// and loses it. A library that cannot tell is taken at its word.
+///
+/// # Safety
+/// `steam` is a Steamworks library that was started, and `run` its SteamAPI_RunCallbacks.
+unsafe fn connected(
+    steam: &libloading::Library,
+    run: &libloading::Symbol<Callbacks>,
+    until: Instant,
+) -> Result<(), Error> {
+    type LoggedOn = unsafe extern "C" fn(*mut c_void) -> bool;
+    // SAFETY: called as steam_api.json declares them.
+    unsafe {
+        let user = interface(steam, "SteamAPI_SteamUser_v").map(|accessor| accessor());
+        let logged_on = steam.get::<LoggedOn>(b"SteamAPI_ISteamUser_BLoggedOn\0");
+        let (Some(user), Ok(logged_on)) = (user.filter(|user| !user.is_null()), logged_on) else {
+            return Ok(());
+        };
+        loop {
+            run();
+            if logged_on(user) {
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                return Err(Error::program(said!(
+                    "Steam has no connection to its servers"
+                )));
+            }
+            std::thread::sleep(STEP);
+        }
+    }
+}
+
+type Item = unsafe extern "C" fn(*mut c_void, u64) -> u64;
+// ISteamUGC::DownloadItem(id, high priority): true when Steam took it.
+type Fetch = unsafe extern "C" fn(*mut c_void, u64, bool) -> bool;
+type State = unsafe extern "C" fn(*mut c_void, u64) -> u32;
+// ISteamUGC::GetItemDownloadInfo(id, downloaded, total): true where there is any.
+type Progress = unsafe extern "C" fn(*mut c_void, u64, *mut u64, *mut u64) -> bool;
+type Completed = unsafe extern "C" fn(*mut c_void, u64, *mut bool) -> bool;
+type Answered = unsafe extern "C" fn(*mut c_void, u64, *mut c_void, i32, i32, *mut bool) -> bool;
+
+/// The game's own Steamworks library, started. Its symbols are called as its flat C interface
+/// is declared (steam_api.json), its interfaces only while it is started.
+struct Real<'a> {
+    began: Instant,
+    run: libloading::Symbol<'a, Callbacks>,
+    workshop: *mut c_void,
+    utils: Option<*mut c_void>,
+    /// The one symbol the visit's action needs.
+    item: Option<libloading::Symbol<'a, Item>>,
+    fetch: Option<libloading::Symbol<'a, Fetch>>,
+    state: Option<libloading::Symbol<'a, State>>,
+    progress: Option<libloading::Symbol<'a, Progress>>,
+    completed: Option<libloading::Symbol<'a, Completed>>,
+    answer: Option<libloading::Symbol<'a, Answered>>,
+}
+
+impl Workshop for Real<'_> {
+    fn step(&mut self) {
+        // SAFETY: as `Real` says; so are the calls below.
+        unsafe { (self.run)() };
+        std::thread::sleep(STEP);
+    }
+
+    fn now(&self) -> Duration {
+        self.began.elapsed()
+    }
+
+    fn state(&self, id: u64) -> Option<u32> {
+        let state = self.state.as_ref()?;
+        Some(unsafe { state(self.workshop, id) })
+    }
+
+    fn downloaded(&self, id: u64) -> u64 {
+        let (mut downloaded, mut total) = (0, 0);
+        let known = self
+            .progress
+            .as_ref()
+            .is_some_and(|info| unsafe { info(self.workshop, id, &mut downloaded, &mut total) });
+        if known { downloaded } else { 0 }
+    }
+
+    fn ask(&mut self, _action: Action, id: u64) -> u64 {
+        let asked = |item: &libloading::Symbol<Item>| unsafe { item(self.workshop, id) };
+        self.item.as_ref().map_or(0, asked)
+    }
+
+    fn answer(&mut self, action: Action, call: u64) -> Option<Option<Outcome>> {
+        let (utils, completed, answer) =
+            (self.utils?, self.completed.as_ref()?, self.answer.as_ref()?);
+        let expected = match action {
+            Action::Unsubscribe => UNSUBSCRIBE_ANSWER,
+            _ => SUBSCRIBE_ANSWER,
+        };
+        let mut failed = false;
+        // The call handle is one SubscribeItem or UnsubscribeItem returned, and
+        // GetAPICallResult writes at most the size it is given into an `Answer`.
+        unsafe {
+            if !completed(utils, call, &mut failed) {
+                return None;
+            }
+            let mut got = Answer::default();
+            let size = std::mem::size_of::<Answer>() as i32;
+            let read = answer(
+                utils,
+                call,
+                (&raw mut got).cast(),
+                size,
+                expected,
+                &mut failed,
+            );
+            Some((read && !failed).then(|| answered(got.result)))
+        }
+    }
+
+    fn fetch(&mut self, id: u64) -> bool {
+        let asked = |fetch: &libloading::Symbol<Fetch>| unsafe { fetch(self.workshop, id, false) };
+        self.fetch.as_ref().is_some_and(asked)
+    }
+}
+
+/// The process's environment must hold `environment()`. Slow: one visit takes as long as
+/// `patience` lets it. The game shows as running in Steam meanwhile, and a visit stops what Steam
+/// is downloading for a moment as it begins: one that stays does what many short ones cannot.
+pub fn act(
+    library: &Path,
+    action: Action,
+    ids: &[u64],
+    patience: Patience,
+) -> Result<Visit, Error> {
+    // SAFETY: the game's own Steamworks library, called as its flat C interface is declared:
+    // Init before anything else, the interfaces only while initialised, Shutdown last.
     unsafe {
         let steam = libloading::Library::new(library).map_err(|e| Error::file(library, e))?;
         let start = start_of(&steam).ok_or_else(|| missing("SteamAPI_Init"))?;
-        let run: libloading::Symbol<unsafe extern "C" fn()> = steam
+        let run: libloading::Symbol<Callbacks> = steam
             .get(b"SteamAPI_RunCallbacks\0")
             .map_err(|_| missing("SteamAPI_RunCallbacks"))?;
         let shutdown: libloading::Symbol<unsafe extern "C" fn()> = steam
             .get(b"SteamAPI_Shutdown\0")
             .map_err(|_| missing("SteamAPI_Shutdown"))?;
         // Looked up before Init, so a library without it is left alone.
-        let ask = match action {
-            Action::Subscribe => steam
-                .get(b"SteamAPI_ISteamUGC_SubscribeItem\0")
-                .map(Ask::Item),
-            Action::Unsubscribe => steam
-                .get(b"SteamAPI_ISteamUGC_UnsubscribeItem\0")
-                .map(Ask::Item),
-            Action::Download => steam
-                .get(b"SteamAPI_ISteamUGC_DownloadItem\0")
-                .map(Ask::Fetch),
+        let item: Option<libloading::Symbol<Item>> = match action {
+            Action::Subscribe => steam.get(b"SteamAPI_ISteamUGC_SubscribeItem\0").ok(),
+            Action::Unsubscribe => steam.get(b"SteamAPI_ISteamUGC_UnsubscribeItem\0").ok(),
+            Action::Download => None,
+        };
+        let fetch: Option<libloading::Symbol<Fetch>> =
+            steam.get(b"SteamAPI_ISteamUGC_DownloadItem\0").ok();
+        let able = match action {
+            Action::Download => fetch.is_some(),
+            _ => item.is_some(),
+        };
+        if !able {
+            return Err(missing("way to do that"));
         }
-        .map_err(|_| missing("way to do that"))?;
-        let state: Option<libloading::Symbol<State>> =
-            steam.get(b"SteamAPI_ISteamUGC_GetItemState\0").ok();
-        let completed: Option<libloading::Symbol<Completed>> =
-            steam.get(b"SteamAPI_ISteamUtils_IsAPICallCompleted\0").ok();
-        let answer: Option<libloading::Symbol<Answered>> =
-            steam.get(b"SteamAPI_ISteamUtils_GetAPICallResult\0").ok();
-        let utils_interface = interface(&steam, "SteamAPI_SteamUtils_v");
-        let interface = workshop_interface(&steam).ok_or_else(|| missing("Workshop interface"))?;
-        started(&steam, start)?;
-        let workshop = interface();
+        let interface_of_utils = interface(&steam, "SteamAPI_SteamUtils_v");
+        let interface_of_workshop =
+            workshop_interface(&steam).ok_or_else(|| missing("Workshop interface"))?;
+        let until = Instant::now() + patience.to_start;
+        started_by(&steam, start, until)?;
+        // It is told a moment after the start.
+        let told_by = until.max(Instant::now() + Duration::from_secs(5));
+        if let Err(problem) = connected(&steam, &run, told_by) {
+            shutdown();
+            return Err(problem);
+        }
+        let workshop = interface_of_workshop();
         if workshop.is_null() {
             shutdown();
             return Err(Error::program(said!("Steam gave no Workshop interface")));
         }
-        let item = match ask {
-            Ask::Item(item) => item,
-            Ask::Fetch(fetch) => {
-                let refused = ids.iter().filter(|id| !fetch(workshop, **id, true)).count();
-                // Steam takes requests only while callbacks run.
-                pump(|| run(), Duration::from_secs(3), || false);
-                shutdown();
-                return match refused {
-                    0 => Ok(()),
-                    _ => Err(Error::program(said!(
-                        "Steam refused {} of {}",
-                        refused,
-                        ids.len()
-                    ))),
-                };
-            }
+        let mut real = Real {
+            began: Instant::now(),
+            run,
+            workshop,
+            utils: interface_of_utils
+                .map(|accessor| accessor())
+                .filter(|utils| !utils.is_null()),
+            item,
+            fetch,
+            state: steam.get(b"SteamAPI_ISteamUGC_GetItemState\0").ok(),
+            progress: steam.get(b"SteamAPI_ISteamUGC_GetItemDownloadInfo\0").ok(),
+            completed: steam.get(b"SteamAPI_ISteamUtils_IsAPICallCompleted\0").ok(),
+            answer: steam.get(b"SteamAPI_ISteamUtils_GetAPICallResult\0").ok(),
         };
-        let expected = match action {
-            Action::Unsubscribe => UNSUBSCRIBE_ANSWER,
-            _ => SUBSCRIBE_ANSWER,
-        };
-        let utils = utils_interface
-            .map(|accessor| accessor())
-            .filter(|utils| !utils.is_null());
-        let calls: Vec<u64> = ids.iter().map(|id| item(workshop, *id)).collect();
-        let mut answers: Vec<Option<Outcome>> = vec![None; ids.len()];
-        let mut waiting: Vec<usize> = (0..ids.len()).filter(|i| calls[*i] != 0).collect();
-        pump(
-            || run(),
-            LONGEST,
-            || {
-                let (Some(utils), Some(completed), Some(answer)) = (utils, &completed, &answer)
-                else {
-                    return false;
-                };
-                waiting.retain(|&i| {
-                    let mut failed = false;
-                    if !completed(utils, calls[i], &mut failed) {
-                        return true;
-                    }
-                    let mut got = Answer::default();
-                    let size = std::mem::size_of::<Answer>() as i32;
-                    let read = answer(
-                        utils,
-                        calls[i],
-                        (&raw mut got).cast(),
-                        size,
-                        expected,
-                        &mut failed,
-                    );
-                    answers[i] = (read && !failed).then(|| answered(got.result));
-                    false
-                });
-                waiting.is_empty()
-            },
-        );
-        let outcomes: Vec<(u64, Outcome)> = ids
-            .iter()
-            .zip(answers)
-            .map(|(id, answer)| {
-                let outcome = answer.unwrap_or_else(|| match &state {
-                    Some(state) => seen(action, state(workshop, *id)),
-                    None => Outcome::Unconfirmed,
-                });
-                (*id, outcome)
-            })
-            .collect();
+        let visited = visit(&mut real, action, ids, patience.to_stay);
         shutdown();
-        reported(&outcomes)
+        visited
     }
 }
 
@@ -439,6 +779,237 @@ mod tests {
         );
         assert!(said.contains("333: Steam did not confirm it"), "{said}");
         assert!(said.contains("4444: Steam refused it (77)"), "{said}");
+    }
+
+    const FRESH: u32 = STATE_SUBSCRIBED | STATE_NEEDS_UPDATE;
+    const HERE: u32 = STATE_SUBSCRIBED | STATE_INSTALLED;
+
+    type Happens = Box<dyn Fn(&mut MadeUp)>;
+
+    /// A Steam with a clock of its own, on which `happens` comes about.
+    #[derive(Default)]
+    struct MadeUp {
+        now: Duration,
+        states: std::collections::BTreeMap<u64, u32>,
+        /// How long after it is subscribed to, or asked for by name, a mod is there.
+        brings_after: Option<Duration>,
+        refuses: Vec<u64>,
+        happens: Vec<(Duration, Happens)>,
+        /// What was asked, each with the second it was asked in.
+        asked: Vec<(u64, String)>,
+    }
+
+    impl MadeUp {
+        fn bring(&mut self, id: u64) {
+            if let Some(after) = self.brings_after {
+                let there: Happens = Box::new(move |steam: &mut MadeUp| {
+                    let state = steam.states.get(&id).copied().unwrap_or(0);
+                    if state & STATE_SUBSCRIBED != 0 {
+                        steam.states.insert(id, HERE);
+                    }
+                });
+                self.happens.push((self.now + after, there));
+            }
+        }
+
+        fn said(&self) -> Vec<&str> {
+            self.asked.iter().map(|(_, said)| said.as_str()).collect()
+        }
+    }
+
+    impl Workshop for MadeUp {
+        fn step(&mut self) {
+            self.now += STEP;
+            let now = self.now;
+            let happens = std::mem::take(&mut self.happens).into_iter();
+            let (due, later): (Vec<_>, Vec<_>) = happens.partition(|(at, _)| *at <= now);
+            self.happens = later;
+            for (_, happen) in due {
+                happen(self);
+            }
+        }
+
+        fn now(&self) -> Duration {
+            self.now
+        }
+
+        fn state(&self, id: u64) -> Option<u32> {
+            Some(self.states.get(&id).copied().unwrap_or(0))
+        }
+
+        fn downloaded(&self, _id: u64) -> u64 {
+            0
+        }
+
+        fn ask(&mut self, action: Action, id: u64) -> u64 {
+            let (word, state) = match action {
+                Action::Unsubscribe => ("unsubscribe", 0),
+                _ => ("subscribe", FRESH),
+            };
+            self.asked
+                .push((self.now.as_secs(), format!("{word} {id}")));
+            if !self.refuses.contains(&id) {
+                self.states.insert(id, state);
+                self.bring(id);
+            }
+            id
+        }
+
+        fn answer(&mut self, _action: Action, call: u64) -> Option<Option<Outcome>> {
+            Some(Some(answered(match self.refuses.contains(&call) {
+                true => 15,
+                false => RESULT_OK,
+            })))
+        }
+
+        fn fetch(&mut self, id: u64) -> bool {
+            self.asked.push((self.now.as_secs(), format!("fetch {id}")));
+            if !self.refuses.contains(&id) {
+                *self.states.entry(id).or_default() |= STATE_DOWNLOAD_PENDING;
+                self.bring(id);
+            }
+            !self.refuses.contains(&id)
+        }
+    }
+
+    const LONG: Duration = Duration::from_secs(300);
+
+    #[test]
+    fn a_visit_subscribes_once_steam_s_list_has_settled_and_stays_until_the_mods_are_there() {
+        let mut steam = MadeUp {
+            brings_after: Some(Duration::from_secs(9)),
+            ..MadeUp::default()
+        };
+        let visited = visit(&mut steam, Action::Subscribe, &[1, 2, 3], LONG).unwrap();
+        let once = [1, 2, 3].map(|id| (3, format!("subscribe {id}")));
+        assert_eq!(steam.asked, once, "nothing is asked for by name");
+        assert_eq!((visited.here, visited.of), (3, 3));
+        assert!(visited.missing.is_empty() && visited.again == 0);
+        assert!((13..=14).contains(&visited.took.as_secs()), "{visited}");
+        assert_eq!(visited.to_string(), "3 of 3 here, 13 s");
+    }
+
+    /// As on Dec 21: of 14 mods subscribed to, Steam dropped four again as its server's list came.
+    #[test]
+    fn a_subscription_steam_loses_is_made_again() {
+        let lost: Happens = Box::new(|steam: &mut MadeUp| {
+            steam.states.insert(2, 0);
+        });
+        let mut steam = MadeUp {
+            brings_after: Some(Duration::from_secs(8)),
+            happens: vec![(Duration::from_secs(5), lost)],
+            ..MadeUp::default()
+        };
+        let visited = visit(&mut steam, Action::Subscribe, &[1, 2], LONG).unwrap();
+        assert_eq!(steam.said(), ["subscribe 1", "subscribe 2", "subscribe 2"]);
+        assert_eq!((visited.here, visited.again), (2, 1));
+
+        // One Steam loses every time is not made without end.
+        let mut steam = MadeUp::default();
+        for second in 0..200 {
+            let lost: Happens = Box::new(|steam: &mut MadeUp| {
+                steam.states.insert(1, 0);
+            });
+            steam.happens.push((Duration::from_secs(second), lost));
+        }
+        let visited = visit(&mut steam, Action::Subscribe, &[1], LONG).unwrap();
+        assert_eq!(visited.again, MOST_AGAIN);
+        assert_eq!(visited.missing, [(1, 0)]);
+    }
+
+    #[test]
+    fn steam_standing_still_is_asked_by_name_once_and_then_left_to_itself() {
+        let mut steam = MadeUp::default();
+        let visited = visit(&mut steam, Action::Subscribe, &[1, 2], LONG).unwrap();
+        let by_name = ["subscribe 1", "subscribe 2", "fetch 1", "fetch 2"];
+        assert_eq!(steam.said(), by_name);
+        assert!(steam.asked[2].0 >= 3 + STILL.as_secs());
+        assert_eq!((visited.here, visited.named), (0, 2));
+        let stuck = FRESH | STATE_DOWNLOAD_PENDING;
+        assert_eq!(visited.missing, [(1, stuck), (2, stuck)]);
+        assert!((83..=86).contains(&visited.took.as_secs()), "{visited}");
+        let said = visited.to_string();
+        assert!(said.starts_with("0 of 2 here, 2 asked for by name, missing 1=41,2=41, 8"));
+    }
+
+    #[test]
+    fn a_visit_ends_when_its_time_is_over_though_steam_goes_on() {
+        let mut steam = MadeUp::default();
+        for second in 0..400 {
+            let moves: Happens = Box::new(move |steam: &mut MadeUp| {
+                let other = match second % 2 {
+                    0 => 0,
+                    _ => STATE_DOWNLOADING,
+                };
+                steam.states.insert(1, FRESH | other);
+            });
+            steam.happens.push((Duration::from_secs(second), moves));
+        }
+        let visited = visit(&mut steam, Action::Subscribe, &[1], LONG).unwrap();
+        assert!((300..=305).contains(&visited.took.as_secs()), "{visited}");
+        assert_eq!(visited.named, 0, "Steam was at it all along");
+        assert_eq!(visited.missing.len(), 1);
+    }
+
+    #[test]
+    fn a_mod_subscribed_to_before_is_only_waited_for_and_a_refused_one_is_told() {
+        let mut steam = MadeUp {
+            brings_after: Some(Duration::from_secs(2)),
+            refuses: vec![3],
+            ..MadeUp::default()
+        };
+        steam.states.insert(1, FRESH);
+        let there: Happens = Box::new(|steam: &mut MadeUp| {
+            steam.states.insert(1, HERE);
+        });
+        steam.happens.push((Duration::from_secs(6), there));
+        let refused = visit(&mut steam, Action::Subscribe, &[1, 2, 3], LONG).unwrap_err();
+        assert_eq!(steam.said(), ["subscribe 2", "subscribe 3"]);
+        let said = refused.to_string();
+        assert!(
+            said.contains("3: Steam refused it, access denied (15)"),
+            "{said}"
+        );
+        assert!(!said.contains("2:"), "{said}");
+        assert_eq!((steam.states[&1], steam.states[&2]), (HERE, HERE));
+        assert!(
+            steam.now < Duration::from_secs(10),
+            "it does not wait for 3"
+        );
+    }
+
+    #[test]
+    fn an_update_steam_knows_of_is_left_to_it_and_the_others_are_asked_for_by_name() {
+        let mut steam = MadeUp {
+            brings_after: Some(Duration::from_secs(4)),
+            ..MadeUp::default()
+        };
+        steam
+            .states
+            .extend([(1, HERE), (2, HERE | STATE_NEEDS_UPDATE), (3, HERE)]);
+        let there: Happens = Box::new(|steam: &mut MadeUp| {
+            steam.states.insert(2, HERE);
+        });
+        steam.happens.push((Duration::from_secs(12), there));
+        let visited = visit(&mut steam, Action::Download, &[1, 2, 3], LONG).unwrap();
+        assert_eq!(steam.said(), ["fetch 1", "fetch 3"]);
+        assert_eq!((visited.here, visited.of), (3, 3));
+
+        let mut steam = MadeUp {
+            refuses: vec![1, 2],
+            ..MadeUp::default()
+        };
+        steam.states.extend([(1, HERE), (2, HERE)]);
+        assert!(visit(&mut steam, Action::Download, &[1, 2], LONG).is_err());
+    }
+
+    #[test]
+    fn a_mod_is_unsubscribed_from_with_nothing_waited_for() {
+        let mut steam = MadeUp::default();
+        steam.states.insert(7, HERE);
+        let visited = visit(&mut steam, Action::Unsubscribe, &[7], LONG).unwrap();
+        assert_eq!(steam.said(), ["unsubscribe 7"]);
+        assert_eq!(visited.to_string(), "4 s");
     }
 
     #[test]
@@ -545,6 +1116,7 @@ mod tests {
         assert!(start_of(&steam).is_some());
         assert!(workshop_interface(&steam).is_some());
         assert!(interface(&steam, "SteamAPI_SteamUtils_v").is_some());
+        assert!(interface(&steam, "SteamAPI_SteamUser_v").is_some());
         for name in [
             &b"SteamAPI_RunCallbacks\0"[..],
             b"SteamAPI_Shutdown\0",
@@ -552,6 +1124,8 @@ mod tests {
             b"SteamAPI_ISteamUGC_UnsubscribeItem\0",
             b"SteamAPI_ISteamUGC_DownloadItem\0",
             b"SteamAPI_ISteamUGC_GetItemState\0",
+            b"SteamAPI_ISteamUGC_GetItemDownloadInfo\0",
+            b"SteamAPI_ISteamUser_BLoggedOn\0",
             b"SteamAPI_ISteamUtils_IsAPICallCompleted\0",
             b"SteamAPI_ISteamUtils_GetAPICallResult\0",
         ] {

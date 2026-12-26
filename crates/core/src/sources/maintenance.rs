@@ -165,6 +165,43 @@ pub fn game_running(game_dir: &Path, home: &Path) -> bool {
     }
 }
 
+/// Whether Steam's own program is among `processes`, by the name each system has for it.
+fn steam_among(processes: &[Process]) -> bool {
+    let steam = |process: &Process| {
+        let name = process.program.as_deref().and_then(Path::file_name);
+        let name = name.unwrap_or_default().to_string_lossy().to_lowercase();
+        matches!(name.as_str(), "steam" | "steam.exe" | "steam_osx")
+    };
+    processes.iter().any(steam)
+}
+
+pub fn steam_running() -> bool {
+    steam_among(&processes())
+}
+
+/// Steam's program, where RimStack can open it: on Windows.
+pub fn steam_program(home: &Path) -> Option<PathBuf> {
+    let folders = match cfg!(windows) {
+        true => crate::rimworld::paths::steam_folders(home),
+        false => Vec::new(),
+    };
+    let mut programs = folders.iter().map(|steam| steam.join("steam.exe"));
+    programs.find(|program| program.is_file())
+}
+
+/// Opens Steam with no window, as it opens with the system: only its icon shows, beside the
+/// clock. It is not waited for.
+pub fn open_steam(program: &Path) -> std::io::Result<()> {
+    use std::process::Stdio;
+    std::process::Command::new(program)
+        .arg("-silent")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
+}
+
 /// Splits at spaces outside quotes, and takes the quotes off. A quote left open runs to
 /// the end.
 pub fn arguments(line: &str) -> Vec<String> {
@@ -209,6 +246,20 @@ pub fn start_game(game_dir: &Path, arguments: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steam_is_known_by_its_program_s_name() {
+        let process = |program: &str| Process {
+            program: Some(PathBuf::from(program)),
+            command: Vec::new(),
+        };
+        let helper = process("/home/x/.local/share/Steam/ubuntu12_64/steamwebhelper");
+        assert!(!steam_among(&[helper.clone(), Process::default()]));
+        assert!(steam_among(&[helper, process("/opt/Steam/STEAM.EXE")]));
+        assert!(steam_among(&[process(
+            "/home/x/.local/share/Steam/ubuntu12_32/steam"
+        )]));
+    }
 
     #[test]
     fn launch_options_are_divided_at_spaces_outside_quotes() {

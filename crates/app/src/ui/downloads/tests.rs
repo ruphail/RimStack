@@ -373,7 +373,7 @@ fn the_packs_changes_are_made_from_the_card_in_one_step_and_a_missing_mod_is_ask
             row("3000000003", Why::NotInPack, false, false),
         ]
     );
-    assert_eq!(waiting(&mut cx), 1);
+    assert_eq!(waiting(&mut cx), 0, "its download asks nothing more");
     let tab = cx
         .update(|cx| shell.read(cx).map(|shell| shell.behind(cx)))
         .unwrap();
@@ -630,8 +630,8 @@ fn asked_by_now(cx: &mut HeadlessAppContext, downloads: &Entity<Downloads>) -> V
 }
 
 /// An earlier run of RimStack could not ask Steam for a new mod of the pack, and was closed. The
-/// next one asks by itself, and again once the wait after a refusal is over; once Steam has taken
-/// it, no more.
+/// next one asks by itself, and again once the wait after a refusal is over; so it does after
+/// Steam has taken it, while the mod has not come.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_mod_steam_was_not_asked_for_is_asked_for_when_rimstack_starts_again() {
@@ -653,8 +653,40 @@ fn a_mod_steam_was_not_asked_for_is_asked_for_when_rimstack_starts_again() {
     cx.update(|cx| downloads.update(cx, |d, _| d.steam_may_be_asked_again()));
     for _ in 0..3 {
         let asked = asked_by_now(&mut cx, &downloads);
-        assert_eq!(asked, [&*subscribe, &*format!("download {MISSING}")]);
+        assert_eq!(asked, [&*subscribe], "taken, not asked before its time");
     }
+    cx.update(|cx| downloads.update(cx, |d, _| d.steam_may_be_asked_again()));
+    for _ in 0..3 {
+        let asked = asked_by_now(&mut cx, &downloads);
+        assert_eq!(asked, [&*subscribe, &*subscribe], "it has not come");
+    }
+}
+
+/// A new mod of the pack was asked of Steam and has not come yet: the card says that it comes by
+/// itself, with no Apply and no change counted. Unticked, it is a choice to apply.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mod_on_its_way_from_steam_asks_nothing_of_the_player() {
+    let (_tmp, mut cx, _shell, downloads) = followed_with_steam(false, |kept, _| {
+        kept.fresh.insert(MISSING.to_string());
+        kept.awaited.insert(MISSING.to_string());
+    });
+    let asked = asked_by_now(&mut cx, &downloads);
+    assert_eq!(asked, [format!("subscribe {MISSING}")]);
+    let card = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            let d = downloads.read(cx);
+            let counted = crate::ui::counts::read(cx).pack;
+            (d.pack_said().0, d.pack_applies(), counted)
+        })
+    };
+    let (said, applies, counted) = card(&mut cx);
+    let comes = |line: &String| line.starts_with("1 mod is on its way from Steam");
+    assert!(said.iter().any(comes), "{said:?}");
+    assert_eq!((applies, counted), (false, 0));
+    cx.update(|cx| downloads.update(cx, |d, cx| d.tick_in_pack(MISSING, false, cx)));
+    let (said, applies, _) = card(&mut cx);
+    assert!(said.is_empty() && applies, "{said:?}");
 }
 
 /// What Apply asks of Steam is not asked again by the pack followed by itself a minute later.
@@ -669,10 +701,7 @@ fn a_mod_chosen_by_hand_is_asked_of_steam_once() {
             d.apply_pack(cx);
         })
     });
-    let once = [
-        format!("subscribe {MISSING}"),
-        format!("download {MISSING}"),
-    ];
+    let once = [format!("subscribe {MISSING}")];
     for _ in 0..3 {
         assert_eq!(asked_by_now(&mut cx, &downloads), once);
     }
@@ -703,7 +732,7 @@ fn a_mod_ticked_again_is_asked_of_steam_whatever_was_followed_before() {
     let list = std::fs::read_to_string(list).unwrap();
     assert!(list.contains("fixture.workshop3"), "Delta was followed");
     cx.update(|cx| downloads.update(cx, |d, cx| d.tick_in_pack(MISSING, true, cx)));
-    assert_eq!(asked_by_now(&mut cx, &downloads).len(), 2);
+    assert_eq!(asked_by_now(&mut cx, &downloads).len(), 1);
 }
 
 /// The game emptied its list. Followed by itself, the pack changes nothing in what is left of it
