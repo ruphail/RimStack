@@ -138,6 +138,8 @@ A `pack.json` written by the first version of this fork is read as it is. `pack-
 
 `.github/workflows/fork-windows.yml` builds the installer and zip on every push to `progression-pack-sync`, and the run's **Artifacts** section holds them (`rimstack-windows`). The build publishes nothing. GitHub keeps Actions switched off on a new fork until you enable them in the fork's **Actions** tab.
 
+`.github/workflows/fork-tests.yml` runs the tests on Linux, and those of the core on Windows as well, with the lint and the formatting, for that branch and for any branch under `try/`: a change can be tried there before it goes into the branch the builds are made from. It also keeps what `cargo fmt` would change as the run's `format` artifact.
+
 ### A build left for RimStack to put in place
 
 On Windows, RimStack puts a new build in place by itself when it starts. Leave two files in the `update` folder inside RimStack's data folder (`%LOCALAPPDATA%\RimStack\update`), `rimstack.zip` first and `build.txt` last, as the update folder holds them:
