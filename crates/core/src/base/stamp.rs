@@ -16,6 +16,17 @@ pub struct FolderStamp {
 }
 
 impl FolderStamp {
+    /// For a folder whose version is told by whoever writes it: equal as long as `version` is,
+    /// and never equal to one that was walked, which counts at least the folder itself.
+    pub fn told(version: impl Hash) -> Self {
+        let mut hasher = DefaultHasher::new();
+        version.hash(&mut hasher);
+        Self {
+            folders: 0,
+            sum: hasher.finish(),
+        }
+    }
+
     /// Whatever cannot be read counts as nothing.
     pub fn of(root: &Path, skip: impl Fn(&OsStr) -> bool) -> Self {
         Self::walked(root, skip, |_| false)
@@ -116,6 +127,15 @@ mod tests {
         assert_eq!(first, stamp());
         std::fs::write(defs.join("a.xml"), "longer").unwrap();
         assert_ne!(first, stamp());
+    }
+
+    #[test]
+    fn a_folder_told_of_is_the_same_as_long_as_its_version_is_and_never_as_one_walked() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(FolderStamp::told((7, "a")), FolderStamp::told((7, "a")));
+        assert_ne!(FolderStamp::told((7, "a")), FolderStamp::told((8, "a")));
+        assert_eq!(FolderStamp::told(7).folders, 0);
+        assert_eq!(FolderStamp::of(tmp.path(), |_| false).folders, 1);
     }
 
     #[cfg(unix)]

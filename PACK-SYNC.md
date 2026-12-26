@@ -138,10 +138,17 @@ A link into Steam's Workshop folder counts as Steam's mod, whatever the link is 
 
 RimStack never runs `git pull` inside Steam's Workshop folder, even for a mod whose author shipped its `.git` folder: Steam owns that folder, and a pull there would be undone, or would break, at Steam's next update.
 
+## How 1,600 mods are read
+
+RimStack reads each mod's code, sounds and textures once and keeps what it found in `mod-code.json`. A mod Steam installed is read again when Steam's record gives it another version, when its folder is made anew, or when a DLL is added to it or taken away. The original looks at every file of every mod at each start to see whether one changed, which with 1,600 mods takes a quarter of a minute on Windows. So a change you make by hand inside a mod Steam keeps is noticed at that mod's next update; it concerns only the mod's category and what RimStack says about its code. Every other mod, as your own in `LocalMods`, is looked through at each start, and read again once one of its files changed.
+
+The first start of another build of RimStack reads every mod again, as does the first one after an update of the game: a minute or so with 1,600 mods.
+
 ## Files
 
 All of these are kept in RimStack's data folder:
 
+- `mod-code.json`: what was read of each mod's files, by mod folder
 - `pack-setup.json`: the collections and the channel id
 - `pack.json`: the pack as last read, the changes that still wait on you, the mods awaited, and the announcements already read
 - `snapshots/`: the load order as it was before each applied change

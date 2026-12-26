@@ -1,5 +1,5 @@
-//! What `read_code` found of each mod, kept from one start to the next:
-//! `{"program":"…","mods":{"<mod folder>":{"stamp":{…},"game":N,"version":"1.7","code":{…},"made":{…}}}}`.
+//! What `read_files` found of each mod, kept from one start to the next:
+//! `{"program":"…","mods":{"<mod folder>":{"stamp":{…},"game":N,"version":"1.7","code":{…},"made":{…},"sounds":N,"retextured":N}}}`.
 //! What another build of RimStack wrote is read as empty, as it may read code otherwise.
 
 use crate::base::atomic_file;
@@ -23,11 +23,19 @@ pub(super) struct Stamp {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Found {
+    pub code: Code,
+    pub made: Option<Made>,
+    pub sounds: usize,
+    pub retextured: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Record {
     #[serde(flatten)]
     stamp: Stamp,
-    code: Code,
-    made: Option<Made>,
+    #[serde(flatten)]
+    found: Found,
 }
 
 type ByFolder = BTreeMap<String, Record>;
@@ -88,15 +96,15 @@ impl CodeKept {
         atomic_file::write(file, text)
     }
 
-    pub(super) fn get(&self, folder: &Path, stamp: &Stamp) -> Option<(Code, Option<Made>)> {
+    pub(super) fn get(&self, folder: &Path, stamp: &Stamp) -> Option<Found> {
         let mods = self.mods.held();
         let record = mods.get(&path_text::to_text(folder))?;
-        (record.stamp == *stamp).then(|| (record.code.clone(), record.made))
+        (record.stamp == *stamp).then(|| record.found.clone())
     }
 
-    pub(super) fn put(&self, folder: &Path, stamp: Stamp, code: Code, made: Option<Made>) {
+    pub(super) fn put(&self, folder: &Path, stamp: Stamp, found: Found) {
         let key = path_text::to_text(folder);
-        self.mods.held().insert(key, Record { stamp, code, made });
+        self.mods.held().insert(key, Record { stamp, found });
         self.changed.store(true, Ordering::Relaxed);
     }
 

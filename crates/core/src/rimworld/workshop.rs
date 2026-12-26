@@ -1,12 +1,14 @@
 use crate::base::error::Error;
+use crate::base::links;
 use crate::base::sentence::Sentence;
-use crate::rimworld::paths::APP_ID;
+use crate::rimworld::paths::{self, APP_ID, Paths};
 use crate::{said, say};
 
 use crate::base::vdf::{Token, tokens};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 const DETAILS_URL: &str =
     "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/";
@@ -52,6 +54,61 @@ pub fn installed_versions(acf: &str) -> HashMap<String, Version> {
         (id, Version { manifest, updated })
     };
     installed_times(acf).into_iter().map(version).collect()
+}
+
+/// Steam writes its record anew with each mod it brings: a look that finds none, or one cut
+/// short, is made again.
+fn whole(record: &Path) -> Option<String> {
+    const LOOKS: u32 = 5;
+    const APART: std::time::Duration = std::time::Duration::from_millis(30);
+    (0..LOOKS).find_map(|look| {
+        if look > 0 {
+            std::thread::sleep(APART);
+        }
+        let text = std::fs::read_to_string(record).ok()?;
+        text.trim_end().ends_with('}').then_some(text)
+    })
+}
+
+/// Which version Steam installed of the mods in its Workshop folder. Steam alone writes there,
+/// so while the version is the same the files are.
+#[derive(Debug, Default)]
+pub struct SteamsOwn {
+    content: Vec<PathBuf>,
+    versions: HashMap<String, Version>,
+}
+
+impl SteamsOwn {
+    pub fn of(places: &Paths) -> Self {
+        let mut own = Self::default();
+        for content in [&places.workshop, &places.steam_workshop]
+            .into_iter()
+            .flatten()
+        {
+            if own.content.contains(content) {
+                continue;
+            }
+            if let Some(acf) = paths::record_beside(content).and_then(|acf| whole(&acf)) {
+                own.versions.extend(installed_versions(&acf));
+                own.content.push(content.clone());
+            }
+        }
+        own
+    }
+
+    /// `None` for a folder that is neither one of Steam's nor a link to one, and for one that
+    /// Steam's record does not know.
+    pub fn version_of(&self, folder: &Path) -> Option<Version> {
+        let linked = links::is_link(folder);
+        let item = self.content.iter().find_map(|content| match linked {
+            true => links::leads_into(folder, content),
+            false if folder.parent() == Some(content.as_path()) => {
+                Some(folder.file_name()?.to_str()?.to_string())
+            }
+            false => None,
+        })?;
+        self.versions.get(&item).copied()
+    }
 }
 
 fn installed(acf: &str, fact: &str) -> HashMap<String, u64> {
@@ -465,6 +522,45 @@ mod tests {
         assert_eq!(times["712141500"], 1710519878);
         assert!(installed_times("garbage {").is_empty());
         assert_eq!(installed_sizes(ACF)["705924057"], 1372735);
+    }
+
+    #[test]
+    fn steam_tells_the_version_of_its_own_folders_and_of_links_to_them_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let workshop = dir.path().join("steamapps").join("workshop");
+        let content = workshop.join("content").join("294100");
+        let (mods, elsewhere) = (dir.path().join("Mods"), dir.path().join("712141500"));
+        let (known, unknown) = (content.join("705924057"), content.join("1"));
+        for folder in [&known, &unknown, &mods.join("own"), &elsewhere] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(workshop.join("appworkshop_294100.acf"), ACF).unwrap();
+        links::make(&known, &mods.join("linked")).unwrap();
+        links::make(&elsewhere, &mods.join("712141500")).unwrap();
+        let steams = SteamsOwn::of(&Paths {
+            steam_workshop: Some(content.clone()),
+            ..Paths::default()
+        });
+        let version = Some(installed_versions(ACF)["705924057"]);
+        assert_eq!(steams.version_of(&known), version);
+        assert_eq!(steams.version_of(&mods.join("linked")), version);
+        for folder in [unknown, mods.join("own"), mods.join("712141500")] {
+            assert_eq!(steams.version_of(&folder), None, "{}", folder.display());
+        }
+        let nowhere = SteamsOwn::of(&Paths::default());
+        assert_eq!(nowhere.version_of(&known), None);
+    }
+
+    #[test]
+    fn a_record_steam_is_writing_is_looked_at_until_it_is_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("appworkshop_294100.acf");
+        assert_eq!(whole(&record), None);
+        let (begun, rest) = ACF.split_at(ACF.len() / 2);
+        std::fs::write(&record, begun).unwrap();
+        assert_eq!(whole(&record), None);
+        std::fs::write(&record, format!("{begun}{rest}\n")).unwrap();
+        assert_eq!(whole(&record), Some(format!("{ACF}\n")));
     }
 
     #[test]

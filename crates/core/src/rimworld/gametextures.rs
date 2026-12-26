@@ -11,6 +11,7 @@ use crate::base::zips::{self, Entry};
 use image::RgbaImage;
 use image_dds::{ImageFormat, Surface};
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -37,22 +38,33 @@ fn texture_named(entry: &str) -> Option<String> {
 type Textures = Arc<BTreeMap<String, Packed>>;
 type PackStamp = (PathBuf, u64, Option<SystemTime>);
 
-/// Empty before 1.7, whose textures are in Unity's own files. The packs are listed again only
-/// once one of them changed.
-pub fn packed(game: &Path) -> Textures {
-    static READ: Mutex<Option<(Vec<PackStamp>, Textures)>> = Mutex::new(None);
+fn packs_of(game: &Path) -> Vec<PackStamp> {
     let mut packs = vec![game.join(PACK)];
     let expansions = std::fs::read_dir(game.join("Data")).into_iter().flatten();
     let mut expansions: Vec<PathBuf> = expansions.flatten().map(|e| e.path().join(PACK)).collect();
     expansions.sort();
     packs.extend(expansions);
-    let packs: Vec<PackStamp> = packs
+    packs
         .into_iter()
         .filter_map(|pack| {
             let meta = std::fs::metadata(&pack).ok().filter(|m| m.is_file())?;
             Some((pack, meta.len(), meta.modified().ok()))
         })
-        .collect();
+        .collect()
+}
+
+/// Equal for two readings of the same packs.
+pub fn stamp(game: &Path) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    packs_of(game).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Empty before 1.7, whose textures are in Unity's own files. The packs are listed again only
+/// once one of them changed.
+pub fn packed(game: &Path) -> Textures {
+    static READ: Mutex<Option<(Vec<PackStamp>, Textures)>> = Mutex::new(None);
+    let packs = packs_of(game);
     let mut read = READ.held();
     if let Some((was, found)) = &*read
         && *was == packs

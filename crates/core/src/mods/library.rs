@@ -16,9 +16,10 @@ use crate::rimworld::loadfolders;
 use crate::rimworld::made;
 use crate::rimworld::paths::{ModRoot, Paths, Source};
 use crate::rimworld::sounds;
-use crate::rimworld::workshop::is_id;
+use crate::rimworld::workshop::{SteamsOwn, is_id};
 use rayon::prelude::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 pub use crate::mods::classify::Kinds;
@@ -37,7 +38,7 @@ pub struct Installed {
     pub kinds: Kinds,
     /// The names of its DLLs, in lower case, sorted, whatever the game version.
     pub assemblies: Vec<String>,
-    /// Empty until `read_code`.
+    /// Empty until `read_files`.
     pub code: Code,
     pub preview: Option<PathBuf>,
     pub git: bool,
@@ -257,35 +258,37 @@ pub fn resolve_active<'a>(active: &'a [String], mods: &'a [Installed]) -> Vec<Re
         .collect()
 }
 
-/// Textures and sounds count only by name; their files are many.
-fn code_stamp(mod_root: &Path, game: u64, game_version: &str) -> code_kept::Stamp {
+/// Textures and sounds count only by name; their files are many. What Steam installed is told
+/// by Steam's version of it, with what the scan saw of the folder: on Windows a look at each
+/// file of 1,600 mods takes a quarter of a minute.
+fn files_stamp(m: &Installed, game: u64, game_version: &str, steam: &SteamsOwn) -> Stamp {
     let named =
         |names: &[&str], name: &std::ffi::OsStr| names.iter().any(|n| name.eq_ignore_ascii_case(n));
-    code_kept::Stamp {
-        stamp: FolderStamp::with_files(
-            mod_root,
+    let walked = || {
+        FolderStamp::with_files(
+            &m.path,
             |name| named(&[".git"], name),
             |name| named(&["textures", "sounds"], name),
-        ),
+        )
+    };
+    let told = steam
+        .version_of(&m.path)
+        .map(|v| FolderStamp::told((v.manifest, v.updated, m.created, &m.assemblies)));
+    Stamp {
+        stamp: told.unwrap_or_else(walked),
         game,
         version: game_version.to_string(),
     }
 }
 
-/// Nothing is read without the game's own code to hold it against. A mod is read again only
-/// once its files or the game changed since it was `kept`.
-pub fn read_code(mods: &mut [Installed], game: Option<&Game>, game_version: &str, kept: &CodeKept) {
+/// Nothing is read without the game's own code to hold it against.
+fn read_code(mods: &mut [Installed], game: Option<&Game>, game_version: &str) {
     let Some(game) = game else {
         return;
     };
     let has_code =
         |m: &Installed| (m.kinds.assemblies || m.kinds.defs) && m.source != Source::Official;
     mods.par_iter_mut().filter(|m| has_code(m)).for_each(|m| {
-        let stamp = game.stamp().map(|g| code_stamp(&m.path, g, game_version));
-        if let Some((code, made)) = stamp.as_ref().and_then(|s| kept.get(&m.path, s)) {
-            (m.code, m.kinds.made) = (code, made);
-            return;
-        }
         if m.kinds.assemblies {
             m.code = crate::rimworld::code::read(&m.path, game_version, game);
         }
@@ -293,12 +296,49 @@ pub fn read_code(mods: &mut [Installed], game: Option<&Game>, game_version: &str
             let may_load = loadfolders::every_folder(&m.path, game_version);
             m.kinds.made = made::read(&may_load, game);
         }
+    });
+}
+
+/// What each mod's files tell: its code, what it is made of, how much of it is sounds, and how
+/// much the game's own textures. A mod is read again only once its files or the game changed
+/// since it was `kept`.
+fn read_files(mods: &mut [Installed], game: Option<&Game>, paths: &Paths, kept: &CodeKept) {
+    let version = paths.game_version.as_deref().unwrap_or_default();
+    let steam = SteamsOwn::of(paths);
+    let textures = paths.game.as_deref().map(gametextures::stamp);
+    let now = game.and_then(Game::stamp).map(|code| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (code, textures).hash(&mut hasher);
+        hasher.finish()
+    });
+    let ours = |m: &Installed| m.source != Source::Official;
+    mods.par_iter_mut().filter(|m| ours(m)).for_each(|m| {
+        let stamp = now.map(|now| files_stamp(m, now, version, &steam));
+        if let Some(found) = stamp.as_ref().and_then(|s| kept.get(&m.path, s)) {
+            m.code = found.code;
+            m.kinds.made = found.made;
+            m.kinds.sounds = found.sounds;
+            m.kinds.retextured = found.retextured;
+            return;
+        }
+        let one = std::slice::from_mut(m);
+        read_code(one, game, version);
+        read_sounds(one, version);
+        if let Some(game) = &paths.game {
+            read_textures(one, game, version);
+        }
         if let Some(stamp) = stamp {
-            kept.put(&m.path, stamp, m.code.clone(), m.kinds.made);
+            let found = Found {
+                code: m.code.clone(),
+                made: m.kinds.made,
+                sounds: m.kinds.sounds,
+                retextured: m.kinds.retextured,
+            };
+            kept.put(&m.path, stamp, found);
         }
     });
-    if game.stamp().is_some() {
-        kept.keep_only(mods.iter().filter(|m| has_code(m)).map(|m| &*m.path));
+    if now.is_some() {
+        kept.keep_only(mods.iter().filter(|m| ours(m)).map(|m| &*m.path));
     }
 }
 
@@ -712,11 +752,7 @@ pub fn load(paths: &Paths, code: &CodeKept) -> Result<Library, Error> {
         || scan(&roots),
         || paths.game.as_deref().and_then(Game::find),
     );
-    read_code(&mut mods, game.as_ref(), version, code);
-    read_sounds(&mut mods, version);
-    if let Some(game) = &paths.game {
-        read_textures(&mut mods, game, version);
-    }
+    read_files(&mut mods, game.as_ref(), paths, code);
     let mut library = build(mods, &active, version);
     library.game_assemblies = game.as_ref().map(|g| g.ships().clone()).unwrap_or_default();
     Ok(library)
@@ -726,6 +762,7 @@ mod code_kept;
 mod copies;
 mod mod_id;
 pub use code_kept::CodeKept;
+use code_kept::{Found, Stamp};
 pub use copies::Copies;
 #[cfg(test)]
 mod real;

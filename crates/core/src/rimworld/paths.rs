@@ -81,8 +81,7 @@ impl Paths {
 
     /// `<library>/steamapps/workshop/appworkshop_294100.acf`, two folders above the items.
     pub fn steam_record(&self) -> Option<PathBuf> {
-        let workshop = self.workshop.as_ref()?.parent()?.parent()?;
-        Some(workshop.join(format!("appworkshop_{APP_ID}.acf")))
+        record_beside(self.workshop.as_ref()?)
     }
 
     pub fn roots(&self) -> Vec<ModRoot> {
@@ -115,6 +114,12 @@ impl Paths {
             roots
         })
     }
+}
+
+/// Steam's record of the items in `workshop`, a game's folder under `workshop/content`.
+pub fn record_beside(workshop: &Path) -> Option<PathBuf> {
+    let above = workshop.parent()?.parent()?;
+    Some(above.join(format!("appworkshop_{APP_ID}.acf")))
 }
 
 fn is_steams(folder: &Path) -> bool {

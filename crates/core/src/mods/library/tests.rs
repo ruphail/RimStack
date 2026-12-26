@@ -258,7 +258,7 @@ fn what_a_mod_is_made_of_is_read_only_where_it_has_no_code() {
         source: Source::Local,
     }]);
     let game = Game::read(&code("mscorlib")).unwrap();
-    read_code(&mut mods, Some(&game), "1.7", &CodeKept::default());
+    read_code(&mut mods, Some(&game), "1.7");
     let made: Vec<_> = mods
         .iter()
         .map(|m| (m.folder.as_str(), m.kinds.made.map(|made| made.pictures)))
@@ -300,13 +300,18 @@ fn a_mod_s_code_is_read_again_only_once_its_files_or_the_game_changed() {
     fs::write(&patches, &one).unwrap();
     let written = fs::metadata(&patches).unwrap().modified().unwrap();
     let file = dir.path().join("mod-code.json");
+    let paths = Paths {
+        game: Some(game_dir.clone()),
+        game_version: Some("1.7".into()),
+        ..Paths::default()
+    };
     let patched = |game: &Game| {
         let kept = CodeKept::read(&file);
         let mut found = scan(&[ModRoot {
             path: mods.clone(),
             source: Source::Local,
         }]);
-        read_code(&mut found, Some(game), "1.7", &kept);
+        read_files(&mut found, Some(game), &paths, &kept);
         if kept.is_changed() {
             kept.write(&file).unwrap();
         }
@@ -330,6 +335,132 @@ fn a_mod_s_code_is_read_again_only_once_its_files_or_the_game_changed() {
     assert_eq!(patched(&updated), Some(2));
     rewrite(&one, written + std::time::Duration::from_secs(5));
     assert_eq!(patched(&updated), Some(1));
+}
+
+/// A copy of the game outside Steam, and Steam's Workshop folder with one mod in it, "100",
+/// which the Mods folder of that copy links to.
+fn linked_to_steam(dir: &Path) -> Paths {
+    let mut b = crate::rimworld::dotnet::build::Builder::new();
+    b.type_def("Verse", "Pawn", 0);
+    let game = dir.join("game");
+    let mods = game.join("Mods");
+    let workshop = dir.join("steamapps").join("workshop");
+    let content = workshop.join("content").join("294100");
+    add_mod(&content, "100", &about("theirs", "theirs", &[]), &[]);
+    fs::create_dir_all(&mods).unwrap();
+    fs::write(game.join("Assembly-CSharp.dll"), b.finish()).unwrap();
+    crate::base::links::make(&content.join("100"), &mods.join("100")).unwrap();
+    Paths {
+        game: Some(game),
+        steam_workshop: Some(content),
+        game_version: Some("1.7".into()),
+        ..Paths::default()
+    }
+}
+
+/// Every mod with what its files tell, and whether any was read rather than kept.
+fn read_or_kept(paths: &Paths, file: &Path) -> (Vec<Installed>, bool) {
+    let kept = CodeKept::read(file);
+    let mut found = scan(&paths.roots());
+    let game = Game::find(paths.game.as_ref().unwrap());
+    read_files(&mut found, game.as_ref(), paths, &kept);
+    let read = kept.is_changed();
+    if read {
+        kept.write(file).unwrap();
+    }
+    (found, read)
+}
+
+#[test]
+fn what_steam_installed_is_read_again_only_once_its_version_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = linked_to_steam(dir.path());
+    let mods = paths.local_mods().unwrap();
+    add_mod(&mods, "own", &about("own", "own", &[]), &[]);
+    let installed = |updated: u64| {
+        let record = format!(
+            r#""AppWorkshop" {{ "WorkshopItemsInstalled" {{
+                "100" {{ "timeupdated" "{updated}" "manifest" "{updated}" }}
+            }} }}"#
+        );
+        let file = "steamapps/workshop/appworkshop_294100.acf";
+        fs::write(dir.path().join(file), record).unwrap();
+    };
+    let add_sound = |name: &str, later: u64| {
+        for folder in ["100", "own"] {
+            let sounds = mods.join(folder).join("Sounds");
+            fs::create_dir_all(&sounds).unwrap();
+            fs::write(sounds.join(name), "").unwrap();
+            crate::base::stamp::touch_dir(&sounds, later);
+        }
+    };
+    let file = dir.path().join("mod-code.json");
+    let sounds = || {
+        let (found, read) = read_or_kept(&paths, &file);
+        let of = |folder: &str| found.iter().find(|m| m.folder == folder).unwrap();
+        (of("100").kinds.sounds, of("own").kinds.sounds, read)
+    };
+    installed(1);
+    add_sound("a.ogg", 100);
+    assert_eq!(sounds(), (1, 1, true));
+    assert_eq!(sounds(), (1, 1, false));
+    add_sound("b.ogg", 200);
+    assert_eq!(sounds(), (1, 2, true));
+    installed(2);
+    assert_eq!(sounds(), (2, 2, true));
+    add_dll(&mods, "100/Assemblies/New.dll");
+    add_sound("c.ogg", 300);
+    assert_eq!(sounds(), (3, 3, true));
+    assert_eq!(sounds(), (3, 3, false));
+}
+
+#[test]
+fn what_is_kept_of_a_mod_is_all_that_was_read_until_the_game_s_textures_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = linked_to_steam(dir.path());
+    let mods = paths.local_mods().unwrap();
+    let pack = |names: &[&str]| {
+        let held: Vec<(&str, &[u8])> = names.iter().map(|name| (*name, &b""[..])).collect();
+        let pack = paths.game.as_ref().unwrap().join("Assets.zip");
+        fs::write(pack, crate::base::zips::zip_holding(&held)).unwrap();
+    };
+    pack(&["Resources/Textures/A.png.dds"]);
+    for (folder, file) in [
+        ("defs", "Defs/a.xml"),
+        ("pictures", "Textures/A.png"),
+        ("songs", "Sounds/a.ogg"),
+    ] {
+        add_mod(&mods, folder, &about(folder, folder, &[]), &[]);
+        let file = mods.join(folder).join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "<Defs/>").unwrap();
+    }
+    let file = dir.path().join("mod-code.json");
+    let (first, read) = read_or_kept(&paths, &file);
+    assert!(read);
+    let told: Vec<_> = first
+        .iter()
+        .map(|m| {
+            let kinds = m.kinds;
+            let made = kinds.made.is_some();
+            (m.folder.as_str(), made, kinds.retextured, kinds.sounds)
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("100", false, 0, 0),
+            ("defs", true, 0, 0),
+            ("pictures", false, 1, 0),
+            ("songs", false, 0, 1),
+        ]
+    );
+    assert_eq!(read_or_kept(&paths, &file), (first, false));
+    pack(&["Resources/Textures/Another.png.dds"]);
+    let (now, read) = read_or_kept(&paths, &file);
+    assert!(read);
+    let pictures = now.iter().find(|m| m.folder == "pictures").unwrap();
+    assert_eq!(pictures.kinds.retextured, 0);
 }
 
 #[test]
