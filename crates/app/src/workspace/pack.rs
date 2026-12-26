@@ -398,6 +398,8 @@ impl App {
             }
         }
         kept.write(&file)?;
+        // Nothing is left to download of them, though Steam may still bring the others.
+        self.forget_listed(&came);
         let mut proposals = plan::plan(&Looked {
             now: &kept.pack,
             fresh: &kept.fresh,
@@ -585,7 +587,7 @@ impl App {
         }
         kept.write(&file)?;
         if !applied.to_download.is_empty() {
-            self.add_wanted_to_list(&applied.to_download);
+            self.add_pack_to_list(&applied.to_download);
         }
         for id in &dropped {
             self.remove_from_list(id);
@@ -750,20 +752,22 @@ impl App {
             listed.as_ref(),
             SystemTime::now(),
         );
-        let mut made = 0;
+        let mut made = Vec::new();
         for (id, outcome) in linked {
             match outcome {
-                Ok(()) => made += 1,
+                Ok(()) => made.push(id),
                 Err(problem) => rimstack_core::problem!("modpack link for {id}: {problem}"),
             }
         }
-        if made > 0 {
+        if !made.is_empty() {
             rimstack_core::note!(
-                "modpack linked {made} from Steam's Workshop folder into the game's Mods folder"
+                "modpack linked {} from Steam's Workshop folder into the game's Mods folder ({})",
+                made.len(),
+                made.join(",")
             );
             self.rescan_soon();
         }
-        made
+        made.len()
     }
 }
 
@@ -1148,6 +1152,36 @@ mod tests {
             &gone
         ));
         assert!(!app.sync_mod_links("at start"), "in step, nothing changes");
+    }
+
+    /// What Steam downloaded while RimStack was closed is linked before the mods are read, by
+    /// whoever asks for them first, and only in the program that asked for it.
+    #[cfg(unix)]
+    #[test]
+    fn a_mod_steam_downloaded_while_rimstack_was_closed_is_in_the_first_reading() {
+        const ONE: &str = "3100000023";
+        let first_reading = |linked_first: bool| {
+            let (_tmp, app, content, copy) = outside_steam(&[(ONE, 1, 0)]);
+            about(&content.join(ONE), "ann.one", "One");
+            let link = copy.join("Mods").join(ONE);
+            if linked_first {
+                app.order_before_reading();
+            }
+            let reads = || {
+                let (app, link) = (app.clone(), link.clone());
+                std::thread::spawn(move || {
+                    let loaded = app.library();
+                    let (library, _) = loaded.as_ref().as_ref().unwrap();
+                    library.installed.iter().any(|m| m.path == link)
+                })
+            };
+            let readers: Vec<_> = (0..4).map(|_| reads()).collect();
+            drop(app.session());
+            let held = readers.into_iter().map(|reader| reader.join().unwrap());
+            (held.collect::<Vec<bool>>(), link.exists())
+        };
+        assert_eq!(first_reading(true), (vec![true; 4], true));
+        assert_eq!(first_reading(false), (vec![false; 4], false));
     }
 
     /// A pack mod chosen at Apply that Steam has downloaded since is linked into the copy's
@@ -1830,6 +1864,9 @@ mod tests {
         app.apply_pack(&look, &set(&[NOT_INSTALLED])).unwrap();
         let look = app.look_at_pack(From::Kept).unwrap();
         assert!(look.arrived.is_empty());
+        let listed = app.list_shown();
+        assert_eq!((listed.count, &*listed.rows[0].id), (1, NOT_INSTALLED));
+        assert_eq!(listed.rows[0].reason, rimstack_core::say!("Modpack"));
         // SteamCMD, or Steam and a link, puts it in the game's Mods folder.
         let folder = tmp.path().join("game/Mods").join(NOT_INSTALLED);
         about(&folder, "Late.Arrival", "Not Yet Here");
@@ -1842,6 +1879,7 @@ mod tests {
                 .all(|p| p.workshop_id != NOT_INSTALLED),
             "it is on its way into the list, not asked again"
         );
+        assert!(app.listed_ids().is_empty(), "nothing is left to download");
         // Told once: were it then taken out again by Undo, it would be proposed, not forced.
         let look = app.look_at_pack(From::Kept).unwrap();
         assert!(look.arrived.is_empty());

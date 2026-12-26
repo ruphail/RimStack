@@ -81,6 +81,8 @@ pub(super) struct PackCard {
     /// Following the pack: the mods the last change activated and deactivated, until the
     /// Mods view says it was saved.
     followed: Option<(usize, usize)>,
+    /// How many the line that says what was saved counts, for as long as the card shows it.
+    saved: (usize, usize),
     /// Following the pack waits, and for what: the game to be closed, or the list to be back.
     held: Option<Sentence>,
     /// Steam is being asked for the mods chosen, and brings them.
@@ -130,6 +132,7 @@ impl PackCard {
             watching: false,
             linking: false,
             followed: None,
+            saved: (0, 0),
             held: None,
             subscribing: false,
             unsubscribing: false,
@@ -279,7 +282,10 @@ impl Downloads {
             true => self.follow_pack(arrived, cx),
             false => self.pack.held = None,
         }
-        self.ask_for_missing(cx);
+        // Following the pack may be about to choose more: one visit then brings them all.
+        if !self.pack.busy {
+            self.ask_for_missing(cx);
+        }
     }
 
     /// The pack is followed by itself.
@@ -349,6 +355,7 @@ impl Downloads {
                     }
                     Err(e) => downloads.pack.said.push(e.sentence().clone()),
                 }
+                downloads.ask_for_missing(cx);
                 if let Some(from) = downloads.pack.again.take() {
                     downloads.check_pack(from, cx);
                 }
@@ -418,16 +425,22 @@ impl Downloads {
                 on,
                 off
             );
-            let saved = say!(
-                "Followed by itself and saved: {} activated, {} deactivated.",
-                on,
-                off
-            );
-            let said = &mut self.pack.said;
-            match said.iter().position(|line| *line == unsaved) {
-                Some(at) => said[at] = saved,
-                None => said.push(saved),
-            }
+            let saved = |(on, off): (usize, usize)| {
+                say!(
+                    "Followed by itself and saved: {} activated, {} deactivated.",
+                    on,
+                    off
+                )
+            };
+            // Steam brings one mod after another: a single line counts them.
+            let pack = &mut self.pack;
+            let told = [saved(pack.saved), unsaved];
+            pack.saved = match pack.said.contains(&told[0]) {
+                true => (pack.saved.0 + on, pack.saved.1 + off),
+                false => (on, off),
+            };
+            pack.said.retain(|line| !told.contains(line));
+            pack.said.push(saved(pack.saved));
         }
         self.check_pack(From::Kept, cx);
         cx.notify();

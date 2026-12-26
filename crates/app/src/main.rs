@@ -225,11 +225,11 @@ fn main() -> std::process::ExitCode {
     // Before the mods are read: their problems are put in words as they are.
     words::show_in(words::Words::of(&app.speak()));
     if !std::env::args().any(|a| a == "--demo" || a == "--selftest") {
+        // The window asks for the mods as soon as it is there: it waits for this too.
+        app.order_before_reading();
         let early = app.clone();
         jobs::spawn("early read", move || {
-            // Before the mods are read: what Steam downloaded since the last start is there.
-            early.sync_mod_links("at start");
-            early.settle_downloads();
+            early.put_mods_in_order();
             early.community();
             early.library();
         });

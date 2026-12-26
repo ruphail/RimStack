@@ -171,6 +171,9 @@ pub struct App {
     records_waiting: Arc<Mutex<std::collections::VecDeque<Write>>>,
     records_writes: crate::jobs::Single<()>,
     bus: Arc<crate::changes::Bus>,
+    /// The mods are first read once the Mods folder is in order: see `order_before_reading`.
+    orders_first: AtomicBool,
+    ordered: std::sync::Once,
     #[cfg(test)]
     pub(crate) steam_stand_in: Mutex<Option<fetch::StandIn>>,
 }
@@ -267,6 +270,8 @@ impl App {
             records_waiting: Arc::default(),
             records_writes: crate::jobs::Single::default(),
             bus: Arc::default(),
+            orders_first: AtomicBool::new(false),
+            ordered: std::sync::Once::new(),
             #[cfg(test)]
             steam_stand_in: Mutex::default(),
         }
@@ -496,7 +501,10 @@ impl App {
 
     pub fn session(&self) -> MutexGuard<'_, Session> {
         self.session
-            .get_or_init(|| Mutex::new(Session::new(self.install().on_disk())))
+            .get_or_init(|| {
+                self.put_mods_in_order();
+                Mutex::new(Session::new(self.install().on_disk()))
+            })
             .held()
     }
 
@@ -506,7 +514,27 @@ impl App {
     }
 
     pub fn library(&self) -> Arc<Loaded> {
+        self.put_mods_in_order();
         self.install().library()
+    }
+
+    /// From here on the mods are first read once `put_mods_in_order` is done, whoever asks for
+    /// them. For the program itself: what only looks at an install changes nothing in it.
+    pub fn order_before_reading(&self) {
+        self.orders_first.store(true, Ordering::Relaxed);
+    }
+
+    /// Once, and only after `order_before_reading`: what Steam downloaded since the last start is
+    /// linked into the Mods folder of a copy played outside Steam, and what a crash left of a
+    /// download is settled, so that the first reading finds both. Whoever else asks for the mods
+    /// meanwhile waits for it. Slow.
+    pub fn put_mods_in_order(&self) {
+        if self.orders_first.load(Ordering::Relaxed) {
+            self.ordered.call_once(|| {
+                self.sync_mod_links("at start");
+                self.settle_downloads();
+            });
+        }
     }
 
     /// The mods as read, `None` while the first reading runs, never waiting on it.

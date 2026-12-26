@@ -191,6 +191,7 @@ impl App {
                 size_said: row.size.map(sizes::of_bytes),
                 reason: match &row.why {
                     Why::Added => say!("Added by you"),
+                    Why::Pack => say!("Modpack"),
                     Why::Missing => say!("Missing from your list"),
                     Why::NeededBy(by) => say!("Needed by {}", titled(by)),
                 },
@@ -299,9 +300,17 @@ impl App {
     }
 
     pub fn add_wanted_to_list(&self, wanted: &[(String, String)]) {
+        self.add_all_to_list(wanted, Why::Added);
+    }
+
+    pub fn add_pack_to_list(&self, wanted: &[(String, String)]) {
+        self.add_all_to_list(wanted, Why::Pack);
+    }
+
+    fn add_all_to_list(&self, wanted: &[(String, String)], why: Why) {
         self.change_list(|list| {
             for (id, title) in wanted {
-                list.add(Row::new(id, title, Why::Added));
+                list.add(Row::new(id, title, why.clone()));
             }
         });
     }

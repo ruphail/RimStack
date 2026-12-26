@@ -1,5 +1,5 @@
 //! Kept in `downloadList.json`, a JSON array in the order added, one object per mod:
-//! `{"id", "title", "size": bytes|null, "why": "added"|"missing"|"needed:<Workshop id>", "failed": <Sentence::to_kept>|null}`.
+//! `{"id", "title", "size": bytes|null, "why": "added"|"pack"|"missing"|"needed:<Workshop id>", "failed": <Sentence::to_kept>|null}`.
 
 use crate::base::error::Error;
 use crate::base::sentence::Sentence;
@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Why {
     Added,
+    /// The modpack followed holds it.
+    Pack,
     NeededBy(String),
     Missing,
 }
@@ -36,6 +38,7 @@ impl Row {
     fn to_value(&self) -> Value {
         let why = match &self.why {
             Why::Added => "added".to_string(),
+            Why::Pack => "pack".to_string(),
             Why::Missing => "missing".to_string(),
             Why::NeededBy(id) => format!("needed:{id}"),
         };
@@ -53,6 +56,7 @@ impl Row {
         let id = text("id").filter(|id| !id.is_empty())?;
         let why = match text("why").as_deref() {
             Some("missing") => Why::Missing,
+            Some("pack") => Why::Pack,
             Some(other) => other
                 .strip_prefix("needed:")
                 .map_or(Why::Added, |by| Why::NeededBy(by.to_string())),
@@ -163,11 +167,12 @@ mod tests {
         list.add(Row::new("100", "Alpha", Why::Added));
         list.add(Row::new("200", "Beta", Why::NeededBy("100".into())));
         list.add(Row::new("300", "Gamma", Why::Missing));
+        list.add(Row::new("400", "Delta", Why::Pack));
         list.set_size("200", 4096);
         list.mark_failed("300", said!("the download failed: {}", "offline"));
         list.write(&file).unwrap();
         assert_eq!(DownloadList::read(&file), list);
-        assert_eq!(list.ids(), ["100", "200", "300"]);
+        assert_eq!(list.ids(), ["100", "200", "300", "400"]);
     }
 
     #[test]

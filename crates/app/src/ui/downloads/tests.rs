@@ -689,6 +689,58 @@ fn a_mod_on_its_way_from_steam_asks_nothing_of_the_player() {
     assert!(said.is_empty() && applies, "{said:?}");
 }
 
+/// One mod waited for Steam already, and one is new in the pack: one visit asks for both. Each
+/// leaves the download list as it comes, and a single line counts what was saved.
+#[cfg(target_os = "linux")]
+#[test]
+fn mods_that_come_one_after_the_other_are_asked_for_at_once_and_counted_in_one_line() {
+    const SECOND: &str = "3100000010";
+    const ONE_SAVED: &str = "Followed by itself and saved: 1 activated, 0 deactivated.";
+    const BOTH_SAVED: &str = "Followed by itself and saved: 2 activated, 0 deactivated.";
+    let (tmp, mut cx, _shell, downloads) = followed_with_steam(true, |kept, app| {
+        kept.pack.members.insert(SECOND.into(), "Core".into());
+        kept.fresh.insert(MISSING.to_string());
+        kept.fresh.insert(SECOND.to_string());
+        kept.awaited.insert(MISSING.to_string());
+        app.add_pack_to_list(&[(MISSING.to_string(), "Not Yet Here".to_string())]);
+    });
+    let asked = asked_by_now(&mut cx, &downloads);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let both = |line: &String| line.contains(MISSING) && line.contains(SECOND);
+    assert!(asked.iter().all(both), "{asked:?}");
+    let listed = |cx: &mut HeadlessAppContext, id: &str| {
+        let ids = cx.update(|cx| crate::ui::app(cx).listed_ids());
+        ids.iter().any(|listed| listed == id)
+    };
+    assert!(listed(&mut cx, MISSING) && listed(&mut cx, SECOND));
+
+    let comes = |cx: &mut HeadlessAppContext, id: &str, package: &str| {
+        let folder = tmp.path().join("fx/game/Mods").join(id).join("About");
+        std::fs::create_dir_all(&folder).unwrap();
+        let about = format!(
+            "<ModMetaData><packageId>{package}</packageId><name>{package}</name><supportedVersions><li>1.6</li></supportedVersions></ModMetaData>"
+        );
+        std::fs::write(folder.join("About.xml"), about).unwrap();
+        cx.update(|cx| crate::ui::app(cx).rescan_soon());
+    };
+    let counted = |cx: &gpui::App| -> Vec<String> {
+        let (said, _) = downloads.read(cx).pack_said();
+        let of_saves = |line: &String| line.starts_with("Followed by itself and saved");
+        said.into_iter().filter(of_saves).collect()
+    };
+    comes(&mut cx, MISSING, "Late.Arrival");
+    wait(&mut cx, "the first did not join the list", &|cx| {
+        counted(cx) == [ONE_SAVED]
+    });
+    assert!(!listed(&mut cx, MISSING), "nothing is left to download");
+    assert!(listed(&mut cx, SECOND));
+    comes(&mut cx, SECOND, "Later.Arrival");
+    wait(&mut cx, "the second did not join the list", &|cx| {
+        counted(cx) == [BOTH_SAVED]
+    });
+    assert!(!listed(&mut cx, SECOND));
+}
+
 /// What Apply asks of Steam is not asked again by the pack followed by itself a minute later.
 #[cfg(target_os = "linux")]
 #[test]
