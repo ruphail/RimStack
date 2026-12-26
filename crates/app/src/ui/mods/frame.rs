@@ -1,9 +1,13 @@
-use super::{FocusFilter, Mods, Redo, Save, Undo, pane_widths};
+use super::{FocusFilter, Mods, Redo, Save, Undo};
 use crate::ui::theme::{self, Theme};
+use crate::ui::widgets::label;
+use crate::words::put;
 use gpui::{
     Context, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window,
-    div, prelude::FluentBuilder, px,
+    div, prelude::FluentBuilder,
 };
+
+use rimstack_core::say_n;
 
 impl Focusable for Mods {
     fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
@@ -21,23 +25,12 @@ impl Render for Mods {
             let focus = self.active_list.read(cx).focus_handle();
             window.focus(&focus, cx);
         }
-        let handle = || {
-            div()
-                .flex()
-                .flex_none()
-                .justify_center()
-                .w(theme::HANDLE)
-                .h_full()
-                .child(div().w(px(1.)).h_full().bg(theme.colours.edge))
-        };
-        let (_, _, details_width) =
-            pane_widths(&theme, window.viewport_size().width, self.panes_wanted());
         let bulk = self.bulk_bar(&theme, cx);
+        let unsubscribing = self.reads.unsubscribing;
         let unread = self.unread(&theme, cx);
         let is_unread = unread.is_some();
         self.hints.anchors.forget_drawn();
-        let panes =
-            (self.comparing.is_none() && !is_unread).then(|| self.panes(&theme, window, cx));
+        let panes = (!is_unread).then(|| self.panes(&theme, window, cx));
         let hint = match panes.is_some() {
             true => self.hint(&theme, window, cx),
             false => None,
@@ -56,7 +49,7 @@ impl Render for Mods {
                 window.focus(&field.focus_handle(cx), cx);
             }))
             .on_key_down(cx.listener(|mods, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key != "escape" || mods.comparing.is_some() {
+                if event.keystroke.key != "escape" {
                     return;
                 }
                 if mods.layout.drawer_open {
@@ -77,27 +70,23 @@ impl Render for Mods {
                     mods.save(None, cx);
                 }
             }))
-            .when_some(self.comparing.clone(), |d, view| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .child(div().flex_1().min_w_0().h_full().child(view))
-                        .child(handle())
-                        .child(
-                            div()
-                                .w(details_width)
-                                .flex_none()
-                                .h_full()
-                                .child(crate::ui::cached(self.details_view.clone())),
-                        ),
-                )
-            })
             .when_some(unread, |d, unread| d.child(unread))
-            .when(self.comparing.is_none() && !is_unread, |d| {
-                d.children(panes)
+            .when(!is_unread, |d| d.children(panes))
+            .when(unsubscribing > 0, |d| {
+                d.child(
+                    label(
+                        &theme,
+                        theme.small(),
+                        theme.colours.ink2,
+                        put(&say_n!(
+                            unsubscribing,
+                            "Unsubscribing from {} mod…",
+                            "Unsubscribing from {} mods…"
+                        )),
+                    )
+                    .px(theme::GAP)
+                    .py(theme::GAP_TINY),
+                )
             })
             .child(bulk)
             .children(hint)

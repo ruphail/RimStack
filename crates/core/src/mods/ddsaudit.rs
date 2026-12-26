@@ -22,7 +22,7 @@ fn dx10_format(header: &[u8]) -> Result<u32, Sentence> {
     header
         .get(128..132)
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .ok_or_else(|| say!("cut short inside its header"))
+        .ok_or_else(|| say!("incomplete DDS header"))
 }
 
 /// `None` for one that is not block-compressed, or not known.
@@ -36,7 +36,7 @@ fn block_bytes(header: &[u8], engine: Engine) -> Result<Option<u64>, Sentence> {
     }
     let refused = |other: &[u8]| {
         say!(
-            "format {} is not one the game reads",
+            "unsupported texture format {}",
             String::from_utf8_lossy(other)
         )
     };
@@ -45,7 +45,7 @@ fn block_bytes(header: &[u8], engine: Engine) -> Result<Option<u64>, Sentence> {
             b"DXT1" => Ok(Some(8)),
             b"DXT5" => Ok(Some(16)),
             b"DX10" if BC7.contains(&dx10_format(header)?) => Ok(Some(16)),
-            b"DX10" => Err(say!("not BC7, which the game reads every DX10 file as")),
+            b"DX10" => Err(say!("RimWorld expects BC7 in DX10 files")),
             other => Err(refused(other)),
         };
     }
@@ -71,11 +71,11 @@ pub fn problem(start: &[u8], length: u64, engine: Engine) -> Option<Sentence> {
     let word =
         |at: usize| u32::from_le_bytes([start[at], start[at + 1], start[at + 2], start[at + 3]]);
     if engine == Engine::Waylith && (word(4) != 124 || word(76) != 32) {
-        return Some(say!("a DDS header the game does not read"));
+        return Some(say!("unsupported DDS header"));
     }
     let (high, wide) = (u64::from(word(12)), u64::from(word(16)));
     if high == 0 || wide == 0 {
-        return Some(say!("says it has no size"));
+        return Some(say!("reports zero size"));
     }
     let block = match block_bytes(start, engine) {
         Ok(block) => block?,
@@ -83,14 +83,14 @@ pub fn problem(start: &[u8], length: u64, engine: Engine) -> Option<Sentence> {
     };
     if high % 4 != 0 || wide % 4 != 0 {
         return Some(say!(
-            "{}×{} is not a multiple of four, as its compression needs",
+            "Invalid size {}×{}. Compression requires multiples of four for width and height.",
             wide,
             high
         ));
     }
     let header = if &start[84..88] == b"DX10" { 148 } else { 128 };
     let first = (wide / 4) * (high / 4) * block;
-    (length < header + first).then(|| say!("cut short: less than its first picture"))
+    (length < header + first).then(|| say!("incomplete first image"))
 }
 
 /// `loaded`: the mod's folders the game reads, for the textures its `Assets.zip` hides.
@@ -150,13 +150,13 @@ mod tests {
             problem(&good, 128 + 31, Engine::Unity)
                 .unwrap()
                 .to_string()
-                .contains("cut short")
+                .contains("incomplete")
         );
         assert!(
             problem(&header(10, 8, b"DXT5"), 9999, Engine::Unity)
                 .unwrap()
                 .to_string()
-                .contains("multiple of four")
+                .contains("multiples of four")
         );
         assert!(
             problem(&header(8, 8, b"PVRT"), 9999, Engine::Unity)
@@ -168,7 +168,7 @@ mod tests {
             problem(&header(0, 8, b"DXT1"), 9999, Engine::Unity)
                 .unwrap()
                 .to_string()
-                .contains("no size")
+                .contains("zero size")
         );
         assert_eq!(
             problem(b"PNG....", 7, Engine::Unity)

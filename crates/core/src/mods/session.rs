@@ -17,11 +17,16 @@ pub struct Changes<'a> {
     pub moved: Vec<&'a str>,
     pub activated: Vec<&'a str>,
     pub deactivated: Vec<&'a str>,
+    /// How many the saved list has a second time.
+    pub repeated: usize,
 }
 
 impl Changes<'_> {
     pub fn is_empty(&self) -> bool {
-        self.moved.is_empty() && self.activated.is_empty() && self.deactivated.is_empty()
+        self.moved.is_empty()
+            && self.activated.is_empty()
+            && self.deactivated.is_empty()
+            && self.repeated == 0
     }
 
     pub fn said(&self) -> Sentence {
@@ -35,16 +40,29 @@ impl Changes<'_> {
                 self.deactivated.len(),
                 say!("{} deactivated", self.deactivated.len()),
             ),
+            (self.repeated, say!("{} listed twice", self.repeated)),
         ];
         let said = parts.into_iter().filter(|(n, _)| *n > 0);
         Sentence::listed(said.map(|(_, said)| said).collect())
     }
 }
 
+/// The game loads a mod once for each time its list has it: the first place is kept. An empty
+/// one is a folder that is no readable mod, and there may be several.
+fn once_each<S: AsRef<str>>(mut list: Vec<S>) -> Vec<S> {
+    let mut met = std::collections::HashSet::new();
+    list.retain(|id| {
+        let id = id.as_ref();
+        id.is_empty() || met.insert(crate::rimworld::id::fold(id))
+    });
+    list
+}
+
 impl Session {
+    /// A list with an id twice is not as saved until it is saved again.
     pub fn new(saved: Vec<String>) -> Self {
         Self {
-            steps: vec![saved.clone()],
+            steps: vec![once_each(saved.clone())],
             saved,
             at: 0,
         }
@@ -68,6 +86,7 @@ impl Session {
 
     /// The same list as now is not a step; a new step drops whatever could have been redone.
     pub fn record(&mut self, list: Vec<String>) {
+        let list = once_each(list);
         if list == self.current() {
             return;
         }
@@ -102,20 +121,21 @@ impl Session {
     pub fn changes(&self) -> Changes<'_> {
         use std::collections::HashMap;
         let now = self.current();
-        let before: HashMap<&str, usize> = self.saved.iter().map(String::as_str).zip(0..).collect();
+        let once: Vec<&str> = once_each(self.saved.iter().map(String::as_str).collect());
+        let before: HashMap<&str, usize> = once.iter().copied().zip(0..).collect();
         let here: std::collections::HashSet<&str> = now.iter().map(String::as_str).collect();
         let (kept, activated): (Vec<&str>, Vec<&str>) = now
             .iter()
             .map(String::as_str)
             .partition(|id| before.contains_key(id));
-        let deactivated = self.saved.iter().map(String::as_str);
         let places: Vec<usize> = kept.iter().map(|id| before[id]).collect();
         let moved = kept.iter().zip(crate::mods::sort::moved(&places));
         let moved = moved.filter(|(_, moved)| *moved);
         Changes {
             moved: moved.map(|(id, _)| *id).collect(),
             activated,
-            deactivated: deactivated.filter(|id| !here.contains(id)).collect(),
+            repeated: self.saved.len() - once.len(),
+            deactivated: once.into_iter().filter(|id| !here.contains(id)).collect(),
         }
     }
 
@@ -130,6 +150,19 @@ mod tests {
 
     fn ids(names: &[&str]) -> Vec<String> {
         names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn an_id_written_twice_is_kept_once_and_waits_to_be_saved() {
+        let twice = ids(&["a", "B", "", "c", "b", ""]);
+        let mut s = Session::new(twice.clone());
+        assert_eq!(s.current(), ids(&["a", "B", "", "c", ""]));
+        assert_eq!(s.saved(), twice);
+        assert!(s.is_dirty() && !s.can_undo());
+        s.record(ids(&["a", "c", "A"]));
+        assert_eq!(s.current(), ids(&["a", "c"]));
+        let s = Session::new(ids(&["a", "B", "c", "b"]));
+        assert_eq!(s.changes().said().to_string(), "1 listed twice");
     }
 
     #[test]

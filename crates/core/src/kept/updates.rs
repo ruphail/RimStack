@@ -18,6 +18,8 @@ pub struct LastCheck {
     /// Asked and not answered: unlisted by their authors, which Steam answers only to a login.
     pub unanswered: BTreeSet<String>,
     pub checkouts: BTreeMap<String, Remote>,
+    /// The address of each Workshop picture kept for a mod without one, by Workshop id.
+    pub pictures: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,18 +35,24 @@ pub struct Remote {
 }
 
 impl LastCheck {
-    pub fn answered(&mut self, asked: &[String], now: &[Details], at: u64) {
+    /// `unasked`: ids whose ask failed, which keep what the check before said of them.
+    pub fn answered(&mut self, asked: &[String], now: &[Details], unasked: &[String], at: u64) {
+        let unasked: BTreeSet<&String> = unasked.iter().collect();
         self.checked = Some(at);
-        self.asked = Some(asked.len() as u64);
-        self.now = now.iter().map(|d| (d.id.clone(), d.updated)).collect();
-        self.manifests = now
-            .iter()
-            .filter(|d| d.manifest != 0)
-            .map(|d| (d.id.clone(), d.manifest))
-            .collect();
+        self.asked = Some((asked.len() + unasked.len()) as u64);
+        self.now.retain(|id, _| unasked.contains(id));
+        self.now
+            .extend(now.iter().map(|d| (d.id.clone(), d.updated)));
+        self.manifests.retain(|id, _| unasked.contains(id));
+        self.manifests.extend(
+            now.iter()
+                .filter(|d| d.manifest != 0)
+                .map(|d| (d.id.clone(), d.manifest)),
+        );
         let answered: BTreeSet<&String> = now.iter().map(|d| &d.id).collect();
+        self.unanswered.retain(|id| unasked.contains(id));
         let unanswered = asked.iter().filter(|id| !answered.contains(id));
-        self.unanswered = unanswered.cloned().collect();
+        self.unanswered.extend(unanswered.cloned());
     }
 
     pub fn offered(&self) -> HashMap<String, Version> {
@@ -122,6 +130,7 @@ mod tests {
                     },
                 ),
             ]),
+            pictures: BTreeMap::from([("100".to_string(), "https://x/p".to_string())]),
         };
         check.write(&file).unwrap();
         assert_eq!(LastCheck::read(&file), check);
@@ -154,7 +163,7 @@ mod tests {
         };
         let asked = ["1".to_string(), "2".to_string(), "3".to_string()];
         let mut check = LastCheck::default();
-        check.answered(&asked, &[details("1", 11), details("2", 0)], 99);
+        check.answered(&asked, &[details("1", 11), details("2", 0)], &[], 99);
         assert_eq!((check.checked, check.asked), (Some(99), Some(3)));
         let offered = check.offered();
         assert_eq!(
@@ -166,6 +175,22 @@ mod tests {
         );
         assert_eq!(offered["2"].manifest, 0);
         assert_eq!(check.unanswered, BTreeSet::from(["3".to_string()]));
+    }
+
+    #[test]
+    fn ids_whose_ask_failed_keep_what_the_check_before_said() {
+        let details = |id: &str, updated| Details {
+            id: id.to_string(),
+            updated,
+            ..Details::default()
+        };
+        let mut check = LastCheck::default();
+        let all = ["1".to_string(), "2".to_string()];
+        check.answered(&all, &[details("1", 5), details("2", 5)], &[], 10);
+        check.answered(&all[..1], &[details("1", 7)], &all[1..], 20);
+        assert_eq!(check.now["1"], 7);
+        assert_eq!(check.now["2"], 5);
+        assert_eq!(check.asked, Some(2));
     }
 
     #[test]

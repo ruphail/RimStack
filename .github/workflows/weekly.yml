@@ -24,6 +24,33 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
+  crates:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Crates with a newer version
+        run: |
+          python3 -I tools/crates-behind.py > now.md
+          issue=$(gh issue list --state open --label dependencies --limit 200 --json number,title \
+            --jq 'map(select(.title == env.TITLE))[0].number // empty')
+          if [ ! -s now.md ]; then
+            [ -z "$issue" ] || gh issue close "$issue"
+          elif [ -z "$issue" ]; then
+            gh issue create --title "$TITLE" --label dependencies --body-file now.md
+          else
+            gh issue view "$issue" --json body --jq .body > before.md
+            # An edited issue notifies no one; a comment does.
+            grep '^- ' now.md | grep -vxFf before.md > new.md || true
+            gh issue edit "$issue" --body-file now.md
+            [ ! -s new.md ] || gh issue comment "$issue" --body-file new.md
+          fi
+
   versions:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
@@ -33,12 +60,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - id: moved
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          {
-            echo "said<<END"
-            python3 -I tools/ci-versions.py
-            echo "END"
-          } >> "$GITHUB_OUTPUT"
+          said=$(python3 -I tools/ci-versions.py)
+          printf 'said<<END\n%s\nEND\n' "$said" >> "$GITHUB_OUTPUT"
       - uses: peter-evans/create-pull-request@v8
         with:
           token: ${{ secrets.CI_BOT_TOKEN || github.token }}

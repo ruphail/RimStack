@@ -67,7 +67,7 @@ pub fn file_in(data_dir: &Path) -> std::path::PathBuf {
 
 /// A download that does not parse never replaces the file at `to`.
 pub fn download(to: &Path) -> Result<HashMap<String, Replacement>, Error> {
-    let agent = crate::base::web::agent(60);
+    let agent = crate::base::web::agent(crate::base::web::FILE);
     let mut response = agent.get(URL).call().map_err(crate::base::web::failed)?;
     let bytes = response
         .body_mut()
@@ -79,6 +79,7 @@ pub fn download(to: &Path) -> Result<HashMap<String, Replacement>, Error> {
         .map_err(|e| Error::format(said!("the list could not be unpacked: {}", e)))?;
     let list = parse(&json)?;
     crate::base::atomic_file::write(to, bytes)?;
+    crate::base::fetched::remember(&response, URL, to);
     Ok(list)
 }
 

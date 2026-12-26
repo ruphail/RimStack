@@ -3,20 +3,28 @@ use crate::rimworld::logs::{self, ErrorGroup};
 use serde::Serialize;
 use std::collections::HashMap;
 
-/// From the surest: its code in the trace, then its package id in the error's
-/// first line. Never its name: an error uses the same words of other things.
+/// From the surest: its name in brackets before a failed patch, its code in the trace, then its
+/// package id in the error's first line. Never its name elsewhere: an error uses the same words
+/// of other things.
 pub struct Clues<'a> {
+    pub names: &'a HashMap<String, ModId>,
     pub assemblies: &'a HashMap<String, ModId>,
-    pub ids: &'a [(String, ModId)],
+    pub ids: &'a logs::Mentions<ModId>,
 }
 
 impl Clues<'_> {
     fn mods_of(&self, group: &ErrorGroup) -> Vec<ModId> {
-        let by_code = logs::mods_in(group, self.assemblies);
+        let mut by_code = logs::mods_in(group, self.assemblies);
+        let names = self.names.keys().map(String::as_str);
+        if let Some(named) = logs::begins_with(&group.head, names) {
+            let patched = self.names[named];
+            by_code.retain(|one| *one != patched);
+            by_code.insert(0, patched);
+        }
         if !by_code.is_empty() {
             return by_code;
         }
-        let named = logs::mentioned(&group.head, self.ids);
+        let named = self.ids.in_line(&group.head);
         named.into_iter().collect()
     }
 }
@@ -124,8 +132,10 @@ mod tests {
     #[test]
     fn an_error_is_a_mod_s_by_its_code_then_its_package_id_and_never_its_name() {
         let assemblies = HashMap::from([("betterroads".to_string(), roads())]);
-        let ids = [("ann.betterroads".to_string(), roads())];
+        let ids = logs::Mentions::of(&[("ann.betterroads".to_string(), roads())]);
+        let names = HashMap::from([("[H] Hats".to_string(), ModId::new(2, 1))]);
         let clues = Clues {
+            names: &names,
             assemblies: &assemblies,
             ids: &ids,
         };
@@ -142,12 +152,19 @@ mod tests {
                 &["  at Verse.Window.Draw ()"],
                 5,
             ),
+            group(
+                "[[H] Hats] Patch operation Verse.PatchOperationAdd(Defs) failed",
+                &["  at BetterRoads.Patch.Prefix ()"],
+                1,
+            ),
         ];
         let (errors, blamed) = of(&groups, &clues, &name_of);
         let pointed: Vec<Option<ModId>> = errors.iter().map(|error| error.mod_id).collect();
         let roads_packed = roads().to_packed();
         let roads_id = Some(roads());
-        assert_eq!(pointed, [roads_id, None, roads_id, None]);
+        let hats_id = Some(ModId::new(2, 1));
+        assert_eq!(pointed, [roads_id, None, roads_id, None, hats_id]);
+        assert_eq!(errors[4].mods.len(), 2, "whose code logged it comes after");
         assert_eq!(errors[0].first.as_deref(), Some("Better Roads"));
         assert_eq!(errors[3].mods, []);
 

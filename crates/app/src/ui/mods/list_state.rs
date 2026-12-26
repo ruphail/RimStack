@@ -130,8 +130,8 @@ impl ListState {
         if errors {
             said.push(put(&say_n!(
                 errors_count,
-                "{} mod has a problem that will cause errors in the game",
-                "{} mods have problems that will cause errors in the game"
+                "{} mod will cause errors in RimWorld",
+                "{} mods will cause errors in RimWorld"
             )));
         }
         if sort_pending {
@@ -143,7 +143,7 @@ impl ListState {
         }
         if dirty {
             said.push(put(&say!(
-                "The list has unsaved changes; the game would start with the saved one"
+                "You have unsaved changes. RimWorld will use the saved list."
             )));
         }
         said
@@ -166,7 +166,7 @@ impl ListState {
             said.push(put(&say!("Reading the mod folders…")));
         }
         if self.reading_files() {
-            said.push(put(&say!("Reading the active mods' files…")));
+            said.push(put(&say!("Reading files from active mods…")));
         }
         said
     }

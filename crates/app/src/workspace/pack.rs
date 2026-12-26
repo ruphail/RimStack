@@ -350,6 +350,8 @@ impl App {
         let short = self.list_is_short(&kept, &facts);
         let asking = asking(&read, &kept, now());
         let now_in = fetched.as_ref().unwrap_or(&kept.pack);
+        let unticked = self.pack_unticked();
+        facts.follow_uploads(&kept, now_in, &unticked);
         let told = asking.iter().filter_map(|a| a.workshop_id.as_ref());
         let left = kept.pack.members.keys().chain(kept.leaving.keys());
         let left = left.chain(told).filter(|id| !now_in.holds(id));
@@ -379,9 +381,11 @@ impl App {
                 )));
             }
         }
+        // The list has a new mod's package id through another that stays in it, as the player's
+        // own copy of it: the game loads one of them, so there is nothing to follow.
+        kept.fresh.retain(|id| !facts.stood_in.contains_key(id));
         // A mod chosen at an earlier look that is installed now joins the list, unless it was
         // unticked since.
-        let unticked = self.pack_unticked();
         let came: Vec<String> = kept
             .awaited
             .iter()
@@ -393,7 +397,8 @@ impl App {
             kept.awaited.remove(id);
             let mut copies = facts.folders.get(id).into_iter().flatten();
             let out = copies.find(|c| !c.1);
-            if let (Some((folder, _)), false) = (out, facts.active.contains(id)) {
+            let there = facts.active.contains(id) || facts.stood_in.contains_key(id);
+            if let (Some((folder, _)), false) = (out, there) {
                 arrived.push(folder.clone());
             }
         }
@@ -491,10 +496,11 @@ impl App {
         else {
             return Default::default();
         };
-        let facts = Facts::with_saved(self, library, &on_disk);
+        let mut facts = Facts::with_saved(self, library, &on_disk);
         if self.list_is_short(kept, &facts) {
             return Default::default();
         }
+        facts.follow_uploads(kept, &kept.pack, &self.pack_unticked());
         let queued = kept.unsubscribe.iter().cloned();
         let (mut held, let_go): (Vec<String>, Vec<String>) =
             queued.partition(|id| content.join(id).is_dir());
@@ -639,9 +645,9 @@ impl App {
         // and other tools name them.
         let mut found: Vec<(PathBuf, String)> = Vec::new();
         if let Ok((library, _)) = self.library().as_ref() {
-            for (mod_id, id) in self.linked_into_steam(library) {
-                if let (true, Some(m)) = (done.contains(&&id), library.get(mod_id)) {
-                    found.push((m.path.clone(), id));
+            for (mod_id, id) in self.linked_into_steam(library).iter() {
+                if let (true, Some(m)) = (done.contains(&id), library.get(*mod_id)) {
+                    found.push((m.path.clone(), id.clone()));
                 }
             }
         }
@@ -711,31 +717,41 @@ impl App {
         }))
     }
 
-    /// Where the copy of the game played is one outside Steam, it loads only its own Mods
-    /// folder, which links into Steam's Workshop folder. Each mod chosen from the pack that
-    /// Steam has downloaded since is linked in the same way, named by its Workshop id, and the
-    /// mod folders are read again: the look that follows adds it to the load order. How many
-    /// were linked.
+    /// Each mod chosen from the pack that Steam has downloaded since is linked in, and the mod
+    /// folders are read again: the look that follows adds it to the load order. How many were
+    /// linked.
     pub fn link_awaited(self: &Arc<Self>) -> usize {
+        let kept = Snapshot::read(&self.pack_snapshot_file()).unwrap_or_default();
+        let awaited: Vec<String> = kept.awaited.into_iter().collect();
+        let made = self.link_items(&awaited);
+        if !made.is_empty() {
+            rimstack_core::note!(
+                "modpack linked {} from Steam's Workshop folder into the game's Mods folder ({})",
+                made.len(),
+                made.join(",")
+            );
+            self.rescan_soon();
+        }
+        made.len()
+    }
+
+    /// Where the copy of the game played is one outside Steam, it loads only its own Mods
+    /// folder, which links into Steam's Workshop folder. Each of `ids` that Steam has downloaded
+    /// and that is not installed yet is linked in the same way, named by its Workshop id. Those
+    /// that were linked.
+    pub(super) fn link_items(&self, ids: &[String]) -> Vec<String> {
         let paths = self.paths();
         let (Some(workshop), Some(mods)) = (paths.steam_workshop.clone(), paths.local_mods())
         else {
-            return 0;
+            return Vec::new();
         };
         // A game that reads the Workshop folder itself needs no link.
-        if paths.workshop.is_some() || !mods.is_dir() {
-            return 0;
-        }
-        let kept = Snapshot::read(&self.pack_snapshot_file()).unwrap_or_default();
-        if kept.awaited.is_empty() {
-            return 0;
+        if ids.is_empty() || paths.workshop.is_some() || !mods.is_dir() {
+            return Vec::new();
         }
         let installed = self.installed_workshop();
-        let waiting: Vec<String> = kept
-            .awaited
-            .into_iter()
-            .filter(|id| !installed.contains(id))
-            .collect();
+        let waiting = ids.iter().filter(|id| !installed.contains(*id));
+        let waiting: Vec<String> = waiting.cloned().collect();
         let record = workshop.parent().and_then(Path::parent).map(|steamapps| {
             steamapps.join(format!(
                 "appworkshop_{}.acf",
@@ -759,15 +775,7 @@ impl App {
                 Err(problem) => rimstack_core::problem!("modpack link for {id}: {problem}"),
             }
         }
-        if !made.is_empty() {
-            rimstack_core::note!(
-                "modpack linked {} from Steam's Workshop folder into the game's Mods folder ({})",
-                made.len(),
-                made.join(",")
-            );
-            self.rescan_soon();
-        }
-        made.len()
+        made
     }
 }
 
@@ -827,6 +835,9 @@ struct Facts {
     names: HashMap<String, String>,
     /// The folder of every copy, each with whether it is in the list now; those in it first.
     folders: HashMap<String, Vec<(PathBuf, bool)>>,
+    /// Those out of the list whose package id it has all the same, meaning another mod: the
+    /// game loads one mod of an id. Each with the Workshop id of that other, where it has one.
+    stood_in: HashMap<String, Option<String>>,
 }
 
 impl Facts {
@@ -844,12 +855,20 @@ impl Facts {
             named: saved.iter().map(|id| id::split_steam(id).0).collect(),
             ..Facts::default()
         };
+        let mut meant: HashMap<String, Option<String>> = HashMap::new();
+        let mut others: Vec<(String, String)> = Vec::new();
         for (mod_id, m) in library.loadable() {
-            let Some(workshop) = pack::workshop_id_of(m.source, &m.folder, &m.path) else {
+            let workshop = pack::workshop_id_of(m.source, &m.folder, &m.path);
+            let active = active_ids.contains(&mod_id);
+            match (m.key(), active, &workshop) {
+                (Some(key), true, _) => drop(meant.insert(key, workshop.clone())),
+                (Some(key), false, Some(id)) => others.push((id.clone(), key)),
+                _ => {}
+            }
+            let Some(workshop) = workshop else {
                 continue;
             };
             let name = m.display_name().to_string();
-            let active = active_ids.contains(&mod_id);
             let copies = facts.folders.entry(workshop.clone()).or_default();
             if active {
                 facts.active.insert(workshop.clone());
@@ -866,7 +885,39 @@ impl Facts {
                 facts.installed.insert(workshop);
             }
         }
+        let another = |(id, key): (String, String)| Some((id, meant.get(&key)?.clone()));
+        let stood_in = others.into_iter().filter_map(another);
+        facts.stood_in = stood_in.filter(|m| !facts.active.contains(&m.0)).collect();
         facts
+    }
+
+    /// The pack put another upload of a mod, of the same package id, in the place of one the list
+    /// has, and both are here. The list names package ids alone: it goes on naming the mod, and
+    /// from now on means the upload the pack holds. The other one is let go of, unless the player
+    /// unticked its removal. Taken for two changes, one would undo the other at every look.
+    fn follow_uploads(&mut self, kept: &Snapshot, now: &Pack, unticked: &[String]) {
+        let left = |id: &String| {
+            let was = kept.pack.holds(id)
+                || kept.leaving.contains_key(id)
+                || kept.unsubscribe.contains(id);
+            was && !now.holds(id) && !unticked.contains(id)
+        };
+        let replaced = self.stood_in.iter().filter_map(|(new, old)| {
+            let old = old.as_ref().filter(|old| now.holds(new) && left(old))?;
+            Some((new.clone(), old.clone()))
+        });
+        for (new, old) in replaced.collect::<Vec<_>>() {
+            let mut taken_over = false;
+            for list in [&mut self.active, &mut self.saved] {
+                if list.remove(&old) {
+                    list.insert(new.clone());
+                    taken_over = true;
+                }
+            }
+            if taken_over {
+                self.stood_in.remove(&new);
+            }
+        }
     }
 
     /// Whether the player's list, as saved or as it is now, holds the mod. One that is not among
@@ -1496,7 +1547,7 @@ mod tests {
     #[test]
     fn a_search_for_the_broken_mod_lets_go_of_nothing() {
         let played = Played::new(false);
-        played.app.start_hunt(false);
+        played.app.start_hunt(false, &[]);
         played.saved(Played::WITHOUT);
         assert!(played.dropped().is_empty() && played.waits());
         // Ended, the list is given back; it is not saved yet.
@@ -1528,6 +1579,148 @@ mod tests {
         assert!(played.dropped().is_empty());
         played.on_disk(Played::WITHOUT);
         assert_eq!(played.dropped(), [Played::ONE]);
+    }
+
+    /// The pack replaces Ann.One by another upload of the same package id, `ANEW`, which is here
+    /// already: the list goes on naming it, nothing in it changes, and only the old upload is
+    /// dropped in Steam.
+    #[cfg(unix)]
+    #[test]
+    fn a_mod_replaced_by_another_upload_of_its_package_id_stays_in_the_list() {
+        const ANEW: &str = "3100000031";
+        let replaced = |in_unsubscribe: bool| {
+            let played = Played::new(false);
+            let mods = played.app.paths().local_mods().unwrap();
+            about(&played.content.join(ANEW), "Ann.One", "One, continued");
+            links::make(&played.content.join(ANEW), &mods.join(ANEW)).unwrap();
+            played.app.rescan();
+            let file = played.app.pack_snapshot_file();
+            let mut kept = Snapshot::read(&file).unwrap();
+            kept.pack.members.insert(ANEW.into(), "Core".into());
+            kept.fresh.insert(ANEW.into());
+            if in_unsubscribe {
+                kept.leaving.clear();
+                kept.unsubscribe.insert(Played::ONE.into());
+            }
+            kept.write(&file).unwrap();
+            (played, file, mods)
+        };
+        // Found at one look, or the old one let go of before the new one was there.
+        for in_unsubscribe in [false, true] {
+            let (played, file, mods) = replaced(in_unsubscribe);
+            let look = played.app.look_at_pack(From::Kept).unwrap();
+            assert!(summary(&look).is_empty(), "the list needs no change");
+            assert!(look.arrived.is_empty());
+            assert_eq!(look.unsubscribe, [Played::ONE]);
+            assert_eq!(played.dropped(), [Played::ONE]);
+            assert!(mods.join(Played::ONE).symlink_metadata().is_err());
+            assert!(mods.join(ANEW).join("About/About.xml").is_file());
+            let kept = Snapshot::read(&file).unwrap();
+            assert!(kept.fresh.is_empty() && kept.leaving.is_empty());
+            assert!(kept.unsubscribe.is_empty());
+        }
+        // The player keeps the old one: it stays, and the new one is only shown.
+        let (played, _, mods) = replaced(false);
+        played.app.keep_pack_unticked(vec![Played::ONE.into()]);
+        let look = played.app.look_at_pack(From::Kept).unwrap();
+        assert_eq!(
+            summary(&look),
+            [
+                (Played::ONE, Why::LeftThePack, true),
+                (ANEW, Why::NotInYourList, false)
+            ]
+        );
+        assert!(played.dropped().is_empty());
+        assert!(mods.join(Played::ONE).is_dir());
+    }
+
+    /// The player plays a copy of their own of a mod that comes into the pack: the list has its
+    /// package id, so the pack's upload is not asked for, installed before or arriving.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_mod_the_player_has_a_copy_of_in_the_list_is_only_shown() {
+        const ANEW: &str = "3100000031";
+        let played = Played::new(false);
+        let mods = played.app.paths().local_mods().unwrap();
+        // Of two folders with one package id the game loads the first by name.
+        about(&mods.join("1, my copy"), "Bob.Two", "Two, my copy");
+        played.saved(&format!("{}<li>bob.two</li>", Played::WITHOUT));
+        about(&played.content.join(ANEW), "Bob.Two", "Two");
+        links::make(&played.content.join(ANEW), &mods.join(ANEW)).unwrap();
+        played.app.rescan();
+        let file = played.app.pack_snapshot_file();
+        for awaited in [false, true] {
+            let mut kept = Snapshot::read(&file).unwrap();
+            kept.pack.members.insert(ANEW.into(), "Core".into());
+            kept.fresh.insert(ANEW.into());
+            if awaited {
+                kept.awaited.insert(ANEW.into());
+            }
+            kept.write(&file).unwrap();
+            let look = played.app.look_at_pack(From::Kept).unwrap();
+            assert!(look.arrived.is_empty());
+            let shown = summary(&look).into_iter().find(|p| p.0 == ANEW);
+            match awaited {
+                true => assert_eq!(shown, None),
+                false => assert_eq!(shown, Some((ANEW, Why::NotInYourList, false))),
+            }
+            let kept = Snapshot::read(&file).unwrap();
+            assert!(kept.fresh.is_empty() && kept.awaited.is_empty());
+        }
+    }
+
+    /// The mods linked into a copy outside Steam are subscriptions as well: the Workshop page
+    /// offers to unsubscribe, a collection's are activated, and what Steam drops goes with its
+    /// link. What the player subscribes to is linked once Steam has brought it.
+    #[cfg(unix)]
+    #[test]
+    fn the_mods_linked_from_steam_are_the_player_s_subscriptions() {
+        use crate::workspace::load_order::LoadOrder;
+        const NEW: &str = "3100000041";
+        let played = Played::new(false);
+        let (app, mods) = (&played.app, played.app.paths().local_mods().unwrap());
+        about(&mods.join("3100000051"), "Bob.Copy", "A copy by SteamCMD");
+        app.rescan();
+        let id_of = |folder: &str| {
+            let loaded = app.library();
+            let (library, _) = loaded.as_ref().as_ref().unwrap();
+            library.ids().find(|(_, m)| m.folder == folder).unwrap().0
+        };
+        let one = id_of(Played::ONE);
+        assert_eq!(app.workshop_id(one).as_deref(), Some(Played::ONE));
+        assert_eq!(app.workshop_id(id_of("3100000051")), None);
+        let marks = app.marks();
+        let subscribed = |id: &str| marks.installed[id].as_ref().unwrap().subscribed;
+        assert!(subscribed(Played::ONE) && !subscribed("3100000051"));
+        assert!(app.redownload(one).note.is_err(), "Steam's own folder");
+
+        // Out of the list, a collection's mods are found to be activated.
+        app.session().record(vec!["ludeon.rimworld".into()]);
+        let order = LoadOrder::read(app, true, None);
+        let asked = [Played::ONE.to_string(), NEW.to_string()];
+        assert_eq!(
+            order.to_activate(app, &asked),
+            (vec![one], vec![NEW.to_string()])
+        );
+
+        // Subscribed to, and there by the time Steam answers: linked in.
+        about(&played.content.join(NEW), "Bob.New", "New");
+        let acf = played.content.join("../../appworkshop_294100.acf");
+        let items = format!("\"{NEW}\" {{ \"size\" \"1\" \"timeupdated\" \"1\" }}");
+        let record = format!("\"AppWorkshop\" {{ \"WorkshopItemsInstalled\" {{ {items} }} }}");
+        std::fs::write(acf, record).unwrap();
+        *app.steam_stand_in.lock().unwrap() = Some(Default::default());
+        let done = app.subscribe(&[NEW.to_string()]);
+        assert!(done.note.is_ok() && done.wrote);
+        assert!(links::leads_to(&mods.join(NEW), &played.content.join(NEW)));
+        app.rescan();
+
+        let batch = app.queue_unsubscribe(app.unsubscribe_targets(&[id_of(NEW)]));
+        assert_eq!(batch.len(), 1);
+        assert!(app.unsubscribe(batch).note.is_ok());
+        assert!(mods.join(NEW).symlink_metadata().is_err());
+        assert!(played.content.join(NEW).is_dir(), "Steam's to take away");
+        assert!(app.unsubscribing_paths().is_empty());
     }
 
     /// A pack mod the player never had leaves the pack. Subscribed to by hand weeks later, it is
@@ -1649,7 +1842,9 @@ mod tests {
         about(&content.join(ONE), "A.One", "One");
         about(&content.join(TWO), "A.Two", "Two");
         // The author shipped the first with its Git folder.
-        std::fs::create_dir_all(content.join(ONE).join(".git")).unwrap();
+        let git = content.join(ONE).join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         let mods = copy.join("Mods");
         links::make(&content.join(ONE), &mods.join(ONE)).unwrap();
         links::make(&content.join(TWO), &mods.join("Two, named")).unwrap();

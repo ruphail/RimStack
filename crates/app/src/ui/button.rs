@@ -1,6 +1,6 @@
 use super::focus;
 use super::theme::{self, Theme};
-use super::tip::tipped;
+use super::tip::{tipped, tipped_with};
 use super::widgets::{TextSized, halo, icon, watched, weighted, with_alpha};
 use gpui::{
     App as Cx, Bounds, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -164,7 +164,7 @@ impl RenderOnce for Btn {
             (false, Some(tone)) => (with_alpha(tone, 0.18), with_alpha(tone, 0.3)),
             (false, None) => (c.ctl, c.ctl_hi),
         };
-        let frame = if self.enabled { 1. } else { 0.4 };
+        let frame = if self.enabled { 1. } else { theme::DIMMED };
         let size = if self.large {
             theme.body()
         } else {
@@ -206,7 +206,7 @@ impl RenderOnce for Btn {
             .rounded(theme::CORNER)
             .bg(with_alpha(ground, frame))
             .when(self.enabled, |d| {
-                d.on_hover(keep_pointed).child(super::motion::layer(
+                d.child(super::motion::layer(
                     div()
                         .absolute()
                         .inset_0()
@@ -264,7 +264,11 @@ impl RenderOnce for Btn {
             true => focus::reachable(control, &handle, theme::CORNER, false, window, theme),
             false => control,
         };
-        tipped(control, tip)
+        if self.enabled {
+            tipped_with(control, tip, keep_pointed)
+        } else {
+            tipped(control, tip)
+        }
     }
 }
 
@@ -355,10 +359,11 @@ impl RenderOnce for Chip {
             .on_click
             .as_ref()
             .map(|_| focus::handle(id.clone(), window, cx));
-        let pointed = self
+        let (pointed, keep_pointed) = self
             .on_click
             .as_ref()
-            .map(|_| super::motion::hovered(&id, window, cx));
+            .map(|_| super::motion::hovered(&id, window, cx))
+            .unzip();
         let theme = cx.global::<Theme>();
         let tone = self.tone.unwrap_or(theme.colours.ink2);
         let ink = if self.on_accent {
@@ -402,17 +407,15 @@ impl RenderOnce for Chip {
                     turn,
                 ))
             })
-            .when_some(pointed, |d, (pointed, keep_pointed)| {
-                d.cursor_pointer()
-                    .on_hover(keep_pointed)
-                    .child(super::motion::layer(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(height / 2.)
-                            .bg(super::motion::over(ground, hovered)),
-                        pointed,
-                    ))
+            .when_some(pointed, |d, pointed| {
+                d.cursor_pointer().child(super::motion::layer(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(height / 2.)
+                        .bg(super::motion::over(ground, hovered)),
+                    pointed,
+                ))
             })
             .when(self.held, |d| d.border_2().border_color(tone))
             .when_some(self.max_width, |d, most| d.max_w(most))
@@ -453,6 +456,9 @@ impl RenderOnce for Chip {
             }
             None => control,
         };
-        tipped(control, self.tip)
+        match keep_pointed {
+            Some(hover) => tipped_with(control, self.tip, hover),
+            None => tipped(control, self.tip),
+        }
     }
 }

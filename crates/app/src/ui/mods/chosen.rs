@@ -35,9 +35,8 @@ pub struct DetailsShown {
     pub sort_moves: Option<Rc<Vec<crate::workspace::load_order::SortGroup>>>,
     pub community_problem: String,
     pub fresh: usize,
-    pub commits: Option<Rc<Vec<rimstack_core::sources::changes::Note>>>,
+    pub commits: Option<Rc<rimstack_core::sources::git::History>>,
     pub chosen_id: Option<rimstack_core::mods::library::ModId>,
-    pub comparison: Option<Rc<crate::workspace::textures::Comparison>>,
     /// The search for the broken mod runs: it is not offered again.
     pub hunting: bool,
     pub previewing: bool,
@@ -55,6 +54,7 @@ pub enum Asked {
     Section(crate::ui::section::Section),
     Filter(&'static str),
     Tab(usize),
+    KeepDrafts,
 }
 
 impl gpui::EventEmitter<Asked> for DetailsView {}
@@ -94,7 +94,7 @@ impl DetailsView {
         for noted in [&tags, &note] {
             cx.subscribe(noted, |view, _, _: &Edited, cx| view.draft_note(cx))
                 .detach();
-            cx.subscribe(noted, |view, _, _: &Entered, cx| view.keep_drafts(cx))
+            cx.subscribe(noted, |_, _, _: &Entered, cx| cx.emit(Asked::KeepDrafts))
                 .detach();
         }
         cx.subscribe(&group, |view, field, _: &Edited, cx| {
@@ -104,7 +104,7 @@ impl DetailsView {
             }
         })
         .detach();
-        cx.subscribe(&group, |view, _, _: &Entered, cx| view.keep_drafts(cx))
+        cx.subscribe(&group, |_, _, _: &Entered, cx| cx.emit(Asked::KeepDrafts))
             .detach();
         Self {
             description: crate::ui::rich::Selection::new(cx),
@@ -138,10 +138,6 @@ impl DetailsView {
         let _ = self
             .mods
             .update(cx, |mods, cx| mods.draft_note(tags, note, cx));
-    }
-
-    fn keep_drafts(&mut self, cx: &mut Context<Self>) {
-        let _ = self.mods.update(cx, |mods, cx| mods.keep_drafts(cx));
     }
 
     /// The fields hold what the mod shown has, unless they are being typed in.
@@ -299,7 +295,6 @@ impl DetailsView {
     fn view_of(&self) -> u8 {
         let shown = &self.shown;
         match () {
-            _ if shown.comparison.is_some() => 0,
             _ if shown.problems_open && !shown.previewing => 1,
             _ if shown.sort_moves.is_some() && shown.selection.is_none() => 2,
             _ if shown.selection.is_some() => 3,
@@ -322,7 +317,7 @@ impl DetailsView {
         let pictures = self.pictures.of(&details.path, cx);
         let tile = |cx: &mut Context<Self>| -> gpui::AnyElement {
             if let Some(path) = preview.clone() {
-                let tip = put(&say!("Click for the picture at full size"));
+                let tip = put(&say!("Click to view full size"));
                 let shown = div()
                     .id("small-picture")
                     .flex_none()
@@ -577,7 +572,7 @@ impl DetailsView {
                             .icon("external-link")
                             .tip(page)
                             .on_click(move |_, _, cx| {
-                                cx.open_url(&crate::ui::workshop_page(&folder))
+                                crate::ui::open_page(&crate::ui::workshop_page(&folder), cx)
                             }),
                         )
                     })

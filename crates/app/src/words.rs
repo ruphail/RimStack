@@ -75,6 +75,11 @@ pub fn show_in(words: Words) {
     ON_SCREEN.with(|on_screen| *on_screen.borrow_mut() = Rc::new(words));
 }
 
+/// Changes whenever another language is put in use.
+pub fn in_use() -> usize {
+    ON_SCREEN.with(|on_screen| Rc::as_ptr(&on_screen.borrow()) as usize)
+}
+
 /// How many texts the language in use words otherwise than English, as `Theme.words` counted.
 pub fn translated() -> usize {
     ON_SCREEN.with(|on_screen| {
@@ -92,27 +97,10 @@ pub fn put(sentence: &Sentence) -> String {
     sentence.put(words.as_ref())
 }
 
-/// The locale numbers are written in: `LC_NUMERIC` before the language.
-fn number_locale() -> String {
-    let from_env = ["LC_ALL", "LC_NUMERIC", "LANG"]
-        .iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .find(|value| !value.is_empty() && value != "C" && value != "POSIX");
-    let named = from_env.or_else(sys_locale::get_locale).unwrap_or_default();
-    named
-        .split(['.', '@'])
-        .next()
-        .unwrap_or_default()
-        .replace('_', "-")
-}
-
-thread_local! {
-    static NUMBERS: DecimalFormatter = digits_for(&number_locale());
-}
-
-/// A count as `Theme.count` wrote it, grouped the system's way: "2 000" in French.
+/// Grouped as the language in use does, like the numbers in a sentence.
 pub fn count(n: usize) -> String {
-    NUMBERS.with(|digits| digits.format(&Decimal::from(n as u64)).to_string())
+    let words = ON_SCREEN.with(|on_screen| on_screen.borrow().clone());
+    words.number(n as i64)
 }
 
 pub fn counted(n: usize, one: &str, many: &str, locale: &str) -> String {
@@ -197,7 +185,10 @@ mod tests {
                 let plain = rimstack_core::say!("{} inactive", n);
                 assert_eq!(plain.put(&words), format!("{shown} inactive"), "{locale}");
             }
+            show_in(words);
+            assert_eq!(count(20139), large, "a lone number as in a sentence");
         }
+        show_in(Words::default());
         assert_eq!(
             rimstack_core::say!("{} inactive", 1932).to_string(),
             "1932 inactive"

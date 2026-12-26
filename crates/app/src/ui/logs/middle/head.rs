@@ -5,11 +5,11 @@ use crate::ui::logs::{Logs, View};
 
 use crate::ui::theme::{self, Theme};
 use crate::ui::widgets::{TextSized, btn_width, label, measure};
-use crate::words::put;
+use crate::words::{count, put};
 use crate::workspace::logs::{head, moment, since};
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    Window, div, prelude::FluentBuilder, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Styled, Window, div, prelude::FluentBuilder, px,
 };
 use rimstack_core::say;
 
@@ -39,64 +39,60 @@ impl Logs {
             put(&say!("Copy path")),
             put(&say!("Find the broken mod")),
         );
-        let views: Vec<SharedString> = [say!("Errors"), say!("Mods"), say!("Log")]
-            .iter()
-            .map(|o| put(o).into())
-            .collect();
         let finds = !self.demo && !self.hunting;
-        let full = |text: &str| btn_width(window, theme, text, true, false);
-        let choice = Choice::width(window, theme, &views);
-        let tight = room
-            < full(&open)
-                + full(&copy)
-                + if finds { full(&find) } else { px(0.) }
-                + choice
-                + theme::GAP * 3.;
         let compact = theme.icon() + theme.sized(14.);
-        let controls_width = if tight {
-            compact * 2. + if finds { compact } else { px(0.) }
-        } else {
-            full(&open) + full(&copy) + if finds { full(&find) } else { px(0.) }
-        } + choice
-            + theme::GAP * 3.;
-        let wrapped = room
-            < measure(window, theme, &written, theme.title(), theme.semibold)
-                + controls_width
-                + theme::GAP_WIDE;
-        let button = |id: &'static str, text: String, icon: &'static str| match tight {
-            true => Btn::new(id, "").icon(icon).tip(text),
-            false => Btn::new(id, text).icon(icon),
-        };
+        let written_wide = measure(window, theme, &written, theme.title(), theme.semibold);
+        let tight = room
+            < written_wide.max(measure(
+                window,
+                theme,
+                &about,
+                theme.small(),
+                FontWeight::NORMAL,
+            )) + compact * 2.
+                + btn_width(window, theme, &find, true, false)
+                + theme::GAP * 3.;
         let (opened, copied) = (path.clone(), path.clone());
-        let controls = div()
+        let files = div()
             .flex()
+            .flex_none()
             .items_center()
             .gap(theme::GAP)
             .child(
-                button("open-log", open, "external-link")
-                    .tip(path.clone())
+                Btn::new("open-log", "")
+                    .icon("external-link")
+                    .spoken(open.clone())
+                    .tip(format!("{open}  {path}"))
                     .enabled(!path.is_empty())
                     .on_click(move |_, _, cx| cx.open_with_system(std::path::Path::new(&opened))),
             )
-            .child(button("copy-log-path", copy, "copy").enabled(!path.is_empty()).on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()))))
+            .child(
+                Btn::new("copy-log-path", "")
+                    .icon("copy")
+                    .tip(copy)
+                    .enabled(!path.is_empty())
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()))
+                    }),
+            )
             .when(finds, |d| {
-                let tip = format!("{}. {}", find, put(&say!("Deactivates half of the mods; you play and say whether it still breaks. This repeats until one mod is left. Your list is kept and comes back at the end.")));
-                d.child(button("find-broken", find.clone(), "search").tip(tip).on_click(cx.listener(|_, _, _, cx| crate::ui::navigate::go(crate::ui::navigate::Go::FindBroken, cx))))
-            })
-            .child(Choice::new("log-view", views, self.view as usize).title(put(&say!("View"))).on_pick(crate::ui::act(cx, |logs, at: usize, _, cx| {
-                logs.view = [View::Errors, View::Mods, View::Log][at];
-                cx.notify();
-            })));
+                let tip = format!("{}. {}", find, put(&say!("RimStack disables half the remaining mods each round. Test the game and report the result. Your list is restored at the end.")));
+                let button = Btn::new("find-broken", if tight { String::new() } else { find.clone() });
+                d.child(
+                    button
+                        .icon("search")
+                        .spoken(find.clone())
+                        .tip(tip)
+                        .on_click(cx.listener(|_, _, _, cx| crate::ui::navigate::go(crate::ui::navigate::Go::FindBroken(Vec::new()), cx))),
+                )
+            });
         div()
             .flex()
-            .when(wrapped, |d| {
-                d.flex_col()
-                    .items_start()
-                    .gap(theme::GAP_SMALL)
-                    .py(theme::GAP_SMALL)
-            })
-            .when(!wrapped, |d| d.items_center().gap(theme::GAP))
+            .flex_none()
+            .items_center()
+            .gap(theme::GAP)
             .min_h(theme.header())
+            .py(theme::GAP_SMALL)
             .pl(theme::GAP_CARD)
             .pr(theme::GAP_LARGE)
             .child(
@@ -116,7 +112,7 @@ impl Logs {
                             .child(about),
                     ),
             )
-            .child(controls)
+            .child(files)
             .into_any_element()
     }
 
@@ -189,7 +185,7 @@ impl Logs {
                 .when(!since.same, |d| {
                     d.child(
                         Btn::new("use-clean-list", put(&say!("Use")))
-                            .tip(put(&say!("Uses the load order of the last clean launch as the list on the Mods screen. Save writes it.")))
+                            .tip(put(&say!("Restore the mod list from the last clean launch. Click Save to apply it.")))
                             .on_click(cx.listener(move |_, _, _, cx| crate::ui::navigate::go(crate::ui::navigate::Go::UseList(ids.clone()), cx))),
                     )
                 })
@@ -197,41 +193,75 @@ impl Logs {
         )
     }
 
-    pub(super) fn filter_row(
+    /// What is listed and how many of each, and the filter beside it where there is room.
+    pub(super) fn views_row(
         &self,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if self.view == View::Mods {
-            return None;
-        }
-        let placeholder = match self.view {
-            View::Log => put(&say!("Search the log")),
-            _ => put(&say!("Filter by text or mod")),
+    ) -> AnyElement {
+        let counted = |name: String, many: usize| match many {
+            0 => name,
+            many => format!("{name} {}", count(many)),
         };
-        let field = Field {
-            id: "log-filter",
-            text: &self.filter,
-            icon: "",
-            placeholder,
-            found: None,
-            keys: None,
+        let (errors, mods) = self
+            .report
+            .as_ref()
+            .map_or((0, 0), |r| (r.errors.len(), r.culprits.len()));
+        let views: Vec<SharedString> = vec![
+            counted(put(&say!("Errors")), errors).into(),
+            counted(put(&say!("Mods")), mods).into(),
+            put(&say!("Log")).into(),
+        ];
+        let wraps = self.view == View::Log;
+        let switch = match wraps {
+            true => {
+                theme::GAP * 2.
+                    + theme.sized(38.)
+                    + measure(
+                        window,
+                        theme,
+                        &put(&say!("Wrap long lines")),
+                        theme.small(),
+                        FontWeight::NORMAL,
+                    )
+            }
+            false => px(0.),
         };
-        Some(
+        let room = Self::middle_width(theme, window) - theme::GAP_LARGE * 2.;
+        let beside =
+            room - Choice::width(window, theme, &views) - theme::GAP - switch >= theme.sized(180.);
+        let choice = Choice::new("log-view", views, self.view.index())
+            .title(put(&say!("View")))
+            .on_pick(crate::ui::act(cx, |logs, at: usize, _, cx| {
+                logs.view = View::at(at);
+                cx.notify();
+            }));
+        let filter = (self.view != View::Mods).then(|| {
+            let placeholder = match self.view {
+                View::Log => put(&say!("Search the log")),
+                _ => put(&say!("Filter by text or mod")),
+            };
+            let field = Field {
+                id: "log-filter",
+                text: &self.filter,
+                icon: "",
+                placeholder,
+                found: None,
+                keys: None,
+            };
+            let field = div()
+                .flex_1()
+                .min_w_0()
+                .child(field.render(theme, window, cx));
             div()
                 .flex()
                 .items_center()
                 .gap(theme::GAP)
-                .mx(theme::GAP_LARGE)
-                .mb(theme::GAP)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(field.render(theme, window, cx)),
-                )
-                .when(self.view == View::Log, |d| {
+                .when(beside, |d| d.flex_1().min_w_0())
+                .when(!beside, |d| d.w_full())
+                .child(field)
+                .when(wraps, |d| {
                     d.child(self.wrap_switch(
                         "wrap-log",
                         "wrapLog",
@@ -241,8 +271,18 @@ impl Logs {
                         cx,
                     ))
                 })
-                .into_any_element(),
-        )
+        });
+        div()
+            .flex()
+            .flex_none()
+            .when(beside, |d| d.items_center())
+            .when(!beside, |d| d.flex_col().items_start())
+            .gap(theme::GAP)
+            .mx(theme::GAP_LARGE)
+            .mb(theme::GAP)
+            .child(choice)
+            .children(filter)
+            .into_any_element()
     }
 
     pub(in crate::ui::logs) fn wrap_switch(

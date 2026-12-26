@@ -1,0 +1,76 @@
+name: pr-build
+
+on:
+  pull_request:
+    paths-ignore: ["site/**", "**.md"]
+  # Fills the cache that pull requests read, which holds the dependencies alone.
+  push:
+    branches: [main]
+    paths: ["Cargo.lock", "**/Cargo.toml", ".github/workflows/pr-build.yml"]
+
+concurrency:
+  group: pr-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_STRIP: "true"
+  RIMSTACK_PROFILE: release
+  # The commit pushed, not the merge GitHub makes of it: the program says which commit it is.
+  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+      - uses: ./.github/actions/linux-setup
+      # The layout checks are measured in the font most Linux desktops have.
+      - name: Fonts
+        run: sudo apt-get install -y -q --no-install-recommends fonts-noto-core
+      - name: Test
+        run: cargo test --release --workspace
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+      - uses: ./.github/actions/linux-setup
+      - name: Package
+        run: packaging/linux/package.sh
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'pull_request'
+        with:
+          name: RimStack-linux-${{ env.COMMIT }}
+          path: target/packages/*.AppImage
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Package
+        shell: pwsh
+        run: packaging\windows\package.ps1
+      # The folder, not the zip made of it: GitHub zips what is uploaded.
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'pull_request'
+        with:
+          name: RimStack-windows-${{ env.COMMIT }}
+          path: target/packaging/RimStack
+          if-no-files-found: error
+          retention-days: 14

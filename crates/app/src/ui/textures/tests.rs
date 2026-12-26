@@ -167,6 +167,7 @@ fn drawn_once(
     shell: WindowHandle<Shell>,
     textures: &Entity<Textures>,
 ) -> Vec<Seen> {
+    cx.update(|cx| textures.update(cx, |t, cx| t.choose_pane(super::Pane::Files, cx)));
     watch::start();
     cx.update(|cx| textures.update(cx, |_, cx| cx.notify()));
     cx.update_window(shell.into(), |_, window, cx| window.draw(cx).clear(cx))

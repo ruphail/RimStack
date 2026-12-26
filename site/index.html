@@ -174,10 +174,9 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
           <li><a href="#mods-problems">Problems</a></li>
           <li><a href="#mods-details">A mod's details</a></li>
           <li><a href="#mods-filter">Filters</a></li>
-          <li><a href="#mods-conflicts">Texture conflicts</a></li>
-          <li><a href="#mods-several">Several mods at once</a></li>
+                    <li><a href="#mods-several">Several mods at once</a></li>
           <li><a href="#mods-tags">Tags, notes, groups</a></li>
-          <li><a href="#mods-saved-lists">Lists, Rentry and the clipboard</a></li>
+          <li><a href="#mods-saved-lists">Lists, files and Rentry</a></li>
           <li><a href="#mods-history">History</a></li>
           <li><a href="#mods-broken">Find the broken mod</a></li>
         </ul>
@@ -186,18 +185,20 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
         <ul>
           <li><a href="#downloads-add">Add mods</a></li>
           <li><a href="#downloads-updates">Updates</a></li>
-          <li><a href="#downloads-missing">Needs you</a></li>
+          <li><a href="#downloads-missing">Needs attention</a></li>
           <li><a href="#downloads-steamcmd">SteamCMD</a></li>
-          <li><a href="#downloads-changed">Changed since the game last started</a></li>
+          <li><a href="#downloads-changed">Changed mods</a></li>
         </ul>
       </li>
       <li><a class="top-link" href="#textures">Textures</a>
         <ul>
+          <li><a href="#textures-conflicts">Texture conflicts</a></li>
+          <li><a href="#textures-choosing">Choosing a version</a></li>
+          <li><a href="#textures-files">The files</a></li>
           <li><a href="#textures-convert">Converting, up to 1.6</a></li>
           <li><a href="#textures-removing">Removing</a></li>
-          <li><a href="#textures-spare">Spare DDS files, from 1.7</a></li>
+          <li><a href="#textures-spare">Redundant DDS files, from 1.7</a></li>
           <li><a href="#textures-check">Check all mods</a></li>
-          <li><a href="#textures-conflicts">Two mods, one texture</a></li>
         </ul>
       </li>
       <li><a class="top-link" href="#workshop">Workshop</a>
@@ -304,22 +305,22 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
     <p class="note">Most managers sort with the rules mod authors wrote down. Plenty of mods never wrote any, so you sort by hand and guess. RimStack opens the compiled DLLs and reads them. It never runs anything. It sees which game methods each mod patches with Harmony (prefix, postfix, transpiler, finalizer) and uses that to find load order rules nobody declared. Every move Sort makes comes with its reason, and nothing is applied until you say so.</p>
     <div class="grid">
       <div class="card"><h3>Reads the code</h3><p>Harmony patches and XML patches become load order rules, shown as "Detected from files".</p></div>
-      <div class="card"><h3>Automatic categories</h3><p>Loaders, game and DLC, libraries, content, patches, textures, interface, performance. From what is in the mod, never its name. Override any of them.</p></div>
+      <div class="card"><h3>Automatic categories</h3><p>Loaders, game and DLC, libraries, content, patches, textures, sound, interface, gameplay and performance, translations. From what is in the mod, never its name. Override any of them.</p></div>
       <div class="card"><h3>Only changes your mod order</h3><p>Save writes one file, your mod list, and keeps the old one beside it. Anything else it writes, it does when you ask.</p></div>
     </div>
 
     <h2>What else</h2>
     <div class="grid">
       <a class="card" href="#mods-problems"><h3>Explains problems</h3><p>Missing requirements, clashes, wrong game version, duplicates, with the fix next to it.</p></a>
-      <a class="card" href="#mods-conflicts"><h3>Texture conflicts</h3><p>Two mods ship the same texture? Compare them side by side and pick one.</p></a>
-      <a class="card" href="#textures"><h3>Textures, on 1.6 and 1.7</h3><p>PNG to DDS built in up to 1.6. From 1.7, finds the DDS files that only take room or hide a mod's packed textures.</p></a>
-      <a class="card" href="#mods-broken"><h3>Find the broken mod</h3><p>Switches half your mods off, you play, and it narrows down to the one. Your list comes back after.</p></a>
+      <a class="card" href="#textures-conflicts"><h3>Texture conflicts</h3><p>Every texture two or more of your mods share, in one list. See the versions side by side and pick, one by one or a whole mod at a time.</p></a>
+      <a class="card" href="#textures"><h3>Textures, on 1.6 and 1.7</h3><p>PNG to DDS built in up to 1.6. From 1.7, compares your mods with vanilla, and finds the DDS files that only take room or hide a mod's packed textures.</p></a>
+      <a class="card" href="#mods-broken"><h3>Find the broken mod</h3><p>Switches half your mods off, you play, and it narrows down to the one, then finds what conflicts with it. Your list comes back after.</p></a>
       <a class="card" href="#logs"><h3>Reads the game's errors</h3><p>Groups them and names the mod from the stack trace.</p></a>
       <a class="card" href="#saves"><h3>Saves</h3><p>See which mods a save was made with, which are missing, and open it with that list.</p></a>
       <a class="card" href="#downloads-updates"><h3>Updates by themselves</h3><p>Workshop, SteamCMD and Git mods kept current as often as you choose, and a heads up when a new RimStack is out.</p></a>
       <a class="card" href="#workshop"><h3>Browse the Workshop</h3><p>Search and filter the Steam Workshop inside RimStack, then subscribe or download with SteamCMD.</p></a>
       <a class="card" href="#search"><h3>Search mods' files</h3><p>A word or a pattern in every mod's XML, grouped by mod and file.</p></a>
-      <a class="card" href="#start-first-run"><h3>Coming from RimSort?</h3><p>It imports your rules, tags and notes on first run.</p></a>
+      <a class="card" href="#start-first-run"><h3>Coming from RimSort?</h3><p>It imports your rules and tags on first run.</p></a>
       <a class="card" href="#start-language"><h3>Nine languages</h3><p>English, Deutsch, Español, Français, Italiano, Polski, Português, Русский and 한국어.</p></a>
     </div>
   </section>
@@ -332,9 +333,9 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
 <p class="lede">RimStack manages one thing, the order and choice of your RimWorld mods, and explains every step. It reads RimWorld 1.6 and 1.7 alike. This guide walks through each part of the window.</p>
 
 <div class="cards">
-  <a href="#mods"><b>Mods</b><span>The load order, Sort, problems, texture conflicts and finding a broken mod.</span></a>
+  <a href="#mods"><b>Mods</b><span>The load order, Sort, problems, saved lists and finding a broken mod.</span></a>
   <a href="#downloads"><b>Downloads</b><span>Adding mods from links, updates by themselves, and what the load order needs.</span></a>
-  <a href="#textures"><b>Textures</b><span>DDS conversion on 1.6, spare DDS files on 1.7.</span></a>
+  <a href="#textures"><b>Textures</b><span>Textures several mods share, vanilla comparison on 1.7, DDS conversion on 1.6.</span></a>
   <a href="#workshop"><b>Workshop</b><span>Browsing the Steam Workshop and getting mods with Steam or SteamCMD.</span></a>
   <a href="#saves"><b>Saves</b><span>Which mods each save needs, and loading its list.</span></a>
   <a href="#logs"><b>Logs</b><span>The game's errors, grouped, with the mod they point at.</span></a>
@@ -344,14 +345,14 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
 
 <h3 id="start-first-run">The first run</h3>
 <p>RimStack finds RimWorld, your config folder and your Workshop mods through Steam. If it can't, it asks for the folder. The first run is one short page in five steps: what was found, the community data to fetch, how Sort should work, the look, and Start. Your current mod list is kept as it is.</p>
-<figure><img src="img/first1.webp" alt="First run, Community data step: four community databases, each with a checkbox" loading="lazy" width="1600" height="956"><figcaption>Community data: player-kept rules and lists, fetched from GitHub when you press Start, and after that only when you ask.</figcaption></figure>
-<p>If you used RimSort before, the first run offers to import your own rules, tags and notes. RimSort's files are only read.</p>
-<figure><img src="img/first2.webp" alt="First run, Sorting step: each mod's own rules always, community rules, patch and def hints" loading="lazy" width="1600" height="956"><figcaption>Sorting: each mod's own rules always count. Community rules and hints read from the files are your choice, and you can change them in Settings later.</figcaption></figure>
+<figure><img src="img/first1.webp" alt="First run, Community data step: four community databases, each with a checkbox" loading="lazy" width="1600" height="956"><figcaption>Community data: player-kept rules and lists, fetched from GitHub when you press Start, then checked for a newer one once a day.</figcaption></figure>
+<p>If you used RimSort before, the first run offers to import your own rules and tags. RimSort's files are only read.</p>
+<figure><img src="img/first2.webp" alt="First run, Sorting step: each mod's own rules always, community rules, patch and def hints" loading="lazy" width="1600" height="956"><figcaption>Sorting: mod rules always count. Community rules and hints read from the files are your choice, and you can change them in Settings later.</figcaption></figure>
 
 <h3 id="start-window">The window</h3>
 <ul class="points">
   <li><b>Top bar.</b> The <b>Lists</b> menu, the eight sections, the search box (<kbd>Ctrl</kbd> <kbd>K</kbd>) and <b>Play</b>. A badge on Play counts what is in the way of a good launch, such as errors or unsaved changes. Pressing Play then lists them, with the fix for each, or lets you play anyway. While the game runs, Play reads Running.</li>
-  <li><b>Status bar.</b> When the game was last started and how many different errors its log shows. Click it to open Logs. On the right: the work running in the background, the heart for the Discord and ways to support RimStack, <b>Keys</b> for every shortcut, and <b>History</b> for what RimStack changed.</li>
+  <li><b>Status bar.</b> When the game was last started and how many different errors its log shows. Click it to open Logs. On the right: the work running in the background, <b>Support</b> for ways to support RimStack and the Discord, <b>Shortcuts</b> for every key, and <b>History</b> for what RimStack changed.</li>
   <li><b>Sections.</b> <kbd>Ctrl</kbd> <kbd>1</kbd> to <kbd>8</kbd> switch between Mods, Downloads, Textures, Workshop, Saves, Logs, Search and Settings.</li>
 </ul>
 
@@ -363,8 +364,8 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
 <p>Everything else that writes happens only when you ask:</p>
 <ul class="points">
   <li><b>Texture conversion,</b> on RimWorld 1.6 and earlier, writes a <code>.dds</code> beside each <code>.png</code>. Every file is recorded, and only those are ever removed. See <a href="#textures">Textures</a>.</li>
-  <li><b>Spare DDS files,</b> on 1.7, are deleted from Workshop mods once you confirm. Steam brings them back when it updates the mod.</li>
-  <li><b>Choosing a texture</b> when two mods ship the same one renames the losing file inside its mod so the game skips it, and records it so it can be put back. See <a href="#mods-conflicts">texture conflicts</a>.</li>
+  <li><b>Redundant DDS files,</b> on 1.7, are deleted from Workshop mods once you confirm. Steam brings them back when it updates the mod.</li>
+  <li><b>Choosing a texture</b> several mods share renames the files that would win over your choice, inside their mods, so the game skips them. When the other mod keeps the texture in an archive, your choice is copied into that mod instead. Both are recorded and can be undone. See <a href="#textures-conflicts">texture conflicts</a>.</li>
   <li><b>Downloads</b> with SteamCMD or Git go into the game's own Mods folder. <b>Unsubscribe</b> first removes the DDS files RimStack made in that mod and puts back the textures it hid.</li>
   <li><b>Play</b> copies your newest save to RimStack's own folder before it starts the game.</li>
 </ul>
@@ -372,16 +373,16 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
 <h3 id="start-search">Search and commands</h3>
 <div class="split">
   <div>
-    <p><kbd>Ctrl</kbd> <kbd>K</kbd> opens one box for everything: type part of a mod's name, a command such as <i>Sort</i>, <i>Find the broken mod</i> or <i>Join the Discord</i>, or the name of a setting. Commands that do nothing right now are left out.</p>
+    <p><kbd>Ctrl</kbd> <kbd>K</kbd> opens one box for everything: type part of a mod's name, a command such as <i>Sort</i>, <i>Find the broken mod</i> or <i>Join Discord</i>, or the name of a setting. Commands that do nothing right now are left out.</p>
     <p>Inside the Mods screen, <kbd>Ctrl</kbd> <kbd>F</kbd> filters both lists instead. See <a href="#mods-filter">filters</a>. To look inside the mods' files, use <a href="#search">Search</a> (<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>F</kbd>).</p>
   </div>
-  <figure><img src="img/search.webp" alt="The search box listing commands, each with its group" loading="lazy" width="600" height="435"></figure>
+  <figure><img src="img/search.webp" alt="The search box listing commands, each with its group" loading="lazy" width="591" height="440"></figure>
 </div>
 
 <h3 id="start-keys">Keyboard</h3>
 <div class="split">
   <div>
-    <p>Press <kbd>?</kbd> or <kbd>F1</kbd> anywhere for this sheet. The ones worth learning first:</p>
+    <p>Press <kbd>?</kbd> or <kbd>F1</kbd> anywhere for this sheet. On macOS, use <kbd>Cmd</kbd> where this guide says <kbd>Ctrl</kbd>. The ones worth learning first:</p>
     <div class="tablewrap"><table>
       <tbody>
         <tr><td><kbd>Ctrl</kbd> <kbd>1</kbd> to <kbd>8</kbd></td><td>Go to a section</td></tr>
@@ -396,7 +397,7 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
       </tbody>
     </table></div>
   </div>
-  <figure><img src="img/keys.webp" alt="The keyboard sheet: everywhere, load order, a list of mods, texture comparison" loading="lazy" width="610" height="462"></figure>
+  <figure><img src="img/keys.webp" alt="The keyboard sheet: general, load order, mod lists, texture conflicts" loading="lazy" width="610" height="450"></figure>
 </div>
 
 <h3 id="start-live">Live, with nothing to refresh</h3>
@@ -416,35 +417,35 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
   <li><b>Activate:</b> double-click a mod or press <kbd>Enter</kbd>. RimStack places it where its rules allow. Do the same on an active mod to deactivate it.</li>
   <li><b>Place it yourself:</b> drag it. A line shows where it lands, and a drop on the empty part of a list puts it at the end. <kbd>Alt</kbd> <kbd>Up</kbd> and <kbd>Alt</kbd> <kbd>Down</kbd> move the selected mod one place.</li>
   <li><b>Select several:</b> <kbd>Ctrl</kbd>-click and <kbd>Shift</kbd>-click, <kbd>Ctrl</kbd> <kbd>A</kbd> for every mod the list shows, <kbd>Ctrl</kbd> <kbd>I</kbd> to invert. Dragging moves them all. See <a href="#mods-several">several mods</a>.</li>
-  <li><b>New mods:</b> a chip beside Inactive counts the mods installed since the game was last started. Click it to see only those.</li>
+  <li><b>New mods:</b> a chip beside Inactive counts the mods installed since you last started the game from RimStack. Click it to see only those, or activate them all at once.</li>
   <li><b>Hide</b> folds the Inactive list to a rail at the left edge, where one button opens it over the load order. <b>Pin</b> puts it back.</li>
 </ul>
 
 <h3 id="mods-view">View and columns</h3>
-<p>The <b>View</b> menu, at the end of the load order's headings, chooses how the list is shown:</p>
+<p>The <b>View</b> menu, beside the filter, chooses how the list is shown:</p>
 <ul class="points">
-  <li><b>Under category headings</b> or <b>One numbered list</b>.</li>
-  <li><b>Order:</b> the load order itself, or by Name, Author, Version, Package id, Updated, Downloaded, Activated, Size, or Load once the game's log has timed the mods. Only the view changes; the load order stays as it is.</li>
+  <li><b>Group by category</b> or <b>Numbered list</b>.</li>
+  <li><b>Sort by:</b> the load order itself, or Name, Author, Version, Package ID, Updated, Downloaded, Activated, Size, or Load time once the game's log has timed the mods. Only the view changes; the load order stays as it is.</li>
   <li><b>Group</b> shows each category once, and inside it each tag once, wherever those mods sit in the load order.</li>
-  <li><b>Columns:</b> Author, Version, Load, Updated, Downloaded, Activated and Size.</li>
+  <li><b>Columns:</b> Author, Version, Load time, Updated, Downloaded, Activated and Size.</li>
 </ul>
-<p>Click a heading to order by it, again to reverse. Drag a heading, or press <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Left</kbd> or <kbd>Right</kbd>, to move it, and drag an edge to size the column left of it. Columns keep their proportions at any window size, and a list too narrow for them scrolls sideways. The Inactive list has its own columns and order, by category at first. Settings has row sizes: Compact, Roomy, and With pictures, which shows each mod's preview.</p>
+<p>Click a heading to order by it, again to reverse. Drag a heading, or press <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Left</kbd> or <kbd>Right</kbd>, to move it, and drag an edge to size the column left of it. Columns keep their proportions at any window size, and a list too narrow for them scrolls sideways. The Inactive list has its own columns and order, by category at first. Settings has row sizes: Compact, Roomy, and With pictures, which shows each active mod's preview, and the inactive ones' too with <b>Pictures of inactive mods</b>. A mod with no picture in its folder shows the one from its Workshop page. A long name wraps to a second line.</p>
 
 <h3 id="mods-categories">Categories</h3>
-<p>RimStack files every mod under one category from what is inside it, never from its name: loaders, game and DLC, libraries, content, patches, textures, interface, performance. Categories load in a fixed order, which is a large part of a sensible load order with no rules at all. Choose another one for any mod under <b>Filed under</b> in its About tab, and your choice stands over RimStack's.</p>
+<p>RimStack files every mod under one category from what is inside it, never from its name: loaders, game and DLC, libraries, content, patches, textures, sound, interface, gameplay and performance, and translations. Categories load in a fixed order, which is a large part of a sensible load order with no rules at all. A translation names the mod it translates and loads after the rest. Choose another category for any mod under <b>Category</b> in its About tab, or for several selected mods at once from the bar below the list. Your choice stands over RimStack's.</p>
 
 <h3 id="mods-save">Save, Undo, Redo</h3>
 <p>Every change happens in RimStack first. <b>Save</b> (<kbd>Ctrl</kbd> <kbd>S</kbd>) lights up when the list differs from the game's file, and writes it. <kbd>Ctrl</kbd> <kbd>Z</kbd> and <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> undo and redo every list change. If the game's file changes outside RimStack, you are offered its list instead of having it taken for you.</p>
 
 <h3 id="mods-sort">Sort</h3>
 <p>Sort never changes the list by itself. It shows the order your rules ask for, with every move and the rule behind it, and you choose <b>Apply</b> or <b>Discard</b>.</p>
-<figure><img src="img/sort.webp" alt="Sort preview: Sorting would move 26 mods, each move listed on the right with its reason, Apply and Discard above the load order" loading="lazy" width="1600" height="956"><figcaption>Each mod that would move shows how far, and the preview on the right gives the reason. Nothing changes until you choose Apply.</figcaption></figure>
+<figure><img src="img/sort.webp" alt="Sort preview: Sorting would move 10 mods, each move listed on the right with its reason, Apply and Discard above the load order" loading="lazy" width="1600" height="956"><figcaption>Each mod that would move shows how far, and the preview on the right gives the reason. Nothing changes until you choose Apply.</figcaption></figure>
 <p>The rules come from four places, strongest first:</p>
 <ol class="steps">
-  <li><b>Your own rules,</b> such as "load after" or "load before", added in a mod's Load order tab.</li>
+  <li><b>Custom rules,</b> your own: <b>Load after…</b> and <b>Load before…</b> in a mod's Load order tab.</li>
   <li><b>Community rules</b> kept by players, for mods whose files don't say enough (optional, from <a href="#settings-sorting">Settings</a>).</li>
-  <li><b>Each mod's own rules</b> from its <code>About.xml</code>. A required mod is also loaded first, which the game itself doesn't insist on.</li>
-  <li><b>Hints read from the files:</b> a mod whose patches or defs point at another mod's defs, and the game code each mod patches with Harmony. RimStack reads the compiled DLLs and runs nothing. A hint gives way to every other rule.</li>
+  <li><b>Mod rules</b> from each mod's <code>About.xml</code>. A required mod is also loaded first, which the game itself doesn't insist on.</li>
+  <li><b>Detected from files:</b> a mod whose patches or defs point at another mod's defs, and the game code each mod patches with Harmony. RimStack reads the compiled DLLs and runs nothing. A hint gives way to every other rule.</li>
 </ol>
 <p>Among the orders that keep every rule, Sort picks the one closest to your current list, so nothing moves without a reason. When rules contradict each other, the weakest one is dropped and named.</p>
 
@@ -457,13 +458,13 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
       <li>a missing requirement, with its fix beside it</li>
       <li>two mods that don't go together</li>
       <li>a mod made for another game version</li>
-      <li>a mod installed twice</li>
+      <li>a mod installed twice, or two mods with one package ID, of which only one can be active</li>
+      <li>a mod listed twice in the load order, with <b>Remove the second</b></li>
       <li>a mod loaded against its own rules, or above the game or a DLC it needs</li>
-      <li>textures provided twice</li>
     </ul>
-    <p>Any warning can be ignored from the mod's menu or its details. "Made for another game version" can be ignored for every mod at once, until the game updates.</p>
+    <p>A missing requirement is not reported when an active mod stands in for it, such as a fork with the same code. "Made for another game version" can be ignored for one mod, or for every mod at once until the game updates.</p>
   </div>
-  <figure><img src="img/problems.webp" alt="The problems panel: 27 warnings for mods that do not list RimWorld 1.7, with Find the broken mod and Ignore all 27" loading="lazy" width="340" height="556"></figure>
+  <figure><img src="img/problems.webp" alt="The problems panel: four mods that do not list RimWorld 1.7 with Ignore all, and two mods in the wrong order with Sort beside each" loading="lazy" width="363" height="515"></figure>
 </div>
 
 <h3 id="mods-details">A mod's details</h3>
@@ -471,15 +472,15 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
   <div>
     <p>Select a mod to see its picture, author, source, version and size, with <b>Deactivate</b>, <b>Open folder</b> and its Workshop page. Three tabs:</p>
     <ul class="points">
-      <li><b>About</b> starts with what needs your attention before you play, then texture conflicts, a replacement if the mod has one, its facts and category, tags and note, and the description.</li>
-      <li><b>Load order</b> gives its position, what it requires, what it loads after and before and which rule says so, buttons to add your own rule, and the game methods it patches.</li>
+      <li><b>About</b> starts with what needs your attention before you play, then a replacement if the mod has one, <b>Compare shared textures</b> and <b>Compare with vanilla</b>, its details and category, tags and note, its latest changes, and the description.</li>
+      <li><b>Load order</b> gives its position, what it requires, <b>Load after…</b> and <b>Load before…</b> to add your own rule, what it loads after and before and which rule says so, and the game methods it patches.</li>
       <li><b>Files</b> lists the folders the game loads from it, what it contains, and any textures RimStack set aside in it.</li>
     </ul>
     <p>With nothing selected, this side shows the whole list: whether it is playable, what is worth reviewing, and what is kept.</p>
   </div>
-  <figure><img src="img/loadorder.webp" alt="The Load order tab: position 4 of 107 in Loaders, what it requires, Load after and Load before buttons, and what it loads after and before" loading="lazy" width="350" height="731"></figure>
+  <figure><img src="img/loadorder.webp" alt="The Load order tab: position 13 of 44 in Interface, what it requires, Load after and Load before buttons, and what it loads after with the rule behind each" loading="lazy" width="363" height="770"></figure>
 </div>
-<p>Right-click a row (or press the <kbd>Menu</kbd> key) for the mod's menu: copy its name or package id, open its pages, group it under a tag, ignore a warning, copy a Workshop mod to the game's own Mods folder to freeze it, download it again with SteamCMD, unsubscribe, or move it to the bin.</p>
+<p>Right-click a row (or press the <kbd>Menu</kbd> key) for the mod's menu: copy its name or package ID, open its pages, change its category, group it by tag, ignore its version warning, find what conflicts with it, copy a Workshop mod to the game's own Mods folder so Steam no longer changes it, download it again with SteamCMD, freeze a Git mod at its commit, unsubscribe, or move it to the bin. With several mods selected, most of these act on all of them.</p>
 
 <h3 id="mods-filter">Filters</h3>
 <p><kbd>Ctrl</kbd> <kbd>F</kbd> filters both lists. Type part of a name, or one of these; each one narrows the lists further. The box suggests them as you type:</p>
@@ -489,11 +490,14 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
     <tr><td><code>is:error</code> · <code>is:warning</code></td><td>with a problem</td></tr>
     <tr><td><code>is:conflict</code></td><td>sharing textures with another</td></tr>
     <tr><td><code>is:changed</code></td><td>moved or activated since the last save</td></tr>
-    <tr><td><code>is:new</code></td><td>installed since the game was last started</td></tr>
+    <tr><td><code>is:new</code></td><td>installed since the last launch from RimStack</td></tr>
     <tr><td><code>is:recent</code></td><td>updated by Steam in the last week</td></tr>
     <tr><td><code>is:updated</code></td><td>with a newer version, after checking for updates</td></tr>
     <tr><td><code>is:active</code></td><td>in the active list; the inactive one is dimmed or hidden (Settings → Appearance)</td></tr>
     <tr><td><code>is:inactive</code></td><td>in the inactive list; the load order is dimmed or hidden (Settings → Appearance)</td></tr>
+    <tr><td><code>is:outdated</code></td><td>not made for the installed game version; those whose mismatch you ignore are left out</td></tr>
+    <tr><td><code>older:</code></td><td>last updated on the Workshop that many years ago or more, as <code>older:2</code></td></tr>
+    <tr><td><code>is:replaced</code></td><td>with a maintained replacement in the Use This Instead list</td></tr>
     <tr><td><code>is:workshop</code></td><td>from the Workshop</td></tr>
     <tr><td><code>is:local</code></td><td>in the game's Mods folder</td></tr>
     <tr><td><code>is:git</code></td><td>a git checkout</td></tr>
@@ -506,37 +510,29 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
     <tr><td><code>defines:</code> <code>patchesdef:</code></td><td>that define, or patch, this defName exactly</td></tr>
     <tr><td><code>patches:</code></td><td>that patch this method of the game</td></tr>
     <tr><td><code>in:search</code></td><td>with matches in the last <a href="#search">Search</a></td></tr>
-    <tr><td><code>tag:</code> · <code>author:</code></td><td>with this tag · by this author; after <code>tag:</code> the box offers your tags</td></tr>
+    <tr><td><code>tag:</code> · <code>author:</code></td><td>with this tag · by this author; after <code>tag:</code> the box offers your tags. Put one with a space in quotes: <code>tag:"group 1"</code></td></tr>
     <tr><td><code>!</code> before any of them, or a word</td><td>without it: <code>!tag:hud !is:workshop</code> leaves out mods tagged HUD and Workshop mods</td></tr>
   </tbody>
 </table></div>
 
-<h3 id="mods-conflicts">Texture conflicts</h3>
-<p>When two active mods ship the same texture, the one lower in the load order wins all of them. To choose texture by texture, open <b>Compare</b> from either mod's About tab.</p>
-<figure><img src="img/compare.webp" alt="The texture comparison: the shared texture list on the left, both versions side by side, Keep this one under each" loading="lazy" width="1600" height="956"><figcaption>Side by side, as a slider, or as the difference between the two. <kbd>1</kbd> and <kbd>2</kbd> keep the left or the right one, and <kbd>Up</kbd> and <kbd>Down</kbd> go through the list.</figcaption></figure>
-<ul class="points">
-  <li><b>Win all</b> adds one of your rules so this mod loads after the other and wins everything.</li>
-  <li><b>Keep this one</b> against the load order hides the other mod's file by renaming it to <code>.rimstack-hidden</code> inside its folder, so the game skips it. Nothing is deleted. History and the mod's Files tab bring it back.</li>
-  <li>If Steam restores a hidden file when it updates the mod, RimStack hides it again.</li>
-</ul>
-
 <h3 id="mods-several">Several mods at once</h3>
-<figure><img src="img/several.webp" alt="Four mods selected: the side lists them, and a bar below offers Deactivate, Tag, Group, To top, To bottom, Invert and Clear selection" loading="lazy" width="1600" height="956"><figcaption>With several mods selected, the bar below the list acts on all of them.</figcaption></figure>
+<figure><img src="img/several.webp" alt="Four mods selected: the side lists them, and a bar below offers Deactivate, Category, Tag, Group, To top, To bottom, Invert and Clear selection" loading="lazy" width="1600" height="956"><figcaption>With several mods selected, the bar below the list acts on all of them.</figcaption></figure>
 
 <h3 id="mods-tags">Tags, notes, groups</h3>
-<p>Press <kbd>T</kbd> to type tags for the selected mod, and <kbd>N</kbd> for a note. A mod's first tag groups it: inside a category, mods with the same first tag stay side by side under its name. <b>Group</b> in the mod's menu, or in the bar for several mods, sets that first tag. To see every tag gathered in one place without moving anything, choose <b>Group</b> in the <a href="#mods-view">View menu</a>.</p>
+<p>Press <kbd>T</kbd> to type tags for the selected mod, and <kbd>N</kbd> for a note. A mod's first tag groups it: inside a category, mods with the same first tag stay side by side under its name. <b>Group</b> in the mod's menu, or in the bar for several mods, sets that first tag. To see every tag gathered in one place without moving anything, choose <b>Group</b> in the <a href="#mods-view">View menu</a>. If you would rather not have the headings, set <b>Tag headings</b> to Hidden in Settings: the tags stay, but no longer change where Sort puts a mod.</p>
 
-<h3 id="mods-saved-lists">Lists, Rentry and the clipboard</h3>
+<h3 id="mods-saved-lists">Lists, files and Rentry</h3>
 <div class="split">
   <div>
-    <p>The <b>Lists</b> menu at the top keeps named copies of your load order. <b>Use</b> one to bring it back, or <b>Update</b> it with the current list. <b>New</b> starts a load order from <b>Only the game</b> or <b>The game and its expansions</b>; one Undo brings the old one back. <b>Earlier</b> holds the order as it was before each Sort.</p>
-    <p><b>Copy the load order</b> puts it on the clipboard as text, one mod a line. <b>Share on Rentry.co</b> publishes it as a page at a public link and copies the link; the code that edits that page is shown once and not kept. <b>Use the copied list</b> turns a list someone sent you, as names, Workshop links or a Rentry.co link, into your load order. Nothing is written before Save.</p>
+    <p>The <b>Lists</b> menu at the top keeps named copies of your load order. <b>Use</b> one to bring it back, or <b>Update</b> it with the current list. <b>New</b> starts a load order from <b>Base game only</b> or <b>Base game and DLC</b>; one Undo brings the old one back. <b>Earlier</b> holds the order as it was before each Sort.</p>
+    <p><b>Export list…</b> saves the load order as an XML or text file that RimStack, RimSort or RimWorld can read. <b>Import list…</b> opens one, a <code>ModsConfig.xml</code> or a RimSort list included.</p>
+    <p><b>Copy load order</b> puts it on the clipboard as text, one mod a line. <b>Share on Rentry.co</b> publishes it as a page at a public link and copies the link; the code that edits that page is shown once and not kept. <b>Paste list</b> turns a list someone sent you, as names, Workshop links or a Rentry.co link, into your load order. Nothing is written before Save.</p>
   </div>
-  <figure><img src="img/lists.webp" alt="The Lists menu: saved lists with New, a name for the current list, and Clipboard and Rentry.co with Copy the load order, Use the copied list and Share on Rentry.co" loading="lazy" width="380" height="215"></figure>
+  <figure><img src="img/lists.webp" alt="The Lists menu: saved lists with New, a name for the current list, and Import list and Export list, and Clipboard and Rentry.co with Copy load order, Paste list and Share on Rentry.co" loading="lazy" width="377" height="270"></figure>
 </div>
 
 <h3 id="mods-history">History</h3>
-<p><b>History</b>, in the status bar, lists what RimStack changed: the load order as it was before each change, and textures it hid. Each can be brought back, and a load order brought back is written only on Save.</p>
+<p><b>History</b>, in the status bar, lists what RimStack changed: the load order as it was before each change, and textures it set aside. Each can be brought back, and a load order brought back is written only on Save.</p>
 
 <h3 id="mods-broken">Find the broken mod</h3>
 <p>When something breaks and you don't know which mod causes it, RimStack can halve the list until one mod is left:</p>
@@ -544,19 +540,20 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
   <li>Start <b>Find the broken mod</b> from the problems panel, Logs, or <kbd>Ctrl</kbd> <kbd>K</kbd>. Your newest save is copied first.</li>
   <li>Half of the suspects are switched off. Press <b>Save and play</b>, and check in the main menu or a test colony. Don't load or save your real colony during a round.</li>
   <li>Come back and say <b>Works now</b> or <b>Still broken</b>. Repeat until one mod remains.</li>
-  <li>Keep <b>My list without it</b>, or go back to <b>My list as it was</b>.</li>
+  <li>Take the <b>List without this mod</b>, or go back to the <b>Original list</b>.</li>
 </ol>
+<p>If the mod found works in smaller lists, another mod may be conflicting with it. Press <b>Find what conflicts with this mod</b>: the search runs again with that mod, and the mods it needs, always active. The first round tests them with every other mod off, to see whether the mod breaks by itself. You can also start this from the menu of an active mod, or of several selected ones.</p>
     </section>
     <section class="panel" id="downloads">
 <h2 class="panel-title">Downloads</h2>
 <p class="lede">Adding mods, keeping them current, and seeing what changed.</p>
-<figure><img src="img/downloads.webp" alt="The Downloads screen: updates every minute and all Workshop mods current, mods no longer on the Workshop, the mods changed since the game last started, and the download list and SteamCMD on the right" width="1600" height="956"></figure>
+<figure><img src="img/downloads.webp" alt="The Downloads screen: three updates available with Update in Steam, the mods changed since the last launch with a change note, and the download list and SteamCMD on the right" width="1600" height="956"></figure>
 
 <h3 id="downloads-add">Add mods</h3>
-<p>Paste Workshop links, collection links, mod ids or Git links into the box at the top, several at once, and press <b>Look up</b>. Each one found is listed with its name and size; a collection is named, and the mods of it you already have are folded away. Mods you add go to the <b>Download list</b>, the same one the <a href="#workshop">Workshop</a> fills, and from there you choose how to get them:</p>
+<p>Paste Workshop links, collection links, mod ids or Git links into the box at the top, several at once, and press <b>Look up</b>. Each one found is listed with its name and size; a collection is named, and the mods of it you already have are folded away. <b>Activate these mods</b> puts a whole collection in your load order: the installed ones now, the rest once they are downloaded. Mods you add go to the <b>Download list</b>, the same one the <a href="#workshop">Workshop</a> fills, and from there you choose how to get them:</p>
 <ul class="points">
   <li><b>Subscribe in Steam.</b> Steam must be running. It downloads the mods and keeps them up to date afterwards.</li>
-  <li><b>Download with SteamCMD…</b> Into the game's own Mods folder, without subscribing, so Steam won't update them. RimStack can, see below.</li>
+  <li><b>Download</b> with SteamCMD, into the game's own Mods folder, without subscribing. Steam won't update them; RimStack can, see below. This works on Windows, macOS and Linux.</li>
   <li><b>Clone…</b> a Git link into the game's Mods folder. Checking for updates then asks its repository.</li>
 </ul>
 <p>The side pane is resized by dragging its divider or with <kbd>Left</kbd> and <kbd>Right</kbd>, and keeps its width; a double click gives back its first width.</p>
@@ -566,47 +563,83 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
 <ul class="points">
   <li><b>Update in Steam</b> has Steam download them right away; left alone, Steam does it the next time it starts.</li>
   <li><b>Update with SteamCMD</b> downloads each SteamCMD mod again, and the new copy replaces its folder.</li>
-  <li>A Git checkout has its own <b>Update</b>, which moves it forward to the remote and stops if the folder has changes of its own.</li>
+  <li>A Git checkout has its own <b>Commits</b>, which lists what the update brings, and <b>Update</b>, which moves it forward to the remote and stops if the folder has changes of its own. <b>Freeze</b>, under Latest changes in the mod's details, holds it at the commit you choose, and updates skip it until you <b>Unfreeze</b> it.</li>
 </ul>
-<p><b>Update by themselves,</b> offered on your first visit and kept in <a href="#settings-game">Settings</a>, does all of this as often as you choose, from every minute to every hour: Steam downloads the newer versions, SteamCMD downloads its mods again, and each checkout with no changes of its own is updated. Nothing is updated while the game runs, and if Steam isn't running the updates wait for it.</p>
-<p>Mods in the game's Mods folder that RimStack did not download are listed under <b>Version not known</b>. <b>Download again</b> fetches them with SteamCMD so that Check now can follow them from then on. Mods their authors made unlisted are listed under <b>Unlisted on the Workshop</b>: their pages open from a link, but Steam does not say whether they have updates.</p>
+<p><b>Update automatically,</b> offered on your first visit and kept in <a href="#settings-game">Settings</a>, does all of this as often as you choose, from every minute to every hour: Steam downloads the newer versions, SteamCMD downloads its mods again, and each checkout with no changes of its own is updated. Nothing is updated while the game runs, and if Steam isn't running the updates wait for it.</p>
+<p>Mods in the game's Mods folder that RimStack did not download are listed under <b>Unknown version</b>. <b>Download again</b> fetches them with SteamCMD so that Check now can follow them from then on. Mods their authors made unlisted are listed under <b>Unlisted on the Workshop</b>: their pages open from a link, but Steam does not say whether they have updates.</p>
 
-<h3 id="downloads-missing">Needs you</h3>
+<h3 id="downloads-missing">Needs attention</h3>
 <p>Mods the load order needs and that are not installed, each with its fix, and Git checkouts whose update failed, each with <b>Update</b> to try again. The requirements are the same ones the Mods screen counts as errors.</p>
-<p>When the community's Use This Instead list knows a maintained replacement for one of your mods, it is listed with <b>Replacement</b>, its Workshop page, <b>Show old mod</b>, <b>Ignore</b>, and <b>Unsubscribe…</b> to remove the old one.</p>
+<p>When the community's Use This Instead list knows a maintained replacement for one of your mods, it is listed with <b>Subscribe</b> to get it, <b>Replacement</b>, its Workshop page, <b>Show old mod</b>, <b>Ignore</b>, and <b>Unsubscribe…</b> to remove the old one.</p>
 
 <h3 id="downloads-steamcmd">SteamCMD</h3>
-<p>Valve's own downloader, for getting a mod without subscribing. <b>Install SteamCMD</b> fetches it from Valve into RimStack's data folder. It runs with a home folder of its own, so it can't touch Steam's settings. Once installed, its card folds away. On macOS RimStack does not run SteamCMD yet.</p>
+<p>Valve's own downloader, for getting a mod without subscribing. <b>Install SteamCMD</b> fetches it from Valve into RimStack's data folder. It runs with a home folder of its own, so it can't touch Steam's settings. Once installed, its card folds away.</p>
 
-<h3 id="downloads-changed">Changed since the game last started</h3>
+<h3 id="downloads-changed">Changed mods</h3>
 <p>Every mod Steam updated or installed since your last launch, newest first, for all mods, active ones or inactive ones. <b>Fetch change notes</b> brings in what each author wrote about the update. The button beside a mod opens its notes on the Workshop. If the game breaks after an update, this is the list to read first.</p>
     </section>
     <section class="panel" id="textures">
 <h2 class="panel-title">Textures</h2>
-<p class="lede">What this screen does depends on the game's version. Up to 1.6 the game loads a DDS texture faster than a PNG, and RimStack converts them for you, with no extra tool. From 1.7 the game compresses each texture once and keeps it, so RimStack converts nothing and helps you clear the DDS files that only take room.</p>
-<figure><img src="img/textures.webp" alt="The Textures screen on RimWorld 1.7: 15,475 of 16,764 textures have a DDS, a line saying RimStack converts nothing from 1.7, Find spare DDS files, and the mods with their texture counts and sizes" width="1600" height="556"><figcaption>On 1.7 the screen says why it converts nothing, and offers Find spare DDS files instead.</figcaption></figure>
-<p>The top line counts how many textures already have a DDS, and the table lists each mod with its textures and their size as PNG and DDS. <b>Active mods</b> and <b>All mods</b> choose which mods it counts.</p>
+<p class="lede">Two panes: <b>Conflicts</b>, the textures several of your mods share, and <b>Files</b>, the PNG and DDS files on disk. From RimWorld 1.7 the screen opens on Conflicts.</p>
+
+<h3 id="textures-conflicts">Texture conflicts</h3>
+<p>When several active mods ship the same texture, the game uses the one from the mod lowest in the load order. <b>Mod conflicts</b> lists every such texture, with the version of each mod side by side, so you can choose texture by texture. From 1.7, <b>Vanilla</b> does the same for the textures your mods replace in the game itself.</p>
+<figure><img src="img/conflicts.webp" alt="The Textures screen, Mod conflicts: filters and folders of shared textures on the left, two versions of a rifle side by side with their sizes and the one in use framed, and the Keep and Use buttons below" loading="lazy" width="1600" height="956"><figcaption>The version the game uses is framed and marked In use. A size in colour differs from the size most versions have.</figcaption></figure>
+<ul class="points">
+  <li><b>Browse</b> by <b>Folders</b> or by <b>Mods</b>. Under Mods, pick one mod, or a pair, to see only what they share. <b>Compare shared textures</b> and <b>Compare with vanilla</b> in a mod's About tab come here with that mod picked.</li>
+  <li><b>All</b>, <b>To review</b> or <b>Reviewed</b>. RimStack remembers which textures you have been through, and the line above counts them.</li>
+  <li><b>Filters:</b> Different sizes, Low opacity, 3+ versions, and Changed since last review, for the ones a mod update has changed.</li>
+  <li><b>Grid</b> shows every version, <b>Split view</b> two of them under one slider, and <b>Difference</b> only what is not the same.</li>
+  <li><b>Same size</b> draws all versions equally large, <b>True size</b> keeps their proportions. Zoom with <b>Fit</b>, <b>1×</b>, <b>2×</b> or <b>4×</b>. <b>Boost opacity</b> helps with textures too faint to see.</li>
+  <li><kbd>Enter</kbd>, or a click on a version, shows it full screen: <b>Single</b> or <b>Side by side</b>. Right-click one to open the image or its folder.</li>
+</ul>
+
+<h3 id="textures-choosing">Choosing a version</h3>
+<ul class="points">
+  <li><b>Keep</b> leaves the version in use and marks the texture as reviewed. <b>Keep current for all</b> does it for every texture listed.</li>
+  <li><b>Use</b> takes another mod's version for this texture. Its sides and mask go with it; <b>Use for one side only</b> is there when you want to mix.</li>
+  <li><b>Prefer</b> one mod over another settles everything they share. It first shows how many textures would change.</li>
+  <li><b>Use for all…</b>, once the list is narrowed to one mod, takes its version of every texture it has.</li>
+</ul>
+<p>Each choice has its own <b>Undo</b>. The <b>overrides</b> button lists the textures where your choice stands against the load order, and <b>Review again</b> puts one back in the list.</p>
+<p>To start over, <b>Reset choices…</b> under the switches takes back every choice you made, those on mods no longer active too. Browse by <b>Mods</b> and pick one, or a pair, to reset only theirs. RimStack first shows which mods get textures back, and <b>Undo</b> brings your choices back. <b>Reset</b> under a texture does it for that one alone.</p>
+<div class="callout"><p><strong>Nothing is deleted.</strong> A version that would win over your choice is renamed to end in <code>.rimstack-hidden</code>, inside its mod, so the game skips it. If that mod keeps its textures in an archive, your choice is copied into it as a file, which the game reads first; only a PNG can be used that way. Undo, History and the mod's Files tab put things back.</p></div>
+<p>Steam may restore a renamed file when it updates the mod. RimStack then says so: <b>Show</b> lists those textures, and <b>Set aside again</b> applies your choices again.</p>
+<div class="tablewrap"><table>
+  <tbody>
+    <tr><td><kbd>Up</kbd> · <kbd>Down</kbd></td><td>Previous or next texture</td></tr>
+    <tr><td><kbd>Left</kbd> · <kbd>Right</kbd></td><td>Previous or next version</td></tr>
+    <tr><td><kbd>1</kbd> to <kbd>9</kbd></td><td>Use that version and go on</td></tr>
+    <tr><td><kbd>Space</kbd> · <kbd>Shift</kbd> <kbd>Space</kbd></td><td>Keep the current one and go on · keep all</td></tr>
+    <tr><td><kbd>Enter</kbd> · <kbd>Esc</kbd></td><td>Full screen and back</td></tr>
+    <tr><td>Hold <kbd>F</kbd></td><td>See the version in use</td></tr>
+    <tr><td><kbd>G</kbd></td><td>Show the textures as tiles, to look over a folder at once</td></tr>
+  </tbody>
+</table></div>
+
+<h3 id="textures-files">The files</h3>
+<p>What the <b>Files</b> pane does depends on the game's version. Up to 1.6 the game loads a DDS texture faster than a PNG, and RimStack converts them for you, with no extra tool. From 1.7 the game compresses each texture once and keeps it, so RimStack converts nothing and helps you clear the DDS files that only take room.</p>
+<figure><img src="img/textures.webp" alt="The Files pane on RimWorld 1.7: 6,942 of 12,461 textures with DDS files, a line saying conversion is off, Compare with vanilla, Find redundant DDS files, and the mods with their texture counts and sizes" loading="lazy" width="1600" height="589"><figcaption>On 1.7 it says why conversion is off, and offers Find redundant DDS files instead.</figcaption></figure>
+<p>The top line counts how many textures have a DDS, and the table lists each mod with its textures and their size as PNG and DDS. <b>Active mods</b> and <b>All mods</b> choose which mods it counts.</p>
 
 <h3 id="textures-convert">Converting, up to 1.6</h3>
+<figure><img src="img/textures-convert.webp" alt="The Files pane on RimWorld 1.6: a progress line, Convert remaining, and a Convert button beside each mod not converted yet" loading="lazy" width="1600" height="556"></figure>
 <p><b>Convert remaining</b> writes a <code>.dds</code> beside every <code>.png</code> that has none, inside each mod's own folder. The PNG files are not changed. Each row can also be converted on its own, or skipped with <b>Skip this mod</b>.</p>
 <ul class="points">
   <li>Textures with transparency are written as BC7, the others as DXT1, with mipmaps.</li>
   <li>Stopping finishes the mod it is on. What is done stays done.</li>
-  <li><b>Rebuild out of date</b> converts again where a PNG changed after its DDS was made.</li>
+  <li><b>Rebuild outdated DDS files</b> converts again where a PNG changed after its DDS was made.</li>
   <li>Steam may delete the DDS files when it updates a mod. They then show as not converted again.</li>
 </ul>
 
 <h3 id="textures-removing">Removing</h3>
-<div class="callout"><p><strong>Only what RimStack made.</strong> Every file it writes is recorded. <b>Remove all converted…</b>, or <b>Remove converted</b> for one mod, deletes only those files, and only if they haven't changed since. A DDS the mod author shipped is never touched. This works on 1.7 too, to clear what RimStack made before.</p></div>
+<div class="callout"><p><strong>Only what RimStack made.</strong> Every file it writes is recorded. <b>Delete all converted DDS files…</b>, or <b>Delete converted DDS files</b> for one mod, deletes only those files, and only if they haven't changed since. A DDS the mod author shipped is never touched. This works on 1.7 too, to clear what RimStack made before.</p></div>
 
-<h3 id="textures-spare">Spare DDS files, from 1.7</h3>
-<p>Many Workshop mods still ship a DDS beside each PNG. From 1.7 the game makes its own from the PNG, so those files only take room. <b>Find spare DDS files</b> decodes each DDS beside a PNG in your Workshop mods and keeps the ones that show the same picture. The result lists them by mod, biggest first, and <b>Delete them…</b> removes them once you confirm. A file that changed since, or lost its PNG, is left alone, and Steam brings the files back when it updates or verifies the mod.</p>
+<h3 id="textures-spare">Redundant DDS files, from 1.7</h3>
+<p>Many Workshop mods still ship a DDS beside each PNG. From 1.7 the game makes its own from the PNG, so those files only take room. <b>Find redundant DDS files</b> decodes each DDS beside a PNG in your Workshop mods and keeps the ones that show the same picture. The result lists them by mod, biggest first, and <b>Delete DDS files…</b> removes them once you confirm. A file that changed since, or lost its PNG, is left alone, and Steam brings the files back when it updates or verifies the mod.</p>
 
 <h3 id="textures-check">Check all mods</h3>
 <p>Reads the header of every DDS file of your installed mods, including the author's own, and finds the ones the game would refuse: not really a DDS, cut short, a format the game has no reader for, or compressed at a size that isn't a multiple of four. On 1.7 it also follows the new engine's rules: only DXT1, DXT5 and BC7 are read, and a loose DDS hides the texture the mod packed in its <code>Assets.zip</code>. <b>Set all aside…</b> renames each to <code>.dds.rimstack-bad</code>, so the game loads the mod's own texture instead.</p>
-
-<h3 id="textures-conflicts">Two mods, one texture</h3>
-<p>Choosing between two mods that ship the same texture is done on the Mods screen. See <a href="#mods-conflicts">texture conflicts</a>.</p>
     </section>
     <section class="panel" id="workshop">
 <h2 class="panel-title">Workshop</h2>
@@ -614,38 +647,38 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
 <figure><img src="img/workshop.webp" alt="The Workshop section: the search box, categories and game versions with counts on the left, results in the middle, the download list on the right" loading="lazy" width="1600" height="956"></figure>
 
 <h3 id="workshop-search">Searching</h3>
-<p>Words match titles, authors and package ids. The box also takes <code>w:</code> and an id for one item, <code>t:</code> a tag, <code>d:</code> an expansion, <code>m:</code> the mods that need a mod, <code>a:</code> an author, or a pasted Workshop or collection link. The sort button orders the results: newest, recently updated, or best match.</p>
-<p>On the left, each category and game version has <b>+</b> to show only those and <b>−</b> to hide them, with the expansions a mod needs below. <b>Hide mods that need an expansion I don't own</b> and <b>Show incompatible items</b> narrow it further.</p>
+<p>Words match titles, authors and package IDs. The box also takes <code>w:</code> and an id for one item, <code>t:</code> a tag, <code>d:</code> an expansion, <code>m:</code> the mods that need a mod, <code>a:</code> an author, or a pasted Workshop or collection link. The sort button orders the results: newest, recently updated, trending, most subscribed, or best match.</p>
+<p>On the left, each category and game version has <b>+</b> to show only those and <b>−</b> to hide them, with the expansions a mod needs below. <b>Hide mods you have</b>, <b>Hide mods that need missing DLC</b> and <b>Show incompatible items</b> narrow it further. The filters also apply to the mods of one author.</p>
 
 <h3 id="workshop-key">With or without a Steam key</h3>
-<p>Without a key, the Workshop section searches the Workshop database: a list of the Workshop's mods, downloaded once from the community database and refreshed from Settings. With a Steam Web API key, set in <a href="#settings-key">Settings</a>, it searches Steam itself, with Steam's own sorts such as trending and most subscribed, mods newer than the database, collections, more by the same author, votes and screenshots.</p>
+<p>The Workshop section searches Steam itself, newest mods included, with Steam's own sorts such as trending and most subscribed. Only what you search for is sent. What a mod requires and its DLC come from the community's Workshop database, which also takes over when Steam can't be reached; a mod newer than that database shows no requirements. A Steam Web API key, set in <a href="#settings-key">Settings</a>, adds collections, more by the same author, votes, screenshots and mature mods.</p>
 
 <h3 id="workshop-get">Getting mods</h3>
-<p>Select a mod to see its description, what it requires, what needs it, more by its author, and its change notes. <b>Add</b> puts it on the <b>Download list</b>; <b>Add with what it requires</b> adds its requirements too. From the list, <b>Subscribe in Steam</b> has Steam download and update them, and <b>Download with SteamCMD…</b> puts them in the game's own Mods folder without subscribing. It is the same list as on <a href="#downloads-add">Downloads</a>.</p>
+<p>Select a mod to see its description, what it requires, what needs it, more by its author, and its change notes. A mod you have can be activated, deactivated or unsubscribed from here. <b>Add</b> puts it on the <b>Download list</b>; <b>Add with dependencies</b> adds its requirements too. From the list, <b>Subscribe in Steam</b> has Steam download and update them, and <b>Download</b>, with SteamCMD, puts them in the game's own Mods folder without subscribing. It is the same list as on <a href="#downloads-add">Downloads</a>. For a collection, <b>Activate collection mods</b> puts it in your load order.</p>
     </section>
     <section class="panel" id="saves">
 <h2 class="panel-title">Saves</h2>
 <p class="lede">Every save, compared with your load order before you load it.</p>
-<figure><img src="img/saves.webp" alt="The Saves screen: four saves with their mod counts and differences, the selected one detailed on the right" width="1600" height="956"></figure>
+<figure><img src="img/saves.webp" alt="The Saves screen: three saves with their mod counts and differences, the selected one detailed on the right" width="1600" height="956"></figure>
 
 <h3 id="saves-list">The list</h3>
-<p>Each save shows when it was played, the game version, how many mods it used, and short marks for how it differs from your load order now: mods not active, another game version, mods added, a different order. Marks that can break a save are coloured. Mods added or moved are not.</p>
+<p>Each save shows when it was played, the game version, how many mods it used, and short marks for how it differs from your load order now: mods not active, another game version, mods added, a different order. Marks that can break a save are coloured. Mods added or moved are not. If you sort your saves into folders with RimSaves or UI Rethemed, the folders, pictures and earlier versions they keep are shown too.</p>
 
 <h3 id="saves-details">A save's details</h3>
 <ul class="points">
   <li>The colony: name, colonists, settlements, storyteller, difficulty, scenario and seed.</li>
-  <li><b>Differences from the current list:</b> mods the save was played with that are not installed, or not active now, mods active now that it was not played with, and whether the shared mods are in another order.</li>
-  <li><b>Use this save's mod list</b> makes it your load order on the Mods screen. Save writes it.</li>
-  <li><b>Save its list as…</b> keeps it under <a href="#mods-saved-lists">saved lists</a>.</li>
+  <li><b>Changes since this save:</b> mods the save was played with that are not installed, or not active now, mods active now that it was not played with, and whether the shared mods are in another order.</li>
+  <li><b>Use this mod list</b> makes it your load order on the Mods screen. Save writes it.</li>
+  <li><b>Save list</b> keeps it under a name in your <a href="#mods-saved-lists">saved lists</a>.</li>
 </ul>
 
 <h3 id="saves-backups">Backups</h3>
-<p>When you press Play, the newest save is copied to RimStack's own folder first. The last five are kept. <b>Open the backups folder</b>, on this screen, shows them.</p>
+<p>When you press Play, the newest save is copied to RimStack's own folder first. The last five are kept. <b>Open backups folder</b>, on this screen, shows them.</p>
     </section>
     <section class="panel" id="logs">
 <h2 class="panel-title">Logs</h2>
 <p class="lede">The game's log can run to thousands of lines. RimStack groups it into the errors that matter and names the mod behind each one. It reads the logs of RimWorld 1.6 and of 1.7, which keeps its log in a new place.</p>
-<figure><img src="img/logs-errors.webp" alt="The Errors view: the launches on the left, and an error with the mod it points at" width="1085" height="210"><figcaption>One error that repeats counts once, with how many times it was logged.</figcaption></figure>
+<figure><img src="img/logs-errors.webp" alt="The Errors view: the launches on the left, two errors in the middle, and the selected one with its stack trace, Show in log and Copy report on the right" loading="lazy" width="1600" height="500"><figcaption>One error that repeats counts once, with how many times it was logged.</figcaption></figure>
 
 <h3 id="logs-views">Three views</h3>
 <ul class="points">
@@ -655,7 +688,7 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
 </ul>
 
 <h3 id="logs-launches">Launches</h3>
-<p>The game keeps the logs of its last two launches. RimStack also records each launch it starts: its load order and how it went. Settings decides how many logs to keep. For a recorded launch you can see whether its load order is the same as now, and <b>Use its list</b> to make it your load order again.</p>
+<p>The game keeps the logs of its last two launches. RimStack also records each launch it starts: its load order and how it went. Settings decides how many logs to keep. For a recorded launch you can see whether its load order is the same as now, and <b>Use this mod list</b> to make it your load order again.</p>
 <p><b>Since the last clean launch</b> lists what changed between the last launch without errors and now.</p>
 
 <h3 id="logs-broken">When no mod is named</h3>
@@ -664,19 +697,19 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
     <section class="panel" id="search">
 <h2 class="panel-title">Search</h2>
 <p class="lede">Finds a word or a pattern in the files of your mods, grouped by mod and file. <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>F</kbd> comes here from anywhere.</p>
-<figure><img src="img/search-files.webp" alt="The Search section: a search for MeditationFocus in active mods, 1,061 matches in 140 files of 20 mods, grouped by mod and file, with the file shown on the right" loading="lazy" width="1600" height="956"></figure>
+<figure><img src="img/search-files.webp" alt="The Search section: a search for MeditationFocus in active mods, 222 matches in 37 files of 10 mods, grouped by mod and file, with the file shown on the right" loading="lazy" width="1600" height="956"></figure>
 
 <h3 id="search-options">Where and how</h3>
 <ul class="points">
-  <li><b>Where:</b> active mods, inactive mods, all installed mods, only the selected mod, local or Workshop mods, or the mods' settings files.</li>
+  <li><b>Search in:</b> active mods, inactive mods, all installed mods, only the selected mod, local or Workshop mods, or the mods' settings files.</li>
   <li><b>Match case</b>, <b>Whole word</b> and <b>Regular expression</b>.</li>
   <li><b>File types:</b> such as <code>xml, cs</code>, separated by commas, semicolons or spaces; a dot is every text file. The box suggests the types the chosen mods hold.</li>
-  <li><b>Leave out folders named</b> Languages, Source, Textures or .git.</li>
+  <li><b>Exclude folders named</b> Languages, Source, Textures or .git.</li>
 </ul>
 <p>Changing an option searches again. <b>Recent</b> brings back the searches made before.</p>
 
 <h3 id="search-results">Results</h3>
-<p>Matches are grouped by mod, then file, with the lines around each. <b>Filter these results</b> narrows them, and <b>Mods with matches</b> picks one mod. The file is shown beside them, with <b>Open file</b>, <b>Open folder</b>, <b>Copy path</b> and <b>Copy line</b>; <kbd>Enter</kbd> opens the file and <kbd>Ctrl</kbd> <kbd>C</kbd> copies the line. <b>Show these mods in the list</b> goes to the Mods screen with the filter <code>in:search</code>.</p>
+<p>Matches are grouped by mod, then file, with the lines around each. <b>Filter results</b> narrows them, and <b>Mods with matches</b> picks one mod. The file is shown beside them, with <b>Open file</b>, <b>Open folder</b>, <b>Copy path</b> and <b>Copy line</b>; <kbd>Enter</kbd> opens the file and <kbd>Ctrl</kbd> <kbd>C</kbd> copies the line. <b>Show matching mods</b> goes to the Mods screen with the filter <code>in:search</code>.</p>
     </section>
     <section class="panel" id="settings">
 <h2 class="panel-title">Settings</h2>
@@ -685,19 +718,20 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
 <h3 id="settings-game">Game and folders</h3>
 <ul class="points">
   <li><b>Folders.</b> The game, its config and saves, and Workshop mods, found through Steam. Type another folder to use it. RimStack checks it after a pause, refuses one that isn't right, and reads the mods of one that is. Empty the box to have it found again.</li>
-  <li><b>Play starts the game</b> through Steam, or directly from its folder for a copy that isn't Steam's. <b>Launch arguments</b> are passed to the game, as in Steam's own launch options.</li>
+  <li><b>Launch method:</b> through Steam, or Direct from its folder for a copy that isn't Steam's. <b>Launch arguments</b> are passed to the game, as in Steam's own launch options.</li>
   <li><b>Load order.</b> The file Save writes, and the copies kept beside it.</li>
-  <li><b>Updates.</b> <b>Update by themselves</b> and <b>How often</b>, from every minute to every hour. Whether Git is installed, and <b>Git for Workshop mods</b>, which checks Workshop mods kept as Git checkouts too.</li>
+  <li><b>Updates.</b> <b>Update automatically</b> and <b>Frequency</b>, from every minute to every hour. Whether Git is installed, and <b>Git for Workshop mods</b>, which checks Workshop mods kept as Git checkouts too.</li>
 </ul>
 
 <h3 id="settings-appearance">Appearance</h3>
-<figure><img src="img/settings-look.webp" alt="Settings, Appearance: theme, language, colours, font, text size, mod rows, a list the filter leaves out, motion, contrast and first-run hints" loading="lazy" width="1600" height="956"></figure>
+<figure><img src="img/settings-look.webp" alt="Settings, Appearance: theme, language, colours, font, text size, mod rows, lists with no matches, tag headings, motion and contrast" loading="lazy" width="1600" height="956"></figure>
 <ul class="points">
   <li><b>Theme:</b> Rim, Dark, OLED or Light. <b>Colours</b> reads your own colours for a theme from <code>theme.json</code>, and an edit to it shows at once.</li>
   <li><b>Language,</b> and <b>Edit translations</b> to change any text in your language.</li>
   <li><b>Font</b> and <b>Text size</b>. Rows, buttons and bars grow with the text.</li>
-  <li><b>Mod rows:</b> Compact, Roomy, or With pictures.</li>
-  <li><b>A list the filter leaves out:</b> Dimmed, where mods can still be dropped on it, or Hidden.</li>
+  <li><b>Mod rows:</b> Compact, Roomy, or With pictures. <b>Pictures of inactive mods</b> shows them on that side too.</li>
+  <li><b>Lists with no matches</b> when you filter: Dimmed, where mods can still be dropped, or Hidden.</li>
+  <li><b>Tag headings</b> shown or hidden inside each category.</li>
   <li><b>Motion</b> Reduced: nothing slides, fades or spins. <b>Contrast</b> High: grey text and thin lines get stronger, and panels get an outline. <b>First-run hints</b> can be shown again.</li>
   <li><b>Workshop pages open in</b> your browser or in Steam.</li>
 </ul>
@@ -705,22 +739,22 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
 <h3 id="settings-sorting">Sorting</h3>
 <figure><img src="img/settings-sort.webp" alt="Settings, Sorting: community rules, patch and def hints, community databases and game version mismatch" loading="lazy" width="1600" height="956"></figure>
 <ul class="points">
-  <li><b>Community rules</b> on or off, and whether <b>patch and def hints</b> are used by Sort or only shown.</li>
-  <li><b>Community databases,</b> fetched from GitHub when you ask: the Community Rules Database, No Version Warning (mods that work on this game version without saying so), Use This Instead (maintained replacements for abandoned mods) and the Steam Workshop Database (the Workshop's mods, for the Workshop section and the names of mods that are not installed). Each can be switched off.</li>
-  <li><b>Your rules in RimSort,</b> when RimSort's files are found, can be imported.</li>
+  <li><b>Community rules</b> on or off, and whether <b>Patch and def hints</b> are used by Sort or only shown.</li>
+  <li><b>Community databases,</b> fetched from GitHub when you ask, then checked once a day when RimStack starts and downloaded again only if they changed: the Community Rules Database, No Version Warning (mods that work on this game version without saying so), Use This Instead (maintained replacements for abandoned mods) and the Steam Workshop Database (the Workshop's mods, for the Workshop section and the names of mods that are not installed). Each can be switched off.</li>
+  <li><b>Your rules and tags in RimSort,</b> when RimSort's files are found, can be imported.</li>
   <li><b>Game version mismatch:</b> warn, ignore for this game version, or ignore, and the mods you marked as working on this version.</li>
 </ul>
 
 <h3 id="settings-key">Steam Web API key</h3>
-<p>Optional. With a key, the <a href="#workshop">Workshop</a> section searches Steam itself instead of the downloaded database. <b>Open Steam's key page</b> gets one, and <b>Check and keep</b> stores it in your computer's credential store, never in the settings file. Anyone who has your key can read and cancel your trade offers, so share it with no one. <b>Show mods Steam marks as mature</b> works only with a key.</p>
+<p>Optional. With a key, the <a href="#workshop">Workshop</a> section also shows collections, more by the same author, votes and screenshots. <b>Open Steam key page</b> gets one, and <b>Check and keep</b> stores it in your computer's credential store, never in the settings file. Anyone who has your key can read and cancel your trade offers, so share it with no one. <b>Show mature mods</b> works only with a key.</p>
 
 <h3 id="settings-rimstack">RimStack</h3>
 <ul class="points">
-  <li><b>When the game misbehaves:</b> <b>Verify with Steam</b> has Steam compare every game file with its own copy. <b>Set aside…</b> moves every mod's settings file out of the game's Config folder into a dated folder of RimStack's, so mods start from their defaults. Moving the files back restores them.</li>
-  <li><b>List from before RimStack:</b> brings back the load order the game had before RimStack first saved.</li>
+  <li><b>Troubleshooting:</b> <b>Verify with Steam</b> has Steam compare every game file with its own copy. <b>Set aside…</b> moves every mod's settings file out of the game's Config folder into a dated folder of RimStack's, so mods start from their defaults. Moving the files back restores them.</li>
+  <li><b>Original load order:</b> brings back the load order the game had before RimStack first saved.</li>
   <li><b>Logs kept,</b> and the folders RimStack keeps its records, settings and diagnostics in.</li>
-  <li><b>Look for a new version at each start,</b> Stable or Nightly, or <b>Look now</b>. It only tells you; it installs nothing by itself.</li>
-  <li><b>Report a problem,</b> and <b>Discord and donations</b> for the Discord and ways to support RimStack.</li>
+  <li><b>Check for updates at startup,</b> Stable or Nightly, or <b>Check now</b>. It only tells you; it installs nothing by itself.</li>
+  <li><b>Report a problem,</b> and <b>Donations and Discord</b> for ways to support RimStack and the Discord.</li>
 </ul>
     </section>
   </section>
@@ -734,7 +768,7 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
         <tbody>
           <tr><td>Windows</td><td>Installer (<code>-setup.exe</code>) or zip</td></tr>
           <tr><td>macOS</td><td>dmg, Apple silicon and Intel</td></tr>
-          <tr><td>Linux</td><td>AppImage</td></tr>
+          <tr><td>Linux</td><td>AppImage or Flatpak</td></tr>
           <tr><td>Arch (AUR)</td><td>Coming soon</td></tr>
         </tbody>
       </table>
@@ -745,7 +779,7 @@ footer { margin: 72px 0 40px; padding-top: 22px; border-top: 1px solid var(--lin
     <div class="grid">
       <div class="card"><h3>Windows</h3><p>SmartScreen says "Windows protected your PC". Click <b>More info</b>, then <b>Run anyway</b>. For the zip, right-click it, choose <b>Properties</b>, tick <b>Unblock</b>, then extract. If Smart App Control is on (Windows 11), it blocks unsigned programs with no way past it except turning Smart App Control off.</p></div>
       <div class="card"><h3>macOS</h3><p>Drag RimStack to Applications and open it once. Then open <b>System Settings, Privacy &amp; Security</b>, scroll down and click <b>Open Anyway</b> next to RimStack. If macOS says the app is damaged, run this in Terminal: <code>xattr -dr com.apple.quarantine /Applications/RimStack.app</code></p></div>
-      <div class="card"><h3>Linux</h3><p>Make the AppImage executable and run it: <code>chmod +x RimStack-*.AppImage</code>.</p></div>
+      <div class="card"><h3>Linux</h3><p>Make the AppImage executable and run it: <code>chmod +x RimStack-*.AppImage</code>. Or install the Flatpak: <code>flatpak install RimStack-*.flatpak</code>.</p></div>
     </div>
   </section>
 

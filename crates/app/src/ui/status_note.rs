@@ -27,7 +27,7 @@ impl Render for StatusNote {
         let c = theme.colours;
         let demo = self.demo;
         let hint = super::tip::hint(cx);
-        let hinted = !hint.is_empty() && hint != put(&say!("Opens Logs on this launch")).as_str();
+        let hinted = !hint.is_empty() && hint != put(&say!("View this launch in Logs")).as_str();
         let pointed = hinted.then(|| hint.lines().next().unwrap_or_default().to_string());
         let unsaved = super::around::around(cx).read(cx).unsaved.clone();
         let last = super::outside::outside(cx)
@@ -73,15 +73,15 @@ impl Render for StatusNote {
                 ))
             })
             .when_some(last.filter(|_| !hinted), |d, (time, errors)| {
-                let started = put(&say!("Last start of the game {}", moment(time)));
+                let started = put(&say!("Last launch {}", moment(time)));
                 let said = errors.map(|n| match n {
                     0 => (put(&say!("no errors")), c.ink2),
                     n => (
-                        put(&say_n!(n, "{} different error", "{} different errors")),
+                        put(&say_n!(n, "{} unique error", "{} unique errors")),
                         c.err,
                     ),
                 });
-                let tip = put(&say!("Opens Logs on this launch"));
+                let tip = put(&say!("View this launch in Logs"));
                 let last = div()
                     .id("last-start")
                     .flex()

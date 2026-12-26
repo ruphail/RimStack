@@ -147,7 +147,10 @@ mod tests {
         assert_eq!(found.first_file(), Some(mod_root.join("hat.dds").as_path()));
         let hats = &found.mods[0];
         assert_eq!(
-            (hats.name.as_str(), hats.files[0].shown.as_str()),
+            (
+                hats.name.as_str(),
+                hats.files[0].shown.replace('\\', "/").as_str()
+            ),
             ("Hats", "Textures/hat.dds")
         );
         assert_eq!(found.bytes(), dds.len() as u64);

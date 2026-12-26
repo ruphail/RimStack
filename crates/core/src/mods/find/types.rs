@@ -35,7 +35,7 @@ impl FileTypes {
             let extension = token.trim_start_matches('*').trim_start_matches('.');
             if !is_extension(extension) {
                 return Err(Error::refused(said!(
-                    "\"{}\" is not a file type; write extensions like xml, cs or json, or . for every text file",
+                    "Invalid file type {}. Try xml, cs or json. Use . for all text files.",
                     token
                 )));
             }
@@ -46,7 +46,7 @@ impl FileTypes {
         }
         match types.is_empty() {
             true => Err(Error::refused(said!(
-                "name at least one file type, like xml, or . for every text file"
+                "enter an extension like xml or use . for all text files"
             ))),
             false => Ok(FileTypes::Only(types)),
         }
@@ -140,9 +140,9 @@ mod tests {
     #[test]
     fn a_bad_entry_or_none_is_refused_with_a_sentence() {
         let said = |text| FileTypes::parse(text).unwrap_err().sentence().to_string();
-        assert!(said("xml, a/b").starts_with("\"a/b\" is not a file type"));
-        assert!(said(" , ;").starts_with("name at least one file type"));
-        assert!(said("").starts_with("name at least one file type"));
+        assert!(said("xml, a/b").starts_with("Invalid file type a/b"));
+        assert!(said(" , ;").starts_with("enter an extension"));
+        assert!(said("").starts_with("enter an extension"));
     }
 
     #[test]

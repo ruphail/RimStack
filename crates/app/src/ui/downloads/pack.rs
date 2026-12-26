@@ -110,8 +110,8 @@ impl PackCard {
             cx.observe(&made, |_, _, cx| cx.notify()).detach();
             made
         };
-        let token = field(cx);
-        token.update(cx, |t, _| t.set_masked(true));
+        let token = cx.new(|cx| TextField::new(theme.body(), cx).masked());
+        cx.observe(&token, |_, _, cx| cx.notify()).detach();
         let unticked = super::super::app(cx).pack_unticked();
         Self {
             busy: false,
@@ -1071,7 +1071,7 @@ impl Downloads {
             body.extend(self.pack_setup_body(theme, window, cx));
         } else {
             match &self.pack.look {
-                None if self.pack.busy => note = put(&say!("Asking Steam…")),
+                None if self.pack.busy => note = put(&say!("Contacting Steam…")),
                 None => {}
                 Some(Err(e)) => {
                     note = put(&say!("Not checked"));
@@ -1094,7 +1094,7 @@ impl Downloads {
                         );
                     }
                     note = match (self.pack.busy, asked) {
-                        (true, _) => put(&say!("Asking Steam…")),
+                        (true, _) => put(&say!("Contacting Steam…")),
                         (false, 0) if missing > 0 => put(&say!("{} on the way", missing)),
                         (false, 0) => put(&say_n!(
                             look.members,

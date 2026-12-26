@@ -23,6 +23,18 @@ pub fn run_on(executor: gpui::BackgroundExecutor) {
     TESTED.with(|tested| *tested.borrow_mut() = Some(executor));
 }
 
+/// Jobs wait for the test to run its executor, so waiting for one here would never end.
+#[cfg(test)]
+pub fn on_test_executor() -> bool {
+    TESTED.with(|tested| tested.borrow().is_some())
+}
+
+/// Jobs on real threads again: for what waits on them without letting the executor run.
+#[cfg(test)]
+pub fn run_on_threads() {
+    TESTED.with(|tested| *tested.borrow_mut() = None);
+}
+
 thread_local! {
     static WINDOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static IN_JOB: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -156,7 +168,7 @@ fn start(name: String, quick: bool, work: Job) {
         .spawn(move || {
             let (mut quick, mut work) = (quick, work);
             loop {
-                work();
+                contained(work);
                 match RUNNING.held().next(quick) {
                     Some(next) => (quick, work) = next,
                     None => return,
@@ -167,6 +179,10 @@ fn start(name: String, quick: bool, work: Job) {
         *RUNNING.held().count(quick) -= 1;
         rimstack_core::problem!("{name} not started: {problem}");
     }
+}
+
+fn contained<R>(work: impl FnOnce() -> R) -> Option<R> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
 }
 
 /// `work` runs off the window's thread; a view gone by then is not told.
@@ -350,7 +366,7 @@ impl<T: Send + 'static> Single<T> {
                         }
                     }
                 };
-                work(next);
+                contained(|| work(next));
             }
         });
     }
@@ -598,5 +614,21 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_millis(50))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn work_that_panics_leaves_the_single_free_for_the_next() {
+        let single = Single::default();
+        let (seen, heard) = std::sync::mpsc::channel();
+        let work = move |given: u32| {
+            assert_ne!(given, 1, "a made-up failure");
+            let _ = seen.send(given);
+        };
+        single.ask("fails", 1, work.clone());
+        while !single.idle() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        single.ask("works", 2, work);
+        assert_eq!(heard.recv_timeout(Duration::from_secs(5)), Ok(2));
     }
 }

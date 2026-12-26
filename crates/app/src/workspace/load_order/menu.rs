@@ -5,6 +5,7 @@ use crate::workspace::upkeep::Line;
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::mods::library::ModId;
 use rimstack_core::mods::list::Row;
+use rimstack_core::rimworld::paths::Source;
 use rimstack_core::{say, say_n};
 use serde::Serialize;
 
@@ -17,64 +18,35 @@ use serde::Serialize;
 )]
 pub enum Action {
     MoveSelected,
-    MoveAcross {
-        active: bool,
-        index: usize,
-    },
-    OpenFolder {
-        path: String,
-    },
-    OpenUrl {
-        url: String,
-    },
-    CopyText {
-        value: String,
-    },
-    ApplyFix {
-        mod_id: Option<ModId>,
-        fix: FixSaid,
-    },
-    Subscribe {
-        workshop_id: String,
-    },
-    CopyToLocal {
-        ids: Vec<ModId>,
-        ask: Ask,
-    },
-    Redownload {
-        mod_id: ModId,
-        ask: Ask,
-    },
-    Unsubscribe {
-        mod_id: ModId,
-    },
-    UpdateFromGit {
-        mod_id: ModId,
-    },
-    PutInSub {
-        mod_id: ModId,
-        tag: String,
-    },
-    NewSub {
-        mod_id: ModId,
-    },
-    Trust {
-        ids: Vec<ModId>,
-        yes: bool,
-    },
-    Bin {
-        name: String,
-        path: String,
-        mod_id: ModId,
-    },
-    ToggleSub {
-        active: bool,
-        row: usize,
-    },
-    RemoveSub {
-        active: bool,
-        row: usize,
-    },
+    MoveAcross { active: bool, index: usize },
+    OpenFolder { path: String },
+    OpenUrl { url: String },
+    CopyText { value: String },
+    ApplyFix { mod_id: Option<ModId>, fix: FixSaid },
+    Subscribe { workshop_id: String },
+    CopyToLocal { ids: Vec<ModId>, ask: Ask },
+    Redownload { mod_id: ModId, ask: Ask },
+    Unsubscribe { ids: Vec<ModId> },
+    FindConflicting { kept: Vec<String> },
+    UpdateFromGit { mod_id: ModId },
+    Freeze { mod_id: ModId },
+    FollowUpdates { mod_id: ModId },
+    FileUnder { ids: Vec<ModId> },
+    PutInSub { ids: Vec<ModId>, tag: String },
+    NewSub { ids: Vec<ModId> },
+    Trust { ids: Vec<ModId>, yes: bool },
+    Bin { mods: Vec<Binning> },
+    ToggleSub { active: bool, row: usize },
+    RemoveSub { active: bool, row: usize },
+}
+
+/// A mod to move to the bin, with what the question names.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Binning {
+    pub mod_id: ModId,
+    pub name: String,
+    pub path: String,
 }
 
 #[derive(Serialize)]
@@ -159,6 +131,8 @@ pub struct Clicked<'a> {
     pub index: usize,
     pub id: Option<ModId>,
     pub selected: &'a [ModId],
+    /// A search for the broken mod can be started: none runs already.
+    pub searches: bool,
 }
 
 struct Subject {
@@ -173,6 +147,7 @@ struct Subject {
     workshop_page: String,
     steam_page: String,
     repository: String,
+    frozen: String,
     group_choices: Option<Vec<String>>,
     sub: String,
     version_ok: bool,
@@ -207,6 +182,7 @@ impl Subject {
             workshop_page: about.workshop_page.unwrap_or_default(),
             steam_page: about.steam_page.unwrap_or_default(),
             repository,
+            frozen: about.frozen,
             group_choices: Some(about.group_choices),
             sub: about.sub,
             version_ok: about.version_ok,
@@ -229,6 +205,7 @@ impl Subject {
             workshop_page: String::new(),
             steam_page: String::new(),
             repository: String::new(),
+            frozen: String::new(),
             group_choices: None,
             sub: String::new(),
             version_ok: false,
@@ -267,16 +244,60 @@ impl LoadOrder {
             Vec::new()
         };
         let mut groups = vec![self.moving(at, &subject, many)];
-        groups.push(Self::opening(&subject));
+        groups.push(self.searching(app, at, many));
+        groups.push(Self::opening(app, &subject));
         groups.push(Self::fetching(at, &subject));
-        if subject.workshop {
-            groups.push(Self::workshop(app, at, &subject));
+        let mut workshop = if subject.workshop {
+            Self::workshop(app, at, &subject)
+        } else {
+            Vec::new()
+        };
+        if !at.active && !self.previewing() {
+            let ids: Vec<_> = if many {
+                at.selected.to_vec()
+            } else {
+                at.id.into_iter().collect()
+            };
+            let ids: Vec<_> = ids
+                .into_iter()
+                .filter(|id| app.workshop_id(*id).is_some())
+                .collect();
+            if !ids.is_empty() {
+                let label = if ids.len() == 1 {
+                    say!("Unsubscribe…")
+                } else {
+                    say_n!(
+                        ids.len(),
+                        "Unsubscribe from {} mod…",
+                        "Unsubscribe from {} mods…"
+                    )
+                };
+                workshop.push(Entry::item(label, "minus", Action::Unsubscribe { ids }).danger());
+            }
         }
+        groups.push(workshop);
         if !subject.repository.is_empty() {
             groups.push(Self::git(at, &subject));
         }
-        groups.push(Self::filing(at, &subject));
-        groups.push(Self::last(at, &subject, many, &warned));
+        let tagged = if many {
+            self.tagged(at.selected, &subject.sub)
+        } else {
+            Vec::new()
+        };
+        groups.push(Self::filing(at, &subject, many, &tagged));
+        let bin = if many {
+            self.binnable(app, at.selected)
+        } else {
+            match (subject.can_bin, at.id) {
+                (true, Some(mod_id)) => vec![Binning {
+                    mod_id,
+                    name: subject.name.clone(),
+                    path: subject.path.clone(),
+                }],
+                _ => Vec::new(),
+            }
+        };
+        groups.push(Self::last(at, &subject, many, &warned, bin));
         separated(groups)
     }
 
@@ -303,7 +324,51 @@ impl LoadOrder {
         vec![Entry::item(text, icon, action).off(self.previewing())]
     }
 
-    fn opening(subject: &Subject) -> Vec<Entry> {
+    fn searching(&self, app: &App, at: &Clicked, many: bool) -> Vec<Entry> {
+        if !at.active || !at.searches || self.previewing() {
+            return Vec::new();
+        }
+        let ids = if many {
+            at.selected.to_vec()
+        } else {
+            at.id.into_iter().collect()
+        };
+        let kept = self.suspectable(app, &ids);
+        let text = match kept.len() {
+            0 => return Vec::new(),
+            1 => say!("Find what conflicts with this mod"),
+            count => say_n!(
+                count,
+                "Find what conflicts with {} mod",
+                "Find what conflicts with {} mods"
+            ),
+        };
+        vec![Entry::item(
+            text,
+            "search",
+            Action::FindConflicting { kept },
+        )]
+    }
+
+    /// The ids the load order writes for the chosen active mods, less the game's own.
+    fn suspectable(&self, app: &App, chosen: &[ModId]) -> Vec<String> {
+        let loaded = self.reading(app);
+        let Ok((library, _)) = &*loaded else {
+            return Vec::new();
+        };
+        let list = self.list(Side::Active);
+        chosen
+            .iter()
+            .filter(|id| {
+                library
+                    .get(**id)
+                    .is_some_and(|m| m.source != Source::Official)
+            })
+            .filter_map(|id| Some(list.mods()[list.position_of(*id)?].id.clone()))
+            .collect()
+    }
+
+    fn opening(app: &App, subject: &Subject) -> Vec<Entry> {
         let mut group = Vec::new();
         if !subject.path.is_empty() {
             let action = Action::OpenFolder {
@@ -313,16 +378,16 @@ impl LoadOrder {
         }
         if !subject.url.is_empty() {
             let action = Action::OpenUrl {
-                url: subject.url.clone(),
+                url: app.page_address(&subject.url),
             };
-            group.push(Entry::item(say!("Mod's own page"), "link", action));
+            group.push(Entry::item(say!("Mod page"), "link", action));
         }
         let copy = |value: &str| Action::CopyText {
             value: value.to_string(),
         };
         group.push(Entry::item(say!("Copy name"), "copy", copy(&subject.name)));
         if !subject.package_id.is_empty() {
-            let text = say!("Copy package id");
+            let text = say!("Copy package ID");
             group.push(Entry::item(text, "copy", copy(&subject.package_id)));
         }
         group
@@ -365,11 +430,11 @@ impl LoadOrder {
         let mut group = vec![
             Entry::title(say!("Steam Workshop")),
             Entry::item(
-                say!("Page in Steam"),
+                say!("Open in Steam"),
                 "external-link",
                 open(&subject.steam_page),
             ),
-            Entry::item(say!("Page in the browser"), "external-link", open(&page)),
+            Entry::item(say!("Open in browser"), "external-link", open(&page)),
             Entry::item(
                 say!("Copy link"),
                 "copy",
@@ -378,37 +443,33 @@ impl LoadOrder {
                 },
             ),
             Entry::item(
-                say!("Copy to the game's Mods folder…"),
+                say!("Copy to Mods folder…"),
                 "copy",
                 Action::CopyToLocal { ids: copy.ids, ask },
             )
             .off(copying),
         ];
-        if let Some(id) = at.id {
-            if app.steamcmd().is_some() {
-                let ask = Ask {
-                    title: say!("Download {} again", subject.name),
-                    lines: vec![
-                        Line::Said(say!(
-                            "SteamCMD downloads the mod again, and the new copy replaces this folder:"
-                        )),
-                        Line::Path {
-                            path: subject.path.clone(),
-                        },
-                    ],
-                    label: say!("Download"),
-                };
-                let action = Action::Redownload { mod_id: id, ask };
-                group.push(Entry::item(
-                    say!("Download again with SteamCMD…"),
-                    "download",
-                    action,
-                ));
-            }
-            if !at.active {
-                let action = Action::Unsubscribe { mod_id: id };
-                group.push(Entry::item(say!("Unsubscribe…"), "minus", action).danger());
-            }
+        if let Some(id) = at.id
+            && app.steamcmd().is_some()
+        {
+            let ask = Ask {
+                title: say!("Download {} again", subject.name),
+                lines: vec![
+                    Line::Said(say!(
+                        "SteamCMD will replace this folder with a fresh download."
+                    )),
+                    Line::Path {
+                        path: subject.path.clone(),
+                    },
+                ],
+                label: say!("Download"),
+            };
+            let action = Action::Redownload { mod_id: id, ask };
+            group.push(Entry::item(
+                say!("Download again with SteamCMD…"),
+                "download",
+                action,
+            ));
         }
         group
     }
@@ -420,37 +481,84 @@ impl LoadOrder {
         let repository = Action::OpenUrl {
             url: subject.repository.clone(),
         };
-        vec![
+        let mut group = vec![
             Entry::title(say!("Git")),
             Entry::item(say!("Repository"), "link", repository),
-            Entry::item(
-                say!("Update"),
-                "download",
-                Action::UpdateFromGit { mod_id: id },
-            ),
-        ]
+        ];
+        let (update, freeze, follow) = (
+            Action::UpdateFromGit { mod_id: id },
+            Action::Freeze { mod_id: id },
+            Action::FollowUpdates { mod_id: id },
+        );
+        if !subject.frozen.is_empty() {
+            group.push(Entry::item(say!("Unfreeze"), "play", follow));
+            return group;
+        }
+        group.push(Entry::item(say!("Update"), "download", update));
+        if !subject.workshop {
+            group.push(Entry::item(say!("Freeze at this commit"), "pause", freeze));
+        }
+        group
     }
 
-    fn filing(at: &Clicked, subject: &Subject) -> Vec<Entry> {
+    /// The chosen mods whose first tag is `tag`.
+    fn tagged(&self, chosen: &[ModId], tag: &str) -> Vec<ModId> {
+        let listed = |id: &&ModId| {
+            [Side::Active, Side::Inactive].into_iter().any(|side| {
+                let mods = self.list(side).mods();
+                mods.iter()
+                    .any(|m| m.installed == Some(**id) && m.tags.first().is_some_and(|t| t == tag))
+            })
+        };
+        chosen.iter().filter(listed).copied().collect()
+    }
+
+    /// The chosen mods that can be moved to the bin: not the game's own, not in the active list.
+    fn binnable(&self, app: &App, chosen: &[ModId]) -> Vec<Binning> {
+        let loaded = self.reading(app);
+        let Ok((library, _)) = &*loaded else {
+            return Vec::new();
+        };
+        chosen
+            .iter()
+            .filter(|id| self.active.position_of(**id).is_none())
+            .filter_map(|id| Some((*id, library.get(*id)?)))
+            .filter(|(_, m)| m.source != Source::Official)
+            .map(|(mod_id, m)| Binning {
+                mod_id,
+                name: m.display_name().to_string(),
+                path: m.path.to_string_lossy().into_owned(),
+            })
+            .collect()
+    }
+
+    /// For several mods, `tagged` are those under the clicked mod's own tag.
+    fn filing(at: &Clicked, subject: &Subject, many: bool, tagged: &[ModId]) -> Vec<Entry> {
         let (Some(id), Some(choices)) = (at.id, &subject.group_choices) else {
             return Vec::new();
         };
-        let mut group = vec![Entry::title(say!("Group under a tag"))];
-        for tag in choices {
+        let ids = if many { at.selected.to_vec() } else { vec![id] };
+        let own = Some(&subject.sub).filter(|sub| many && !sub.is_empty());
+        let file_under = Action::FileUnder { ids: ids.clone() };
+        let mut group = vec![
+            Entry::item(say!("Category…"), "folder-open", file_under),
+            Entry::title(say!("Group by tag")),
+        ];
+        for tag in own.into_iter().chain(choices) {
             let action = Action::PutInSub {
-                mod_id: id,
+                ids: ids.clone(),
                 tag: tag.clone(),
             };
             group.push(Entry::item(say!("Group under {}", tag), "", action));
         }
         group.push(Entry::item(
-            say!("A new tag…"),
+            say!("New tag…"),
             "plus",
-            Action::NewSub { mod_id: id },
+            Action::NewSub { ids: ids.clone() },
         ));
         if !subject.sub.is_empty() {
             let action = Action::PutInSub {
-                mod_id: id,
+                ids: if many { tagged.to_vec() } else { ids },
                 tag: String::new(),
             };
             group.push(Entry::item(
@@ -462,7 +570,13 @@ impl LoadOrder {
         group
     }
 
-    fn last(at: &Clicked, subject: &Subject, many: bool, warned: &[ModId]) -> Vec<Entry> {
+    fn last(
+        at: &Clicked,
+        subject: &Subject,
+        many: bool,
+        warned: &[ModId],
+        bin: Vec<Binning>,
+    ) -> Vec<Entry> {
         let mut group = Vec::new();
         let trust = |ids: Vec<ModId>, yes| Action::Trust { ids, yes };
         let one = at.id.into_iter().collect::<Vec<_>>();
@@ -470,8 +584,8 @@ impl LoadOrder {
             group.push(Entry::item(
                 say_n!(
                     warned.len(),
-                    "Ignore the game version mismatch of {} mod",
-                    "Ignore the game version mismatch of {} mods"
+                    "Ignore version mismatch for {} mod",
+                    "Ignore version mismatch for {} mods"
                 ),
                 "check",
                 trust(warned.to_vec(), true),
@@ -480,26 +594,30 @@ impl LoadOrder {
             group.push(Entry::item(
                 say_n!(
                     at.selected.len(),
-                    "Warn about the game version of {} mod again",
-                    "Warn about the game version of {} mods again"
+                    "Restore version warning for {} mod",
+                    "Restore version warnings for {} mods"
                 ),
                 "",
                 trust(at.selected.to_vec(), false),
             ));
         } else if subject.version_ok {
-            let text = say!("Warn about its game version again");
+            let text = say!("Show version warning again");
             group.push(Entry::item(text, "", trust(one, false)));
         } else if subject.offer_trust {
-            let text = say!("Ignore the game version mismatch");
+            let text = say!("Ignore version mismatch");
             group.push(Entry::item(text, "check", trust(one, true)));
         }
-        if let (true, Some(id)) = (subject.can_bin, at.id) {
-            let action = Action::Bin {
-                name: subject.name.clone(),
-                path: subject.path.clone(),
-                mod_id: id,
+        if !bin.is_empty() {
+            let text = if many {
+                say_n!(
+                    bin.len(),
+                    "Move {} mod to the bin…",
+                    "Move {} mods to the bin…"
+                )
+            } else {
+                say!("Move to the bin…")
             };
-            group.push(Entry::item(say!("Move to the bin…"), "trash-2", action).danger());
+            group.push(Entry::item(text, "trash-2", Action::Bin { mods: bin }).danger());
         }
         group
     }
@@ -509,14 +627,14 @@ impl LoadOrder {
             return Vec::new();
         };
         let fold = if *collapsed {
-            say!("Show its mods")
+            say!("Expand group")
         } else {
-            say!("Hide its mods")
+            say!("Collapse group")
         };
         vec![
             Entry::item(fold, "", Action::ToggleSub { active, row }),
             Entry::item(
-                say!("Take this tag off these mods"),
+                say!("Remove tag from selected mods"),
                 "x",
                 Action::RemoveSub { active, row },
             ),
@@ -525,158 +643,4 @@ impl LoadOrder {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::workspace::tests::installed;
-
-    fn mod_at(root: &std::path::Path, folder: &str, id: &str) {
-        let about = root.join(folder).join("About");
-        std::fs::create_dir_all(&about).unwrap();
-        let xml =
-            format!("<ModMetaData><packageId>{id}</packageId><name>{id}</name></ModMetaData>");
-        std::fs::write(about.join("About.xml"), xml).unwrap();
-    }
-
-    fn id_of(order: &LoadOrder, key: &str) -> (Side, usize, ModId) {
-        [Side::Active, Side::Inactive]
-            .into_iter()
-            .find_map(|side| {
-                let at = order.list(side).mods().iter().position(|m| m.id == key)?;
-                Some((side, at, order.list(side).mods()[at].installed?))
-            })
-            .unwrap()
-    }
-
-    fn shown(entries: &[Entry]) -> Vec<String> {
-        let each = |e: &Entry| match (&e.title, &e.text, e.line) {
-            (Some(title), _, _) => format!("# {title}"),
-            (_, Some(text), _) => text.to_string(),
-            _ => "-".to_string(),
-        };
-        entries.iter().map(each).collect()
-    }
-
-    fn menu(order: &mut LoadOrder, app: &App, key: &str, selected: &[&str]) -> Vec<Entry> {
-        let (side, index, id) = id_of(order, key);
-        let chosen: Vec<ModId> = selected.iter().map(|k| id_of(order, k).2).collect();
-        let at = Clicked {
-            active: side == Side::Active,
-            index,
-            id: Some(id),
-            selected: &chosen,
-        };
-        order.row_menu(app, &at)
-    }
-
-    #[test]
-    fn a_local_mod_offers_its_folder_a_tag_and_the_bin() {
-        let (_tmp, app) = installed();
-        let mut order = LoadOrder::read(&app, true, None);
-        let entries = menu(&mut order, &app, "ann.roads", &["ann.roads"]);
-        assert_eq!(
-            shown(&entries),
-            [
-                "Activate",
-                "-",
-                "Open folder",
-                "Copy name",
-                "Copy package id",
-                "-",
-                "# Group under a tag",
-                "A new tag…",
-                "-",
-                "Move to the bin…",
-            ]
-        );
-        assert!(entries.last().unwrap().danger);
-        assert!(matches!(
-            entries[0].action,
-            Some(Action::MoveAcross {
-                active: false,
-                index: 0
-            })
-        ));
-    }
-
-    #[test]
-    fn a_workshop_mod_offers_steam_and_can_be_unsubscribed_only_while_inactive() {
-        let (tmp, app) = installed();
-        mod_at(tmp.path(), "workshop/900002", "Ann.Shop");
-        app.rescan();
-        let mut order = LoadOrder::read(&app, true, None);
-        let entries = menu(&mut order, &app, "ann.shop", &["ann.shop"]);
-        let texts = shown(&entries);
-        assert!(texts.contains(&"# Steam Workshop".to_string()));
-        assert!(texts.contains(&"Page in Steam".to_string()));
-        assert!(texts.contains(&"Unsubscribe…".to_string()));
-        assert!(!texts.contains(&"Download again with SteamCMD…".to_string()));
-        let copy = entries
-            .iter()
-            .find(|e| matches!(e.action, Some(Action::CopyToLocal { .. })))
-            .unwrap();
-        assert!(!copy.off);
-        let unsubscribe = entries
-            .iter()
-            .find(|e| matches!(e.action, Some(Action::Unsubscribe { .. })))
-            .unwrap();
-        assert!(unsubscribe.danger);
-    }
-
-    #[test]
-    fn a_git_mod_offers_its_repository_and_an_update() {
-        let (tmp, app) = installed();
-        let root = tmp.path().join("game/Mods/roads");
-        std::fs::create_dir_all(root.join(".git")).unwrap();
-        std::fs::write(
-            root.join(".git/config"),
-            "[remote \"origin\"]\n\turl = https://github.com/ann/roads.git\n",
-        )
-        .unwrap();
-        app.rescan();
-        let mut order = LoadOrder::read(&app, true, None);
-        let entries = menu(&mut order, &app, "ann.roads", &["ann.roads"]);
-        let texts = shown(&entries);
-        let at = texts.iter().position(|t| t == "# Git").unwrap();
-        assert_eq!(texts[at + 1..at + 3], ["Repository", "Update"]);
-        assert!(matches!(
-            &entries[at + 1].action,
-            Some(Action::OpenUrl { url }) if url == "https://github.com/ann/roads"
-        ));
-    }
-
-    #[test]
-    fn a_mod_among_several_chosen_moves_them_all() {
-        let (tmp, app) = installed();
-        mod_at(tmp.path(), "game/Mods/hats", "Ann.Hats");
-        app.rescan();
-        let mut order = LoadOrder::read(&app, true, None);
-        let entries = menu(&mut order, &app, "ann.roads", &["ann.roads", "ann.hats"]);
-        assert_eq!(
-            entries[0].text.as_ref().unwrap().to_string(),
-            "Activate 2 mods"
-        );
-        assert!(matches!(entries[0].action, Some(Action::MoveSelected)));
-    }
-
-    #[test]
-    fn a_tag_heading_offers_to_fold_and_to_untag() {
-        let (_tmp, app) = installed();
-        let mut order = LoadOrder::read(&app, true, None);
-        let (_, _, roads) = id_of(&order, "ann.roads");
-        app.set_group(&[roads], "Stone");
-        order.sync(&app);
-        let row = order
-            .list(Side::Inactive)
-            .rows()
-            .iter()
-            .position(|row| matches!(row, Row::Sub { .. }))
-            .unwrap();
-        assert_eq!(
-            shown(&order.sub_menu(false, row)),
-            ["Hide its mods", "Take this tag off these mods"]
-        );
-        order.toggle_sub(&app, Side::Inactive, row);
-        assert_eq!(shown(&order.sub_menu(false, row))[0], "Show its mods");
-        assert!(order.sub_menu(false, 99).is_empty());
-    }
-}
+mod tests;

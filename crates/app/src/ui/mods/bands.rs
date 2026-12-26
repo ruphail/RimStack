@@ -5,7 +5,7 @@ use crate::ui::widgets::{TextSized, notice};
 use crate::words::put;
 use gpui::{
     AnyElement, Context, FontWeight, HighlightStyle, IntoElement, ParentElement, Styled,
-    StyledText, div, prelude::FluentBuilder, px,
+    StyledText, div, prelude::FluentBuilder,
 };
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::say;
@@ -79,7 +79,13 @@ impl Mods {
                             .h(theme.sized(34.))
                             .pl(theme::GAP_LARGE)
                             .pr(theme::GAP_TINY)
-                            .child(div().flex_none().size(px(7.)).rounded(px(3.5)).bg(c.warn))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(theme.dot())
+                                    .rounded_full()
+                                    .bg(c.warn),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -93,18 +99,14 @@ impl Mods {
                             )
                             .child(
                                 Btn::new("show-changed", put(&say!("Show")))
-                                    .tip(put(&say!(
-                                        "Only the mods moved or activated since the last save"
-                                    )))
+                                    .tip(put(&say!("Mods moved or activated since the last save")))
                                     .on_click(
                                         cx.listener(|m, _, _, cx| m.toggle_term("is:changed", cx)),
                                     ),
                             )
                             .child(
                                 Btn::new("discard-changes", put(&say!("Discard")))
-                                    .tip(put(&say!(
-                                        "Back to the saved list. Undo brings the changes back."
-                                    )))
+                                    .tip(put(&say!("Undo restores your unsaved changes.")))
                                     .on_click(cx.listener(|m, _, _, cx| m.discard_changes(cx))),
                             )
                             .child(
@@ -144,16 +146,16 @@ impl Mods {
                     .pl(theme::GAP_CARD)
                     .pb(theme::GAP)
                     .child(
-                        Btn::new("use-file", put(&say!("Use the file's")))
+                        Btn::new("use-file", put(&say!("Use file version")))
                             .tip(put(&say!(
-                                "Replaces the list here with the one now in ModsConfig.xml"
+                                "Replace your current list with the one in ModsConfig.xml"
                             )))
                             .on_click(cx.listener(|m, _, _, cx| m.keep_file(true, cx))),
                     )
                     .child(
                         Btn::new("keep-mine", put(&say!("Keep mine")))
                             .tip(put(&say!(
-                                "Keeps the list here; the next Save overwrites ModsConfig.xml"
+                                "The next save will overwrite ModsConfig.xml with this list."
                             )))
                             .on_click(cx.listener(|m, _, _, cx| m.keep_file(false, cx))),
                     )
@@ -178,7 +180,7 @@ impl Mods {
             )];
             if previewing {
                 let start = text.len() + 1;
-                text = format!("{text} {}", put(&say!("Nothing has changed yet.")));
+                text = format!("{text} {}", put(&say!("Preview only.")));
                 marks.push((
                     start..text.len(),
                     HighlightStyle {
@@ -204,7 +206,7 @@ impl Mods {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .spaced_text(theme, theme.body(), 1.25)
+                                    .spaced_text(theme, theme.body(), theme::LEADING_TIGHT)
                                     .text_color(c.ink)
                                     .child(StyledText::new(text).with_highlights(marks)),
                             )

@@ -5,13 +5,20 @@ use crate::base::translate::named;
 use crate::base::versions::latest;
 use crate::said;
 
+use crate::base::stamp::FolderStamp;
+use crate::mods::conflicts;
 use crate::mods::list::{Category, Mod};
 use crate::rimworld::about::{self, About};
 use crate::rimworld::engine::Engine;
+use crate::rimworld::gametextures;
 use crate::rimworld::id;
+use crate::rimworld::loadfolders;
+use crate::rimworld::made;
 use crate::rimworld::paths::{ModRoot, Paths, Source};
+use crate::rimworld::sounds;
+use crate::rimworld::workshop::is_id;
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub use crate::mods::classify::Kinds;
@@ -28,6 +35,8 @@ pub struct Installed {
     pub folder: String,
     pub about: Result<About, Error>,
     pub kinds: Kinds,
+    /// The names of its DLLs, in lower case, sorted, whatever the game version.
+    pub assemblies: Vec<String>,
     /// Empty until `read_code`.
     pub code: Code,
     pub preview: Option<PathBuf>,
@@ -44,18 +53,11 @@ impl Installed {
         self.about.as_ref().ok().map(|a| id::fold(&a.package_id))
     }
 
-    pub fn assemblies(&self) -> Vec<String> {
-        let mut names: Vec<String> = content_folders(&self.path)
-            .into_iter()
-            .filter(|(name, _)| name == "assemblies")
-            .flat_map(|(_, dir)| std::fs::read_dir(dir).into_iter().flatten().flatten())
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll")))
-            .filter_map(|p| Some(p.file_stem()?.to_string_lossy().to_lowercase()))
-            .collect();
-        names.sort_unstable();
-        names.dedup();
-        names
+    /// What its tags, note and category are kept under: its package id, or its folder where it
+    /// has none. No package id holds a colon.
+    pub fn note_key(&self) -> String {
+        self.key()
+            .unwrap_or_else(|| format!("folder:{}", id::fold(&self.folder)))
     }
 
     pub fn source_label(&self) -> &'static str {
@@ -73,6 +75,7 @@ impl Installed {
             (k.patches, named("patches")),
             (k.assemblies, named("code")),
             (k.textures, named("textures")),
+            (k.languages, named("languages")),
         ]
         .iter()
         .filter(|(present, _)| *present)
@@ -105,8 +108,10 @@ fn content_folders(mod_root: &Path) -> Vec<(String, PathBuf)> {
             }
             let name = entry.file_name().to_string_lossy().to_lowercase();
             match name.as_str() {
-                "defs" | "patches" | "assemblies" | "textures" => found.push((name, entry.path())),
-                "about" | "source" | "languages" | "sounds" | ".git" => {}
+                "defs" | "patches" | "assemblies" | "textures" | "languages" => {
+                    found.push((name, entry.path()))
+                }
+                "about" | "source" | "sounds" | ".git" => {}
                 _ => pending.push(entry.path()),
             }
         }
@@ -114,17 +119,38 @@ fn content_folders(mod_root: &Path) -> Vec<(String, PathBuf)> {
     found
 }
 
-fn kinds(mod_root: &Path) -> Kinds {
+/// A `.git` folder holding a `HEAD`, or a pointer file naming one: Workshop mods often ship
+/// only `.git/objects`, or a pointer to a folder on their author's machine.
+fn is_checkout(mod_root: &Path) -> bool {
+    let dot_git = mod_root.join(".git");
+    let repository = match std::fs::read_to_string(&dot_git) {
+        Ok(pointer) => match pointer.trim().strip_prefix("gitdir:") {
+            Some(dir) => mod_root.join(dir.trim()),
+            None => return false,
+        },
+        Err(_) => dot_git,
+    };
+    repository.join("HEAD").is_file()
+}
+
+fn kinds(mod_root: &Path) -> (Kinds, Vec<String>) {
     let mut found = Kinds::default();
-    for (name, _) in content_folders(mod_root) {
+    let mut dlls = BTreeSet::new();
+    for (name, dir) in content_folders(mod_root) {
         match name.as_str() {
             "defs" => found.defs = true,
             "patches" => found.patches = true,
-            "assemblies" => found.assemblies = true,
+            "assemblies" => dlls.extend(
+                loadfolders::dlls(&dir)
+                    .iter()
+                    .filter_map(|p| Some(p.file_stem()?.to_string_lossy().to_lowercase())),
+            ),
+            "languages" => found.languages = true,
             _ => found.textures = true,
         }
     }
-    found
+    found.assemblies = !dlls.is_empty();
+    (found, dlls.into_iter().collect())
 }
 
 fn created(path: &Path) -> Option<u64> {
@@ -134,7 +160,10 @@ fn created(path: &Path) -> Option<u64> {
 }
 
 fn read_mod(path: PathBuf, source: Source) -> Installed {
-    let located = about::locate(&path);
+    let about::Located {
+        about: located,
+        preview,
+    } = about::located(&path);
     let leftover = located.is_none() && source == Source::Workshop;
     let about = match located {
         None => Err(Error::format(said!("no About.xml"))),
@@ -142,16 +171,18 @@ fn read_mod(path: PathBuf, source: Source) -> Installed {
             .map_err(|e| Error::file(&file, e))
             .and_then(|bytes| about::parse(&bytes)),
     };
+    let (kinds, assemblies) = kinds(&path);
     Installed {
         folder: path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned(),
-        kinds: kinds(&path),
+        kinds,
+        assemblies,
         code: Code::default(),
-        preview: about::preview(&path),
-        git: path.join(".git").exists(),
+        preview,
+        git: is_checkout(&path),
         created: created(&path),
         leftover,
         about,
@@ -170,7 +201,15 @@ pub fn scan(roots: &[ModRoot]) -> Vec<Installed> {
                 .flatten()
                 .flatten()
                 .filter(|e| e.path().is_dir() && aside::left_beside(&e.file_name()).is_none())
-                .map(|e| (e.path(), root.source))
+                .map(|e| {
+                    // Steam names each item's folder by its id.
+                    let by_hand = !e.file_name().to_str().is_some_and(is_id);
+                    let source = match root.source {
+                        Source::Workshop if by_hand => Source::Local,
+                        source => source,
+                    };
+                    (e.path(), source)
+                })
         })
         .collect();
     let mut mods: Vec<Installed> = folders
@@ -218,14 +257,76 @@ pub fn resolve_active<'a>(active: &'a [String], mods: &'a [Installed]) -> Vec<Re
         .collect()
 }
 
-/// Nothing is read without the game's own code to hold it against.
-pub fn read_code(mods: &mut [Installed], game: Option<&Game>, game_version: &str) {
+/// Textures and sounds count only by name; their files are many.
+fn code_stamp(mod_root: &Path, game: u64, game_version: &str) -> code_kept::Stamp {
+    let named =
+        |names: &[&str], name: &std::ffi::OsStr| names.iter().any(|n| name.eq_ignore_ascii_case(n));
+    code_kept::Stamp {
+        stamp: FolderStamp::with_files(
+            mod_root,
+            |name| named(&[".git"], name),
+            |name| named(&["textures", "sounds"], name),
+        ),
+        game,
+        version: game_version.to_string(),
+    }
+}
+
+/// Nothing is read without the game's own code to hold it against. A mod is read again only
+/// once its files or the game changed since it was `kept`.
+pub fn read_code(mods: &mut [Installed], game: Option<&Game>, game_version: &str, kept: &CodeKept) {
     let Some(game) = game else {
         return;
     };
+    let has_code =
+        |m: &Installed| (m.kinds.assemblies || m.kinds.defs) && m.source != Source::Official;
+    mods.par_iter_mut().filter(|m| has_code(m)).for_each(|m| {
+        let stamp = game.stamp().map(|g| code_stamp(&m.path, g, game_version));
+        if let Some((code, made)) = stamp.as_ref().and_then(|s| kept.get(&m.path, s)) {
+            (m.code, m.kinds.made) = (code, made);
+            return;
+        }
+        if m.kinds.assemblies {
+            m.code = crate::rimworld::code::read(&m.path, game_version, game);
+        }
+        if m.code.facts.types == 0 {
+            let may_load = loadfolders::every_folder(&m.path, game_version);
+            m.kinds.made = made::read(&may_load, game);
+        }
+        if let Some(stamp) = stamp {
+            kept.put(&m.path, stamp, m.code.clone(), m.kinds.made);
+        }
+    });
+    if game.stamp().is_some() {
+        kept.keep_only(mods.iter().filter(|m| has_code(m)).map(|m| &*m.path));
+    }
+}
+
+/// `game` is the game's folder: up to 1.6 its textures cannot be read, and none counts.
+fn read_textures(mods: &mut [Installed], game: &Path, game_version: &str) {
+    let of_game = gametextures::packed(game);
+    if of_game.is_empty() {
+        return;
+    }
     mods.par_iter_mut()
-        .filter(|m| m.kinds.assemblies && m.source != Source::Official)
-        .for_each(|m| m.code = crate::rimworld::code::read(&m.path, game_version, game));
+        .filter(|m| m.kinds.textures && m.source != Source::Official)
+        .for_each(|m| {
+            let folders = loadfolders::every_folder(&m.path, game_version);
+            let own = conflicts::files_with_hidden(&folders);
+            let same = own.keys().filter(|name| of_game.contains_key(*name));
+            m.kinds.retextured = Some(same.count())
+                .filter(|same| same * 2 >= own.len())
+                .unwrap_or_default();
+        });
+}
+
+fn read_sounds(mods: &mut [Installed], game_version: &str) {
+    mods.par_iter_mut()
+        .filter(|m| m.source != Source::Official)
+        .for_each(|m| {
+            let folders = loadfolders::every_folder(&m.path, game_version);
+            m.kinds.sounds = sounds::mostly(&folders);
+        });
 }
 
 fn before_game(mods: &[Installed], game_version: &str) -> std::collections::HashSet<String> {
@@ -268,6 +369,8 @@ pub struct Library {
     pub unreadable: usize,
     names: HashMap<String, String>,
     pub categories: Vec<Category>,
+    /// What each would be filed under if no mod needed it.
+    unneeded: Vec<Category>,
     pub game_assemblies: HashSet<String>,
 }
 
@@ -284,6 +387,13 @@ impl Library {
     pub fn category_of(&self, id: ModId) -> Option<Category> {
         let ours = id.reading() == self.reading;
         ours.then(|| self.categories.get(id.index()).copied())
+            .flatten()
+    }
+
+    /// Its category by what it holds, whatever mods need it.
+    pub fn category_unneeded(&self, id: ModId) -> Option<Category> {
+        let ours = id.reading() == self.reading;
+        ours.then(|| self.unneeded.get(id.index()).copied())
             .flatten()
     }
 
@@ -412,17 +522,23 @@ impl Library {
     }
 
     pub fn active_ids(&self, ids: &[String]) -> std::collections::HashSet<ModId> {
-        let active = self.arrange(ids).active;
-        active.iter().filter_map(|m| m.installed).collect()
+        let index_of = self.index_of();
+        resolve_active(ids, &self.installed)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Resolved::Found(m) => Some(self.id_at(index_of[m.path.as_path()])),
+                Resolved::Missing(_) => None,
+            })
+            .collect()
+    }
+
+    fn index_of(&self) -> HashMap<&Path, usize> {
+        let indexed = self.installed.iter().enumerate();
+        indexed.map(|(i, m)| (m.path.as_path(), i)).collect()
     }
 
     pub fn arrange(&self, ids: &[String]) -> Arranged {
-        let index_of: HashMap<&Path, usize> = self
-            .installed
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (m.path.as_path(), i))
-            .collect();
+        let index_of = self.index_of();
         let mut arranged = Arranged::default();
         let mut is_active = vec![false; self.installed.len()];
         for (written, entry) in ids.iter().zip(resolve_active(ids, &self.installed)) {
@@ -467,12 +583,13 @@ impl Library {
                 }
             }
         }
+        let elsewhere = self.keys_outside_workshop();
         for (i, m) in self.installed.iter().enumerate() {
             // The game lets only one of the two be active.
             if !is_active[i] {
                 arranged.inactive.push(row(
                     m,
-                    self.written_id(i),
+                    self.written_id(i, &elsewhere),
                     self.categories[i],
                     self.id_at(i),
                 ));
@@ -484,19 +601,23 @@ impl Library {
         arranged
     }
 
+    fn keys_outside_workshop(&self) -> HashSet<String> {
+        let outside = self
+            .installed
+            .iter()
+            .filter(|m| m.source != Source::Workshop);
+        outside.filter_map(Installed::key).collect()
+    }
+
     /// Its package id, with `_steam` for a Workshop copy of a mod also installed elsewhere.
     /// Empty for a folder that cannot be read as a mod.
-    fn written_id(&self, i: usize) -> String {
+    /// `elsewhere`: `keys_outside_workshop`.
+    fn written_id(&self, i: usize, elsewhere: &HashSet<String>) -> String {
         let m = &self.installed[i];
         let Some(key) = m.key() else {
             return String::new();
         };
-        let also_elsewhere = || {
-            let same =
-                |x: &&Installed| x.source != Source::Workshop && x.key().as_ref() == Some(&key);
-            self.installed.iter().any(|x| same(&x))
-        };
-        if m.source == Source::Workshop && also_elsewhere() {
+        if m.source == Source::Workshop && elsewhere.contains(&key) {
             format!("{key}_steam")
         } else {
             key
@@ -512,12 +633,36 @@ pub fn build(mods: Vec<Installed>, active: &[String], game_version: &str) -> Lib
         }
     }
     let ahead = before_game(&mods, game_version);
-    let category = |m: &Installed| {
+    let official: HashSet<String> = mods
+        .iter()
+        .filter(|m| m.source == Source::Official)
+        .filter_map(Installed::key)
+        .collect();
+    let standing = |m: &Installed| {
         let key = m.key();
-        let standing = Standing {
+        let translates_another = m.about.as_ref().is_ok_and(|about| {
+            let mut named = about
+                .dependencies
+                .for_version(game_version)
+                .iter()
+                .chain(about.load_after.for_version(game_version));
+            named.any(|dep| {
+                let dep = id::fold(dep);
+                key.as_ref() != Some(&dep) && !official.contains(&dep)
+            })
+        });
+        Standing {
             official: m.source == Source::Official,
             before_game: key.as_ref().is_some_and(|k| ahead.contains(k)),
             dependents: key.and_then(|k| dependents.get(&k).copied()).unwrap_or(0),
+            translates_another,
+        }
+    };
+    let category = |m: &Installed| classify(m.kinds, &m.code.facts, standing(m));
+    let unneeded = |m: &Installed| {
+        let standing = Standing {
+            dependents: 0,
+            ..standing(m)
         };
         classify(m.kinds, &m.code.facts, standing)
     };
@@ -531,6 +676,7 @@ pub fn build(mods: Vec<Installed>, active: &[String], game_version: &str) -> Lib
         reading: mod_id::next_reading(),
         game_version: game_version.to_string(),
         categories: mods.iter().map(category).collect(),
+        unneeded: mods.iter().map(unneeded).collect(),
         unreadable: mods.iter().filter(|m| m.about.is_err()).count(),
         ..Library::default()
     };
@@ -548,7 +694,7 @@ pub fn build(mods: Vec<Installed>, active: &[String], game_version: &str) -> Lib
     library
 }
 
-pub fn load(paths: &Paths) -> Result<Library, Error> {
+pub fn load(paths: &Paths, code: &CodeKept) -> Result<Library, Error> {
     let roots = paths.roots();
     if roots.is_empty() {
         return Err(Error::refused(said!(
@@ -557,7 +703,7 @@ pub fn load(paths: &Paths) -> Result<Library, Error> {
     }
     let config = paths.mods_config().ok_or_else(|| {
         Error::refused(said!(
-            "RimWorld's settings folder was not found. Set RIMSTACK_CONFIG to it."
+            "RimWorld settings folder not found. Set RIMSTACK_CONFIG to the folder path."
         ))
     })?;
     let active = crate::rimworld::modsconfig::read(&config)?.active;
@@ -566,14 +712,20 @@ pub fn load(paths: &Paths) -> Result<Library, Error> {
         || scan(&roots),
         || paths.game.as_deref().and_then(Game::find),
     );
-    read_code(&mut mods, game.as_ref(), version);
+    read_code(&mut mods, game.as_ref(), version, code);
+    read_sounds(&mut mods, version);
+    if let Some(game) = &paths.game {
+        read_textures(&mut mods, game, version);
+    }
     let mut library = build(mods, &active, version);
     library.game_assemblies = game.as_ref().map(|g| g.ships().clone()).unwrap_or_default();
     Ok(library)
 }
 
+mod code_kept;
 mod copies;
 mod mod_id;
+pub use code_kept::CodeKept;
 pub use copies::Copies;
 #[cfg(test)]
 mod real;

@@ -1,7 +1,7 @@
 use super::Logs;
 use crate::ui::button::{Btn, Chip};
 use crate::ui::theme::{self, Theme};
-use crate::ui::widgets::{TextSized, chip_width, label, measure, with_alpha};
+use crate::ui::widgets::{TextSized, chip_width, label, measure};
 use crate::words::put;
 use crate::workspace::logs::{LaunchShown, launches, moment};
 use gpui::{
@@ -23,7 +23,10 @@ struct Entry {
 
 impl Logs {
     pub(super) fn pane_width(theme: &Theme, window: &Window) -> Pixels {
-        theme.sized(250.).min(window.viewport_size().width * 0.27)
+        crate::ui::divider::SidePane::within(
+            crate::ui::divider::SidePane::narrow(theme),
+            window.viewport_size().width,
+        )
     }
 
     fn entry(
@@ -37,7 +40,7 @@ impl Logs {
     ) -> AnyElement {
         let c = &theme.colours;
         let dot_x = theme::GAP_WIDE + theme::GAP_LINE;
-        let dot = px(9.);
+        let dot = theme.dot_large();
         let left = dot_x + dot + theme::GAP_MEDIUM;
         let room = width - left - theme::GAP_CARD;
         let chip =
@@ -67,8 +70,7 @@ impl Logs {
         } else {
             c.ink2
         };
-        let (hover, current, choosable) =
-            (with_alpha(c.hover, 0.04), entry.current, entry.choosable);
+        let (hover, current, choosable) = (theme.hover_wash(), entry.current, entry.choosable);
         div()
             .id(entry.id)
             .role(Role::ListItem)
@@ -174,9 +176,7 @@ impl Logs {
             (true, Some(n)) => put(&crate::workspace::logs::outcome(Some(n))),
             _ => String::new(),
         };
-        let tip = put(&say!(
-            "Different errors in the log; one that repeats counts once"
-        ));
+        let tip = put(&say!("Unique errors in the log"));
         let last = Entry {
             id: ("launch", 0),
             title: if outside {
@@ -189,7 +189,7 @@ impl Logs {
                 true => format!(
                     "{tip}. {}",
                     put(&say!(
-                        "The game was started without Play: in a round of the search for the broken mod, or from Steam."
+                        "RimWorld started through Steam or during a broken mod test, outside Play."
                     ))
                 ),
                 false => tip.clone(),
@@ -221,7 +221,10 @@ impl Logs {
                 let entry = Entry {
                     id: ("recorded", at),
                     title: moment(launch.launch.time),
-                    outcome: put(&launch.outcome),
+                    outcome: match launch.launch.errors {
+                        Some(_) => put(&launch.outcome),
+                        None => String::new(),
+                    },
                     tip: String::new(),
                     bad: launch.launch.errors.is_some_and(|n| n > 0),
                     clean: launch.launch.errors == Some(0),
@@ -302,7 +305,7 @@ impl Logs {
                 let title = put(&say!("Recorded"));
                 let group = crate::ui::tip::tipped(
                     div().id("recorded-title").pl(theme::GAP_WIDE).pt(theme::GAP_WIDE).pb(theme::GAP_SMALL).child(label(theme, theme.small(), c.ink2, title).font_weight(theme.semibold)),
-                    put(&say!("The game keeps the logs of its last two launches. RimStack records how each launch it starts went.")).into(),
+                    put(&say!("RimWorld keeps only the last two logs. RimStack records the outcome of each game it launches.")).into(),
                 );
                 d.child(group).child(div().flex_1().min_h_0().pt(theme::GAP_TINY).child(crate::ui::page::page("recorded-launches", &self.launches_paging, theme, cx.entity_id(), div().flex().flex_col().children(recorded))))
             })
@@ -333,8 +336,8 @@ impl Logs {
             (record.added > 0).then(|| {
                 put(&say_n!(
                     record.added,
-                    "{} mod added since",
-                    "{} mods added since"
+                    "{} mod added since this save",
+                    "{} mods added since this save"
                 ))
             }),
             record.reordered.then(|| put(&say!("order changed"))),
@@ -346,7 +349,7 @@ impl Logs {
             "{}. {}",
             put(&say_n!(record.mods, "{} mod", "{} mods")),
             if differs.is_empty() {
-                put(&say!("The same as the list now"))
+                put(&say!("Matches the current list"))
             } else {
                 differs.join(", ")
             }
@@ -380,8 +383,8 @@ impl Logs {
                                 .child(label(theme, theme.title(), c.ink, moment(record.time)).font_weight(theme.semibold))
                                 .child(Chip::new(outcome).tone(if record.errors.is_some_and(|n| n > 0) { c.err } else { c.ink2 })),
                         )
-                        .child(div().sized_text(theme, theme.body()).text_color(c.ink2).child(put(&say!("The game keeps the logs of its last two launches only. For this one, RimStack kept the load order."))))
-                        .child(label(theme, theme.small(), c.ink2, put(&say!("Its load order"))).font_weight(theme.semibold).pt(theme::GAP_WIDE).pb(theme::GAP_SMALL))
+                        .child(div().sized_text(theme, theme.body()).text_color(c.ink2).child(put(&say!("RimWorld keeps two logs. RimStack saved the load order for this launch."))))
+                        .child(label(theme, theme.small(), c.ink2, put(&say!("Load order for this launch"))).font_weight(theme.semibold).pt(theme::GAP_WIDE).pb(theme::GAP_SMALL))
                         .child(div().sized_text(theme, theme.body()).text_color(c.ink).child(order))
                         .child(
                             div()
@@ -389,8 +392,8 @@ impl Logs {
                                 .gap(theme::GAP_SMALL)
                                 .pt(theme::GAP)
                                 .child(
-                                    Btn::new("use-its-list", put(&say!("Use its list")))
-                                        .tip(put(&say!("Uses this launch's load order as the list on the Mods screen. Save writes it.")))
+                                    Btn::new("use-its-list", put(&say!("Use this mod list")))
+                                        .tip(put(&say!("Load the mod list from this launch. Click Save to apply it.")))
                                         .enabled(changed)
                                         .on_click(cx.listener(move |_, _, _, cx| crate::ui::navigate::go(crate::ui::navigate::Go::UseList(ids.clone()), cx))),
                                 )

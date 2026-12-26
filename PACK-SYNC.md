@@ -77,6 +77,7 @@ Turn the setting off to make every change through Apply and Save yourself, as be
 - **Later looks.** At startup, every 30 minutes, and when you press **Check now**. Your ticks are kept from one look to the next. When mod folders change on disk, the card looks at them again without asking Steam.
 - **Your own later edits are yours.** A pack mod you deactivate by hand after saving it is not proposed again; it shows under "In the pack, not in your list".
 - **Every copy of a mod counts.** A Workshop folder, a link to one in the game's Mods folder (as in a copy of the game outside Steam), a SteamCMD download, and a local copy that notes its id in `About/PublishedFileId.txt` are all recognised.
+- **One mod for each package ID.** RimWorld loads one mod of a package ID, and its list names mods by nothing else. Where the pack replaces a mod by another upload with the same package ID, your list keeps its place and means the new upload from then on; the old one is unsubscribed from. A new pack mod whose package ID your list has through a copy of your own is only shown, under "In the pack, not in your list".
 
 Each look writes one line to `diagnostics.log` in RimStack's data folder, starting with `modpack look`, with the counts it found: the pack's mods, how many of them are installed and in your list, and how many rows each group holds.
 
@@ -126,6 +127,10 @@ When RimStack opens, before it reads the mods, and each time **Play** starts the
 - It does nothing while Steam's Workshop folder is not there, nor where the game reads Steam's folder itself, and it makes no change at all when more than 100 would be due at once (a game folder or a drive set wrongly). `diagnostics.log` notes what it did as `mod links kept in step …`.
 
 A mod linked this way is in the Mods folder, not in your list: a pack mod joins the list through the pack, and any other you activate yourself.
+
+### On the Workshop page and in the menus
+
+The linked mods are your subscriptions there too: the Workshop page marks them as subscribed and offers to unsubscribe, a collection's mods are found to be activated, and **Unsubscribe…** works for one or several of them. A mod you unsubscribe from leaves with its link. One you subscribe to in RimStack is linked as soon as Steam has brought it, without waiting for the next start.
 
 ### Updates through the links
 

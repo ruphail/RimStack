@@ -60,9 +60,6 @@ impl DetailsView {
             .flex_col()
             .p(theme::GAP_CARD)
             .pr(theme::GAP_CARD + bar);
-        if let Some(comparison) = self.shown.comparison.clone() {
-            return scrolled.child(self.compare_summary(theme, &comparison));
-        }
         if self.shown.problems_open && !self.shown.previewing {
             let inner = width - bar - theme::GAP_CARD * 2.;
             if let Some(panel) = self.problems_pane(theme, inner, window) {
@@ -119,7 +116,7 @@ impl DetailsView {
                             Chip::new(put(&say!("{} new", count(self.shown.fresh))))
                                 .tone(c.ok)
                                 .tip(put(&say!(
-                                    "Activate the mods installed since the game was last started from RimStack"
+                                    "Activate all mods installed since the last launch from RimStack"
                                 )))
                                 .on_click("summary-fresh", self.on_mods(|mods, cx| mods.activate_fresh(cx))),
                         )
@@ -250,7 +247,7 @@ impl DetailsView {
             body.push(line(
                 theme,
                 "saved",
-                put(&say!("No problems, and the list is saved.")),
+                put(&say!("List saved. No problems found.")),
                 None,
             ));
         }
@@ -306,8 +303,8 @@ impl DetailsView {
         if counts.changed_since > 0 {
             let said = put(&say_n!(
                 counts.changed_since,
-                "{} mod changed since the game was last started",
-                "{} mods changed since the game was last started"
+                "{} mod changed since the last launch",
+                "{} mods changed since the last launch"
             ));
             body.push(line("review-changed", said, || {
                 Asked::Section(crate::ui::section::Section::Downloads)

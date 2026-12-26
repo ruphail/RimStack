@@ -29,7 +29,7 @@ impl Find {
             id: "find-text",
             text: &self.search,
             icon: "search",
-            placeholder: put(&say!("Search the text of mods' files")),
+            placeholder: put(&say!("Search mod files")),
             found: None,
             keys: Some(put(&say!("Ctrl + Shift + F"))),
         };
@@ -77,7 +77,7 @@ impl Find {
                 d.child(
                     Btn::new("find-recent", put(&say!("Recent")))
                         .icon("history")
-                        .tip(put(&say!("The searches made before")))
+                        .tip(put(&say!("Recent searches")))
                         .opens(move |below, window, cx| {
                             let entries = recent
                                 .iter()
@@ -113,27 +113,25 @@ impl Find {
                 .items_center()
                 .gap(theme::GAP)
                 .px(theme::GAP_LARGE)
-                .child(
-                    watched(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .sized_text(theme, theme.small())
-                            .text_color(c.ink2),
-                        text.clone().into(),
-                        text,
-                        true,
-                    ),
-                )
+                .child(watched(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .sized_text(theme, theme.small())
+                        .text_color(c.ink2),
+                    text.clone().into(),
+                    text,
+                    true,
+                ))
                 .when(self.capped, |d| {
                     d.child(
                         Chip::new(put(&say!("Results capped")))
                             .tone(c.warn)
                             .tip(put(&say!(
-                                "Only the first matches are listed; narrow the search to see the rest"
+                                "Showing the first matches. Narrow your search to see more."
                             ))),
                     )
                 })
@@ -177,14 +175,14 @@ impl Find {
             id: "find-filter",
             text: &self.filter,
             icon: "funnel",
-            placeholder: put(&say!("Filter these results")),
+            placeholder: put(&say!("Filter results")),
             found: None,
             keys: None,
         };
         let show = put(&say_n!(
             self.count,
-            "Show this mod in the list",
-            "Show these {} mods in the list"
+            "Show matching mod",
+            "Show {} matching mods"
         ));
         Some(
             div()
@@ -202,7 +200,7 @@ impl Find {
                         Btn::new("find-show-in-mods", show)
                             .icon("list")
                             .tip(put(&say!(
-                                "Goes to Mods and keeps only the mods with matches (in:search)"
+                                "Filter the Mods screen to show these results (in:search)"
                             )))
                             .on_click(cx.listener(|find, _, _, cx| find.show_in_mods(cx))),
                     )
@@ -341,8 +339,8 @@ impl Find {
                 d.child(empty_state(
                     theme,
                     empty_width,
-                    put(&say!("Search the files of your mods")),
-                    put(&say!("Finds a word or a pattern in the XML of the mods, grouped by mod and file. Ctrl + Shift + F comes here from anywhere.")),
+                    put(&say!("Search mod files")),
+                    put(&say!("Enter a dot in File types to search all text files. Results are grouped by mod and file.")),
                 ))
             })
             .when(none, |d| {
@@ -350,7 +348,7 @@ impl Find {
                     theme,
                     empty_width,
                     put(&say!("No matches")),
-                    put(&say!("Nothing in these mods' files matches. Try other words, or look in more places.")),
+                    put(&say!("Try different words or search more folders.")),
                 ))
             })
             .into_any_element()

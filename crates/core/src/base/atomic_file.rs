@@ -35,6 +35,21 @@ pub fn write_lines<T: serde::Serialize>(
     write(path, text)
 }
 
+/// `to` becomes a whole copy of `from`, or stays as it was.
+pub fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    crate::base::waits::slow(&format!("{} written", to.display()));
+    let partial = partial_beside(to);
+    let copied = std::fs::copy(from, &partial)
+        .and_then(|_| std::fs::OpenOptions::new().write(true).open(&partial));
+    match copied {
+        Ok(file) => settle(file, &partial, to),
+        Err(problem) => {
+            let _ = std::fs::remove_file(&partial);
+            Err(problem)
+        }
+    }
+}
+
 /// Two writes must not share a partial name: each would write over the other's bytes.
 pub(crate) fn partial_beside(real: &Path) -> PathBuf {
     static WRITES: AtomicU64 = AtomicU64::new(0);
@@ -137,19 +152,35 @@ pub fn read_json(path: &Path) -> Option<serde_json::Value> {
     match serde_json::from_str(&text) {
         Ok(value) => Some(value),
         Err(e) => {
-            let kept = damaged(path);
-            match std::fs::copy(path, &kept) {
-                Ok(_) => crate::problem!("{}: {e}; kept as {}", path.display(), kept.display()),
-                Err(not_kept) => crate::problem!("{}: {e}; not kept: {not_kept}", path.display()),
-            }
+            set_aside(path, e);
             None
         }
+    }
+}
+
+/// `path`, unreadable for `problem`, copied to `<name>.damaged` before it is written over.
+pub fn set_aside(path: &Path, problem: impl std::fmt::Display) {
+    let kept = damaged(path);
+    match std::fs::copy(path, &kept) {
+        Ok(_) => crate::problem!("{}: {problem}; kept as {}", path.display(), kept.display()),
+        Err(not_kept) => crate::problem!("{}: {problem}; not kept: {not_kept}", path.display()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_that_fails_leaves_nothing_at_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("copy.log");
+        assert!(copy(&dir.path().join("missing.log"), &to).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        std::fs::write(dir.path().join("a.log"), "whole").unwrap();
+        copy(&dir.path().join("a.log"), &to).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "whole");
+    }
 
     #[test]
     fn a_file_that_is_not_json_reads_as_nothing_and_is_kept_beside_itself() {

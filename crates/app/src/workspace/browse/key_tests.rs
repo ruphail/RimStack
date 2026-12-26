@@ -1,4 +1,4 @@
-use super::tests::asked;
+use super::tests::{OneMod, asked};
 use super::*;
 use crate::workspace::key::{refusal, unreachable};
 use crate::workspace::secret::{Memory, Vault};
@@ -59,7 +59,8 @@ fn titles(app: &App, text: &str) -> Vec<String> {
 fn a_key_steam_accepts_is_kept_and_searches_go_through_steam() {
     let (_tmp, app, steam) = keyed();
     assert!(!app.key_mode() && app.browse_defaults().sorts.is_empty());
-    assert!(titles(&app, "harmony").is_empty(), "no database, no key");
+    let harmony = asked("harmony", Kind::Mod, false);
+    assert!(app.browse_search(&harmony, 0, 50).is_err());
 
     app.check_and_keep(&format!("  {SECRET}\n")).unwrap();
     let state = app.key_state();
@@ -71,7 +72,7 @@ fn a_key_steam_accepts_is_kept_and_searches_go_through_steam() {
             .any(|t| t.contains("Harmony"))
     );
     let defaults = app.browse_defaults();
-    assert!(defaults.key_mode && defaults.ready);
+    assert!(defaults.key_mode);
     assert_eq!(defaults.sorts.len(), 6);
     assert!(!steam.asked.lock().unwrap().is_empty());
 }
@@ -103,9 +104,11 @@ fn forgetting_the_key_returns_to_the_cache() {
 #[test]
 fn a_store_that_does_not_work_makes_key_mode_unavailable_with_a_reason() {
     let (_tmp, app, _) = keyed();
-    let why = say!("No credential store is available to keep the key in");
+    let why = say!("No credential store available to save the key");
     app.keep_setting("steamKeyKept", "on").unwrap();
-    let app = app.with_vault(Arc::new(Memory::broken(why.clone())));
+    let app = app
+        .with_vault(Arc::new(Memory::broken(why.clone())))
+        .with_site(Arc::new(OneMod));
     let state = app.key_state();
     assert!(!state.stored && !state.available);
     assert_eq!(state.note, Some(why.clone()));
@@ -115,6 +118,47 @@ fn a_store_that_does_not_work_makes_key_mode_unavailable_with_a_reason() {
         app.browse_search(&asked("x", Kind::Mod, false), 0, 5)
             .is_ok()
     );
+}
+
+/// Fails its first ask, then holds the key.
+struct Flaky {
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl Vault for Flaky {
+    fn get(&self) -> Result<Option<String>, rimstack_core::base::sentence::Sentence> {
+        match self
+            .asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        {
+            0 => Err(say!("No credential store available to save the key")),
+            _ => Ok(Some(SECRET.to_string())),
+        }
+    }
+
+    fn set(&self, _: &str) -> Result<(), rimstack_core::base::sentence::Sentence> {
+        Ok(())
+    }
+
+    fn delete(&self) -> Result<(), rimstack_core::base::sentence::Sentence> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_store_that_failed_once_is_asked_again_later_and_the_key_used() {
+    let (_tmp, app, _) = keyed();
+    app.keep_setting("steamKeyKept", "on").unwrap();
+    let flaky = Arc::new(Flaky {
+        asked: Default::default(),
+    });
+    let app = app.with_vault(flaky.clone());
+    assert!(!app.key_mode());
+    assert!(!app.key_mode(), "not asked again at once");
+    assert_eq!(flaky.asked.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let failed = app.keyed.held().store_failed.unwrap();
+    app.keyed.held().store_failed = Some(failed - crate::workspace::key::VAULT_AGAIN);
+    assert!(app.key_mode());
 }
 
 #[test]
@@ -135,14 +179,16 @@ fn the_fixture_with_a_key_kept_uses_the_made_up_steam() {
 }
 
 #[test]
-fn a_key_refused_while_browsing_falls_back_once_and_stays_on_the_cache() {
+fn a_key_refused_while_browsing_falls_back_once_and_goes_on_without_it() {
     let (_tmp, app, steam) = keyed();
+    let app = app.with_site(Arc::new(OneMod));
     app.check_and_keep(SECRET).unwrap();
     steam.failing(Some(Failure::Status(401)));
     let found = app
         .browse_search(&asked("harmony", Kind::Mod, false), 0, 10)
         .unwrap();
     assert_eq!(found.notice, Some(refusal()));
+    assert_eq!(found.rows[0].title, "Site Harmony");
     assert!(!app.key_mode());
     let state = app.key_state();
     assert!(state.stored && state.refused);
@@ -307,7 +353,7 @@ fn the_credential_store_is_not_touched_before_a_key_was_kept() {
     assert!(!app.key_mode());
     let defaults = app.browse_defaults();
     assert!(!defaults.key_mode);
-    titles(&app, "harmony");
+    let _ = app.browse_search(&asked("harmony", Kind::Mod, false), 0, 50);
     assert_eq!(vault.asked(), 0);
 }
 
@@ -333,4 +379,22 @@ fn a_key_kept_is_read_again_and_a_key_deleted_outside_clears_the_flag() {
     app.check_and_keep(SECRET).unwrap();
     app.forget_key().unwrap();
     assert!(!app.settings().switch(Switch::SteamKeyKept));
+}
+
+#[test]
+fn with_a_key_the_filters_narrow_an_author_s_mods_by_steam_s_own_tags() {
+    let (_tmp, app, _steam) = keyed();
+    app.check_and_keep(SECRET).unwrap();
+    let all = |picked: &Picked| -> Vec<String> {
+        let found = app.browse_related("3100000002", Related::SameAuthor, picked);
+        found.unwrap().rows.into_iter().map(|r| r.id).collect()
+    };
+    let mut picked = Picked::default();
+    let mods = all(&picked);
+    assert!(mods.len() > 1);
+    picked.tag("1.5", true);
+    assert_eq!(all(&picked), ["3100000001"]);
+    picked.tag("1.5", false);
+    let others: Vec<String> = mods.into_iter().filter(|id| id != "3100000001").collect();
+    assert_eq!(all(&picked), others);
 }

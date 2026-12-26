@@ -1,10 +1,10 @@
 use super::*;
 use crate::base::pattern::{Pattern, Switches};
+use crate::base::stamp::touch_dir;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, SystemTime};
 
 fn write(root: &Path, file: &str, text: &str) {
     let path = root.join(file);
@@ -70,7 +70,7 @@ fn names(found: &[FileHits<String>], tmp: &Path) -> Vec<String> {
                 .strip_prefix(tmp)
                 .unwrap()
                 .to_string_lossy()
-                .into_owned()
+                .replace('\\', "/")
         })
         .collect()
 }
@@ -171,6 +171,24 @@ fn a_long_line_is_cut_around_the_match_at_a_character_boundary() {
 }
 
 #[test]
+fn a_match_longer_than_a_cut_line_ends_its_mark_at_a_character_boundary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    write(t, "m/a.xml", &format!("<a>{}", "é".repeat(400)));
+    let regex = Switches {
+        regex: true,
+        ..Default::default()
+    };
+    let pattern = Pattern::new("<a>.*", regex).unwrap();
+    let (found, _) = run(&mods(t, &["m"]), &pattern, FolderSettings::default());
+    let hit = &found[0].hits[0];
+    assert!(hit.text[hit.marked.clone()].starts_with("<a>é"));
+    for line in lines_of(&found[0].hits) {
+        assert!(!line.parts().is_empty());
+    }
+}
+
+#[test]
 fn a_bad_regex_is_an_error_before_a_search() {
     let regex = Switches {
         regex: true,
@@ -250,12 +268,6 @@ fn progress_counts_targets_done_of_total() {
         },
     );
     assert_eq!(last.into_inner().unwrap().total, 2);
-}
-
-fn touch_dir(dir: &Path, later: u64) {
-    let file = fs::File::open(dir).unwrap();
-    file.set_modified(SystemTime::now() + Duration::from_secs(later))
-        .unwrap();
 }
 
 #[test]

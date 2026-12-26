@@ -125,12 +125,23 @@ impl Shell {
         }
         if !demo && !options.still {
             let left = shell.sections.mods.downgrade();
-            window.on_window_should_close(cx, move |window, cx| {
+            let leave = move |window: &mut Window, cx: &mut gpui::App| {
                 super::keep_window(window, cx);
                 let _ = left.update(cx, |mods, cx| mods.keep_left_scroll(cx));
                 super::app(cx).settle_writes();
+            };
+            let leave_closed = leave.clone();
+            window.on_window_should_close(cx, move |window, cx| {
+                leave_closed(window, cx);
                 true
             });
+            // Quitting on macOS closes no window first, and never comes back to `main`.
+            let handle = window.window_handle();
+            gpui::App::on_app_quit(cx, move |cx| {
+                let _ = handle.update(cx, |_, window, cx| leave(window, cx));
+                async {}
+            })
+            .detach();
             check_release(cx);
         }
         super::scenes::stage(&mut shell, options, window, cx);
@@ -203,6 +214,30 @@ impl Shell {
                 let downloads = self.downloads(cx);
                 downloads.update(cx, |downloads, cx| downloads.pack_saved(cx));
             }
+            Go::Activate(ids) => {
+                let ids = ids.clone();
+                self.sections
+                    .mods
+                    .update(cx, |mods, cx| mods.activate_workshop(ids, cx));
+            }
+            Go::SetActive(id, active) => {
+                let (id, active) = (*id, *active);
+                self.sections
+                    .mods
+                    .update(cx, |mods, cx| mods.set_active(id, active, cx));
+            }
+            Go::AskUnsubscribe(id) => {
+                let id = *id;
+                self.sections
+                    .mods
+                    .update(cx, |mods, cx| mods.ask_unsubscribe(id, window, cx));
+            }
+            Go::AskBin(id) => {
+                let id = *id;
+                self.sections
+                    .mods
+                    .update(cx, |mods, cx| mods.ask_bin_of(id, window, cx));
+            }
             Go::Distrust(id) => {
                 let id = *id;
                 self.sections
@@ -219,18 +254,38 @@ impl Shell {
                     .update(cx, |mods, cx| mods.filter_by("in:search", cx));
                 self.go(Section::Mods, cx);
             }
-            Go::FindBroken => self.start_hunt(cx),
+            Go::ReplacedInMods => {
+                self.sections
+                    .mods
+                    .update(cx, |mods, cx| mods.filter_by("is:replaced", cx));
+                self.go(Section::Mods, cx);
+            }
+            Go::FindBroken(kept) => self.start_hunt(kept.clone(), cx),
+            Go::TextureConflicts(mode, narrow) => {
+                self.go(Section::Textures, cx);
+                let textures: Entity<super::textures::Textures> = self.sections.get(cx);
+                textures.update(cx, |textures, cx| {
+                    textures.show_conflicts(*mode, *narrow, cx)
+                });
+            }
             Go::Browse(text) => {
                 let (text, workshop) = (text.clone(), self.workshop(cx));
                 workshop.update(cx, |workshop, cx| workshop.browse(text, cx));
             }
-            Go::Subscribe(_) | Go::Redownload(_) | Go::Unsubscribe(_) | Go::UpdateFromGit(_) => {
+            Go::Subscribe(_)
+            | Go::Redownload(_)
+            | Go::Unsubscribe(_)
+            | Go::UpdateFromGit(_)
+            | Go::Freeze(..)
+            | Go::FollowUpdates(_) => {
                 let downloads = self.downloads(cx);
                 downloads.update(cx, |downloads, cx| match to {
                     Go::Subscribe(id) => downloads.subscribe(id.clone(), cx),
                     Go::Redownload(id) => downloads.redownload(*id, cx),
-                    Go::Unsubscribe(id) => downloads.unsubscribe(*id, cx),
+                    Go::Unsubscribe(targets) => downloads.unsubscribe(targets.clone(), cx),
                     Go::UpdateFromGit(id) => downloads.update_from_git(*id, cx),
+                    Go::Freeze(id, commit) => downloads.freeze(*id, commit.clone(), cx),
+                    Go::FollowUpdates(id) => downloads.follow_updates(*id, cx),
                     _ => {}
                 });
             }
@@ -507,8 +562,12 @@ impl Shell {
             );
         }
         if with_rimsort {
-            let said = app.import_rimsort_rules();
-            notices::say(put(&said), notices::Tone::Ok, cx);
+            crate::jobs::run(
+                "RimSort import",
+                cx,
+                move || app.import_rimsort(),
+                |_, said, cx| notices::say(put(&said), notices::Tone::Ok, cx),
+            );
         }
         self.first_run = None;
         self.sections

@@ -65,21 +65,18 @@ pub fn developer_tools(shown: gpui::Div) -> gpui::Div {
 fn groups() -> Vec<(Sentence, Vec<(Sentence, Sentence)>)> {
     vec![
         (
-            say!("Everywhere"),
+            say!("General"),
             vec![
                 (say!("Ctrl + K"), say!("Search mods, commands and settings")),
                 (
                     say!("Ctrl + 1 to 8"),
                     say!("Mods, Downloads, Textures, Workshop, Saves, Logs, Search, Settings"),
                 ),
-                (
-                    say!("Ctrl + Shift + F"),
-                    say!("Search the text of mods' files"),
-                ),
-                (Sentence::Plain("?".into()), say!("This page")),
-                (say!("Left, Right"), say!("Move a choice or the section")),
+                (say!("Ctrl + Shift + F"), say!("Search mod files")),
+                (Sentence::Plain("?".into()), say!("Show shortcuts")),
+                (say!("Left, Right"), say!("Switch options or tabs")),
                 (say!("Tab"), say!("Next control")),
-                (say!("Esc"), say!("Close, cancel, clear the selection")),
+                (say!("Esc"), say!("Close, cancel or clear selection")),
             ],
         ),
         (
@@ -88,36 +85,39 @@ fn groups() -> Vec<(Sentence, Vec<(Sentence, Sentence)>)> {
                 (say!("Ctrl + S"), say!("Save")),
                 (say!("Ctrl + Z"), say!("Undo")),
                 (say!("Ctrl + Shift + Z"), say!("Redo")),
-                (say!("Ctrl + F"), say!("Filter the load order")),
+                (say!("Ctrl + F"), say!("Filter mods")),
             ],
         ),
         (
-            say!("A list of mods"),
+            say!("Mod lists"),
             vec![
                 (say!("Up, Down"), say!("Select the mod above or below")),
                 (say!("Enter"), say!("Activate or deactivate")),
-                (say!("Alt + Up, Alt + Down"), say!("Move the mod one place")),
                 (
-                    say!("Ctrl + click"),
-                    say!("Add or remove one from the selection"),
+                    say!("Alt + Up, Alt + Down"),
+                    say!("Move up or down one place"),
                 ),
-                (say!("Shift + click"), say!("Select through")),
-                (say!("Ctrl + A"), say!("Select every mod shown")),
-                (say!("Ctrl + I"), say!("Invert the selection")),
-                (Sentence::Plain("T".into()), say!("Type its tags")),
-                (Sentence::Plain("N".into()), say!("Type its note")),
-                (say!("Menu"), say!("The mod's menu")),
+                (say!("Ctrl + click"), say!("Select or deselect a mod")),
+                (say!("Shift + click"), say!("Select a range")),
+                (say!("Ctrl + A"), say!("Select all visible mods")),
+                (say!("Ctrl + I"), say!("Invert selection")),
+                (Sentence::Plain("T".into()), say!("Edit tags")),
+                (Sentence::Plain("N".into()), say!("Edit note")),
+                (say!("Menu"), say!("Mod menu")),
             ],
         ),
         (
-            say!("Texture comparison"),
+            say!("Texture conflicts"),
             vec![
                 (say!("Up, Down"), say!("Previous or next texture")),
-                (
-                    Sentence::Plain("1, 2".into()),
-                    say!("Keep the first or the second mod's"),
-                ),
-                (say!("Esc"), say!("Back to the lists")),
+                (say!("Left, Right"), say!("Previous or next version")),
+                (say!("1 to 9"), say!("Use version and continue")),
+                (say!("Space"), say!("Keep current and continue")),
+                (say!("Shift + Space"), say!("Keep all current versions")),
+                (say!("Enter, Esc"), say!("Toggle full screen")),
+                (say!("Hold F"), say!("Preview the version in use")),
+                (say!("Scroll"), say!("Zoom in full screen")),
+                (say!("G"), say!("Toggle tile view")),
             ],
         ),
     ]
@@ -250,8 +250,13 @@ impl Shell {
             .occlude()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                label(&theme, theme.title(), c.ink, put(&say!("Keyboard")))
-                    .font_weight(theme.semibold),
+                label(
+                    &theme,
+                    theme.title(),
+                    c.ink,
+                    put(&say!("Keyboard shortcuts")),
+                )
+                .font_weight(theme.semibold),
             )
             .child(
                 div()

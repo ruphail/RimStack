@@ -5,7 +5,7 @@ use crate::rimworld::engine::Engine;
 use crate::say;
 use std::path::{Path, PathBuf};
 
-pub const APP_ID: &str = "294100";
+pub const APP_ID: u64 = 294_100;
 const SETTINGS: &str = "Ludeon Studios/RimWorld by Ludeon Studios";
 /// Flatpak's and Snap's Steam give the games they start these as their home.
 const SANDBOXES: [&str; 2] = [".var/app/com.valvesoftware.Steam", "snap/steam/common"];
@@ -14,7 +14,7 @@ const SANDBOXES: [&str; 2] = [".var/app/com.valvesoftware.Steam", "snap/steam/co
 pub enum Source {
     /// `<game>/Data`.
     Official,
-    /// `<game>/Mods`.
+    /// `<game>/Mods`, or beside the Mac bundle from 1.7.
     Local,
     Workshop,
 }
@@ -67,8 +67,16 @@ impl Paths {
         Some(self.config.as_ref()?.join("Config").join("ModsConfig.xml"))
     }
 
+    /// On macOS up to 1.6 the Mods folder is inside the `.app` bundle that holds
+    /// `Data`; from 1.7 it lies beside it.
     pub fn local_mods(&self) -> Option<PathBuf> {
-        Some(self.game.as_ref()?.join("Mods"))
+        let game = self.game.as_ref()?;
+        let bundle = game.extension().is_some_and(|x| x == "app");
+        let holder = match game.parent() {
+            Some(beside) if bundle && !on_unity(self.game_version.as_deref()) => beside,
+            _ => game,
+        };
+        Some(holder.join("Mods"))
     }
 
     /// `<library>/steamapps/workshop/appworkshop_294100.acf`, two folders above the items.
@@ -93,15 +101,24 @@ impl Paths {
         })
         .filter(|root| root.path.is_dir())
         .fold(Vec::new(), |mut roots: Vec<ModRoot>, root| {
-            // A Workshop folder typed by hand may be the game's own Mods (#6).
-            let same =
-                |a: &Path, b: &Path| dunce::canonicalize(a).ok() == dunce::canonicalize(b).ok();
-            if !roots.iter().any(|kept| same(&kept.path, &root.path)) {
-                roots.push(root);
+            let real = dunce::canonicalize(&root.path).ok();
+            let mut kept = roots.iter_mut();
+            match kept.find(|kept| dunce::canonicalize(&kept.path).ok() == real) {
+                None => roots.push(root),
+                // A Workshop folder typed by hand may be the game's own Mods (#6); Mods may
+                // also be a link to Steam's folder (#157).
+                Some(kept) if real.is_some_and(|real| is_steams(&real)) => {
+                    kept.source = root.source;
+                }
+                Some(_) => {}
             }
             roots
         })
     }
+}
+
+fn is_steams(folder: &Path) -> bool {
+    folder.ends_with(format!("workshop/content/{APP_ID}"))
 }
 
 /// Steam's folder is often reached through several symlinks, so paths are canonicalised.
@@ -390,7 +407,7 @@ pub fn detect_on(os: Os, home: &Path, env: Env, overrides: &Overrides) -> Paths 
     // does not win.
     let (with_app, without): (Vec<_>, Vec<_>) = listed
         .iter()
-        .partition(|(l, _)| l.apps.iter().any(|a| a == APP_ID));
+        .partition(|(l, _)| l.apps.iter().any(|a| a.parse() == Ok(APP_ID)));
     let libraries = existing_with(
         with_app
             .into_iter()
@@ -404,7 +421,11 @@ pub fn detect_on(os: Os, home: &Path, env: Env, overrides: &Overrides) -> Paths 
         .map(|l| (l, content_root(os, &l.0.join("steamapps/common/RimWorld"))))
         .find(|(_, game)| game.is_dir());
     let workshop_in = |(l, _): &(PathBuf, &PathBuf)| {
-        Some(l.join("steamapps/workshop/content").join(APP_ID)).filter(|p| p.is_dir())
+        Some(
+            l.join("steamapps/workshop/content")
+                .join(APP_ID.to_string()),
+        )
+        .filter(|p| p.is_dir())
     };
 
     let given = |path: &Option<PathBuf>| path.as_deref().map(links::through);
@@ -414,6 +435,7 @@ pub fn detect_on(os: Os, home: &Path, env: Env, overrides: &Overrides) -> Paths 
         .and_then(|(l, _)| workshop_in(l))
         .or_else(|| libraries.iter().find_map(workshop_in));
     let game = given(&overrides.game)
+        .map(|game| content_root(os, &game))
         .or_else(|| steam_game.clone())
         .or_else(|| {
             let shops = other_shops(os, home, env);
@@ -448,7 +470,7 @@ pub fn detect_on(os: Os, home: &Path, env: Env, overrides: &Overrides) -> Paths 
         let under_proton = libraries.iter().filter(|_| os == Os::Linux);
         let proton = under_proton.map(|(l, _)| {
             l.join("steamapps/compatdata")
-                .join(APP_ID)
+                .join(APP_ID.to_string())
                 .join("pfx/drive_c/users/steamuser/AppData/LocalLow")
                 .join(SETTINGS)
         });

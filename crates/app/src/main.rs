@@ -1,6 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use rimstack_app::{App, STARTED, jobs, ui, words};
+use rimstack_app::{App, STARTED, freed, jobs, ui, words};
 use rimstack_core::said;
 use std::sync::Arc;
 use std::time::Instant;
@@ -57,9 +57,13 @@ fn steamworks(app: &App, request: &str) -> std::process::ExitCode {
         to_stay: seconds("--steam-stay=").unwrap_or(usual.to_stay),
     };
     let done = asked.and_then(|(action, ids)| {
-        let library = library
-            .ok_or_else(|| Error::program(said!("the game's Steam library was not found")))?;
-        steamworks::act(&library, action, &ids, patience)
+        let library =
+            library.ok_or_else(|| Error::program(said!("Steam library for RimWorld not found")))?;
+        steamworks::act(&library, action, &ids, patience, |id| {
+            if action == steamworks::Action::Unsubscribe {
+                println!("unsubscribed:{id}");
+            }
+        })
     });
     match done {
         Ok(visit) => {
@@ -184,6 +188,7 @@ fn take_new_settings(app: &App) {
 }
 
 fn main() -> std::process::ExitCode {
+    freed::return_large_blocks();
     let steam_request =
         std::env::args().find_map(|a| a.strip_prefix("--steamworks=").map(String::from));
     // Before any thread is started, as changing the environment must be.
@@ -232,6 +237,9 @@ fn main() -> std::process::ExitCode {
             early.put_mods_in_order();
             early.community();
             early.library();
+            if !std::env::args().any(|a| a.starts_with("--shot")) {
+                early.refresh_databases();
+            }
         });
     }
     #[cfg(target_os = "linux")]

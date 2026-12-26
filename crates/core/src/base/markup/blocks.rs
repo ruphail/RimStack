@@ -76,7 +76,7 @@ impl Reader {
             return;
         }
         let run = Run {
-            text: text.to_string(),
+            text: super::unescaped(text).into_owned(),
             bold: self.bold > 0,
             italic: self.italic > 0,
             underline: self.underline > 0,

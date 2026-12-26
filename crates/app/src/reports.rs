@@ -59,6 +59,7 @@ pub struct SettingsReport {
     pub version_aside_for: Option<String>,
     pub file_hints: bool,
     pub dim_left_out: bool,
+    pub tag_headings: bool,
     pub git_for_workshop: bool,
     pub auto_updates: bool,
     pub auto_updates_asked: bool,
@@ -76,14 +77,14 @@ pub struct SettingsReport {
     pub logs_kept_now: usize,
     pub replacements_ignored: Vec<String>,
     pub setup_done: bool,
-    pub rimsort_rules: bool,
+    /// RimSort left rules or tags to import.
+    pub rimsort: bool,
     pub official: Vec<rimstack_core::rimworld::official::Official>,
     pub data_folder: String,
     pub local_mods: Option<String>,
     pub config_folder: Option<String>,
     pub game_log: Option<String>,
     pub steamcmd_folder: String,
-    pub steamcmd_refused: Option<rimstack_core::base::sentence::Sentence>,
     pub settings_file: String,
     pub diagnostics_file: String,
     pub version: String,
@@ -147,6 +148,8 @@ pub struct Database {
     pub name: &'static str,
     #[serde(rename = "use")]
     pub used_for: rimstack_core::base::sentence::Sentence,
+    #[serde(skip)]
+    pub file: std::path::PathBuf,
     pub updated: u64,
     pub on: bool,
     pub waiting: bool,

@@ -136,7 +136,7 @@ impl RenderOnce for Toggle {
             .flex_none()
             .items_center()
             .gap(theme::GAP)
-            .when(self.dimmed, |d| d.opacity(0.45))
+            .when(self.dimmed, |d| d.opacity(theme::DIMMED))
             .child(track)
             .when(!self.silent, |d| {
                 d.child(watched(
@@ -307,6 +307,7 @@ impl RenderOnce for Slide {
                         "right" => (value + step).min(to),
                         _ => return,
                     };
+                    cx.stop_propagation();
                     moved(next, window, cx);
                 })
             });
@@ -515,6 +516,7 @@ impl RenderOnce for Choice {
                         "right" | "down" if current < last => current + 1,
                         _ => return,
                     };
+                    cx.stop_propagation();
                     motion::pressed(&choice_id);
                     picked(next, window, cx);
                 })

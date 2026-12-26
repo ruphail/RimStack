@@ -10,4 +10,5 @@ pub mod release;
 pub mod rentry;
 pub mod replacements;
 pub mod rimsort_steamcmd;
+pub mod rimsort_tags;
 pub mod sweep;

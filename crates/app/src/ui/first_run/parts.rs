@@ -303,7 +303,7 @@ impl FirstRun {
         });
         Some(Self::block(
             theme,
-            put(&say!("As it will look")),
+            put(&say!("Preview")),
             vec![div().p(theme::GAP).children(rows).into_any_element()],
         ))
     }

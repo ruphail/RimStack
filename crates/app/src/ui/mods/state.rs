@@ -51,7 +51,7 @@ pub struct Hinting {
 pub struct ChosenReads {
     pub read: Lane,
     pub files: Option<(ModId, Rc<chosen::FilesRead>)>,
-    pub commits: Option<(ModId, Rc<Vec<rimstack_core::sources::changes::Note>>)>,
+    pub commits: Option<(ModId, Rc<rimstack_core::sources::git::History>)>,
     pub repository: Option<(ModId, String)>,
     pub commits_read: Lane,
     pub picking: Option<notes::Picking>,
@@ -63,6 +63,7 @@ pub struct ChosenReads {
 pub struct Reads {
     pub conflicts: usize,
     pub fresh: usize,
+    pub unsubscribing: usize,
 }
 
 #[derive(Default)]

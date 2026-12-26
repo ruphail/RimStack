@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io::{Read, Write};
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -7,6 +8,54 @@ pub struct Note {
     /// Seconds since 1970.
     pub time: u64,
     pub text: String,
+}
+
+/// A mod's newest change notes, as its Workshop page gave them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asked {
+    /// Seconds since 1970.
+    pub at: u64,
+    pub notes: Vec<Note>,
+}
+
+impl Asked {
+    fn failed(&self) -> bool {
+        self.notes.iter().any(|note| note.time == 0)
+    }
+
+    /// Whether the page was read after the version of `updated` was published.
+    pub fn knows(&self, updated: u64) -> bool {
+        self.at >= updated && !self.failed()
+    }
+}
+
+/// By Workshop id.
+pub type ChangeNotes = BTreeMap<String, Asked>;
+
+/// Empty without a file that can be read: the notes are fetched again.
+pub fn read_notes(file: &Path) -> ChangeNotes {
+    let Ok(packed) = std::fs::File::open(file) else {
+        return ChangeNotes::default();
+    };
+    let mut text = String::new();
+    let read = flate2::read::GzDecoder::new(packed).read_to_string(&mut text);
+    let read = read.map_err(|e| e.to_string());
+    let notes = read.and_then(|_| serde_json::from_str(&text).map_err(|e| e.to_string()));
+    notes.unwrap_or_else(|problem| {
+        crate::problem!("{}: {problem}", file.display());
+        ChangeNotes::default()
+    })
+}
+
+/// Gzipped JSON, without the failures.
+pub fn write_notes(notes: &ChangeNotes, file: &Path) -> Result<(), crate::base::error::Error> {
+    let kept: BTreeMap<_, _> = notes.iter().filter(|(_, asked)| !asked.failed()).collect();
+    let text =
+        serde_json::to_vec(&kept).map_err(|e| crate::base::error::Error::format(e.to_string()))?;
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let packed = gzip.write_all(&text).and_then(|()| gzip.finish());
+    let packed = packed.map_err(|e| crate::base::error::Error::file(file, e))?;
+    crate::base::atomic_file::write(file, packed)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,17 +128,7 @@ fn plain(html: &str) -> String {
             _ => {}
         }
     }
-    let entities = [
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&quot;", "\""),
-        ("&#039;", "'"),
-        ("&amp;", "&"),
-    ];
-    let text = entities
-        .iter()
-        .fold(text, |text, (from, to)| text.replace(from, to));
-    text.trim().to_string()
+    crate::base::markup::unescaped(&text).trim().to_string()
 }
 
 /// Changes are counted from the newer of the last launch from here and the game's log,
@@ -122,44 +161,19 @@ pub fn steam_notes(page: &str) -> Vec<Note> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotesProblem {
-    /// `wait` is Steam's Retry-After, in seconds.
-    Refused {
-        wait: Option<u64>,
-    },
+    Refused,
     Failed(String),
-}
-
-/// None once `refusals` passes four: then asking stops. Steam's own figure stands when it is
-/// longer; without one the pause doubles from half a minute.
-pub fn pause_after_refusal(refusals: u32, asked_by_steam: Option<u64>) -> Option<u64> {
-    const MOST_REFUSALS: u32 = 4;
-    const LONGEST: u64 = 300;
-    if refusals == 0 || refusals > MOST_REFUSALS {
-        return None;
-    }
-    let own = 30 << (refusals - 1);
-    Some(own.max(asked_by_steam.unwrap_or(0)).min(LONGEST))
 }
 
 /// Only the id is sent.
 pub fn fetch_steam_notes(workshop_id: &str) -> Result<Vec<Note>, NotesProblem> {
     let url = format!("https://steamcommunity.com/sharedfiles/filedetails/changelog/{workshop_id}");
     let failed = |e: ureq::Error| NotesProblem::Failed(format!("steamcommunity.com: {e}"));
-    // A refusal is read as an answer, not an error: its Retry-After header is needed.
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(30)))
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent = crate::base::web::community_agent();
     let mut answer = agent.get(&url).call().map_err(failed)?;
     let status = answer.status().as_u16();
     if status == 429 {
-        let wait = answer
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse().ok());
-        return Err(NotesProblem::Refused { wait });
+        return Err(NotesProblem::Refused);
     }
     if !(200..300).contains(&status) {
         return Err(NotesProblem::Failed(format!(
@@ -188,7 +202,7 @@ pub fn git_notes(checkout: &Path, since: u64) -> Vec<Note> {
             .collect(),
         Err(problem) => {
             let said = format!("{}: {problem}", checkout.display());
-            if first_time(&said) {
+            if problem.kind() != crate::base::error::Kind::Refused && first_time(&said) {
                 crate::problem!("{said}");
             }
             Vec::new()
@@ -209,43 +223,47 @@ pub enum Fetching {
     /// A failure comes as one note with time 0, its text the problem.
     Fetched {
         id: String,
-        notes: Vec<Note>,
+        asked: Asked,
     },
     GaveUp {
         done: usize,
     },
 }
 
-/// One mod at a time with a pause between: Steam's site answers 429 to a handful of quick
-/// requests. Each keeps its notes newer than the version it had, at most `most`.
+/// Steam's site gives 20 of these pages in ten minutes, however far apart they are asked for, and
+/// answers 429 to the rest; asking meanwhile does not prolong that (measured 2026-12-13). What was
+/// asked for before this call is not known, so a refusal is tried again each minute.
 pub fn fetch_notes(
-    asked: &[(String, u64)],
+    asked: &[String],
     most: usize,
     fetch: &dyn Fn(&str) -> Result<Vec<Note>, NotesProblem>,
     pause: &dyn Fn(std::time::Duration),
     now: &dyn Fn() -> u64,
     tell: &mut dyn FnMut(Fetching),
 ) {
-    const BETWEEN: std::time::Duration = std::time::Duration::from_millis(1500);
-    let (mut done, mut refusals) = (0, 0);
+    const WINDOW: u64 = 10 * 60 + 30;
+    const AGAIN: u64 = 60;
+    let mut done = 0;
+    let mut began = now();
+    let mut refused = false;
     tell(Fetching::Under { done });
-    while let Some((id, was)) = asked.get(done) {
+    while let Some(id) = asked.get(done) {
         let notes = match fetch(id) {
-            Ok(all) => {
-                let newer = worth_showing(&all, *was);
-                newer[..newer.len().min(most)].to_vec()
+            Ok(mut all) => {
+                all.truncate(most);
+                all
             }
-            Err(NotesProblem::Refused { wait }) => {
-                refusals += 1;
-                let Some(secs) = pause_after_refusal(refusals, wait) else {
+            Err(NotesProblem::Refused) => {
+                let resume = began + WINDOW;
+                let left = resume.saturating_sub(now());
+                if left == 0 {
                     tell(Fetching::GaveUp { done });
                     return;
-                };
-                tell(Fetching::Waiting {
-                    done,
-                    resume: now() + secs,
-                });
-                pause(std::time::Duration::from_secs(secs));
+                }
+                if !std::mem::replace(&mut refused, true) {
+                    tell(Fetching::Waiting { done, resume });
+                }
+                pause(std::time::Duration::from_secs(left.min(AGAIN)));
                 continue;
             }
             Err(NotesProblem::Failed(problem)) => vec![Note {
@@ -253,16 +271,15 @@ pub fn fetch_notes(
                 text: problem,
             }],
         };
-        refusals = 0;
+        if std::mem::take(&mut refused) {
+            began = now();
+        }
         done += 1;
         tell(Fetching::Fetched {
             id: id.clone(),
-            notes,
+            asked: Asked { at: now(), notes },
         });
         tell(Fetching::Under { done });
-        if done < asked.len() {
-            pause(BETWEEN);
-        }
     }
 }
 
@@ -278,59 +295,120 @@ mod tests {
         assert!(first_time("/mods/another-checkout: not a Git checkout"));
     }
 
-    #[test]
-    fn notes_are_fetched_one_at_a_time_waiting_after_a_refusal_and_giving_up_after_many() {
-        use std::cell::{Cell, RefCell};
-        use std::time::Duration;
-        let note = |time| Note {
-            time,
-            text: format!("at {time}"),
-        };
-        let refused = Cell::new(1);
-        let fetch = |id: &str| -> Result<Vec<Note>, NotesProblem> {
+    /// What is told of `asked`, with the time it ended at, from a site that gives `most` pages in
+    /// each `window` seconds from 1,000 on, and fails on "offline".
+    fn told_by_a_site(asked: &[&str], most: u32, window: u64) -> (Vec<Fetching>, u64) {
+        use std::cell::Cell;
+        let clock = Cell::new(1_000);
+        let given = Cell::new((1_000, 0));
+        let fetch = |id: &str| {
+            let (from, count) = match given.get() {
+                (from, _) if clock.get() >= from + window => (clock.get(), 0),
+                going => going,
+            };
+            if count == most {
+                return Err(NotesProblem::Refused);
+            }
+            given.set((from, count + 1));
             match id {
-                "1" if refused.get() > 0 => {
-                    refused.set(refused.get() - 1);
-                    Err(NotesProblem::Refused { wait: Some(45) })
-                }
-                "1" => Ok(vec![note(30), note(20), note(10)]),
-                _ => Err(NotesProblem::Failed("offline".into())),
+                "offline" => Err(NotesProblem::Failed("offline".into())),
+                _ => Ok([30, 20, 10]
+                    .map(|time| Note {
+                        time,
+                        text: id.into(),
+                    })
+                    .to_vec()),
             }
         };
-        let paused = RefCell::new(Vec::new());
-        let pause = |d: Duration| paused.borrow_mut().push(d.as_secs_f64());
+        let pause = |d: std::time::Duration| clock.set(clock.get() + d.as_secs());
+        let asked: Vec<String> = asked.iter().map(|id| id.to_string()).collect();
         let mut told = Vec::new();
-        let asked = [("1".to_string(), 15), ("2".to_string(), 0)];
-        fetch_notes(&asked, 4, &fetch, &pause, &|| 1_000, &mut |f| told.push(f));
+        fetch_notes(&asked, 2, &fetch, &pause, &|| clock.get(), &mut |f| {
+            if !matches!(f, Fetching::Under { .. }) {
+                told.push(f);
+            }
+        });
+        (told, clock.get())
+    }
+
+    #[test]
+    fn notes_are_fetched_without_a_pause_and_one_failure_does_not_stop_the_rest() {
+        let (told, ended) = told_by_a_site(&["offline", "1"], 20, 600);
+        assert_eq!(ended, 1_000);
+        let fetched = |id: &str, notes: &[(u64, &str)]| Fetching::Fetched {
+            id: id.into(),
+            asked: Asked {
+                at: 1_000,
+                notes: notes
+                    .iter()
+                    .map(|&(time, text)| Note {
+                        time,
+                        text: text.into(),
+                    })
+                    .collect(),
+            },
+        };
         assert_eq!(
             told,
             [
-                Fetching::Under { done: 0 },
-                Fetching::Waiting {
-                    done: 0,
-                    resume: 1_045
-                },
-                Fetching::Fetched {
-                    id: "1".into(),
-                    notes: vec![note(30), note(20)]
-                },
-                Fetching::Under { done: 1 },
-                Fetching::Fetched {
-                    id: "2".into(),
-                    notes: vec![Note {
-                        time: 0,
-                        text: "offline".into()
-                    }]
-                },
-                Fetching::Under { done: 2 },
+                fetched("offline", &[(0, "offline")]),
+                fetched("1", &[(30, "1"), (20, "1")])
             ]
         );
-        assert_eq!(*paused.borrow(), [45.0, 1.5]);
+    }
 
-        let always = |_: &str| Err(NotesProblem::Refused { wait: None });
-        let mut last = None;
-        fetch_notes(&asked, 4, &always, &|_| {}, &|| 0, &mut |f| last = Some(f));
-        assert_eq!(last, Some(Fetching::GaveUp { done: 0 }));
+    #[test]
+    fn a_refusal_is_waited_out_each_time_and_given_up_once_the_site_should_have_answered() {
+        let waits = |told: &[Fetching]| -> Vec<(usize, u64)> {
+            let waits = told.iter().filter_map(|f| match f {
+                Fetching::Waiting { done, resume } => Some((*done, *resume)),
+                _ => None,
+            });
+            waits.collect()
+        };
+        let (told, ended) = told_by_a_site(&["1", "2", "3", "4", "5"], 2, 600);
+        assert_eq!(waits(&told), [(2, 1_630), (4, 2_230)]);
+        assert_eq!((told.len(), ended), (7, 2_200));
+
+        let (told, ended) = told_by_a_site(&["1", "2"], 1, 9_999);
+        assert_eq!(told.last(), Some(&Fetching::GaveUp { done: 1 }));
+        assert_eq!((waits(&told).len(), ended), (1, 1_630));
+    }
+
+    #[test]
+    fn fetched_notes_are_kept_gzipped_without_the_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("change-notes.json.gz");
+        assert!(read_notes(&file).is_empty());
+        let asked = |time, text: &str| Asked {
+            at: 50,
+            notes: vec![Note {
+                time,
+                text: text.into(),
+            }],
+        };
+        let good = asked(30, &"Fixed a thing. ".repeat(100));
+        let notes = ChangeNotes::from([
+            ("1".to_string(), good.clone()),
+            ("2".to_string(), asked(0, "offline")),
+            (
+                "3".to_string(),
+                Asked {
+                    at: 50,
+                    notes: Vec::new(),
+                },
+            ),
+        ]);
+        write_notes(&notes, &file).unwrap();
+        assert!(std::fs::metadata(&file).unwrap().len() < 300);
+        let back = read_notes(&file);
+        assert_eq!(back.keys().collect::<Vec<_>>(), ["1", "3"]);
+        assert_eq!(back["1"], good);
+        std::fs::write(&file, "not gzip").unwrap();
+        assert!(read_notes(&file).is_empty());
+
+        assert!(good.knows(50) && !good.knows(51));
+        assert!(back["3"].knows(50) && !notes["2"].knows(50));
     }
 
     #[test]
@@ -364,19 +442,6 @@ mod tests {
             Some((80, vec![("2".to_string(), 80), ("3".to_string(), 80)]))
         );
         assert_eq!(since(None, None, &now), None);
-    }
-
-    #[test]
-    fn a_refusal_is_waited_out_longer_each_time_then_given_up_and_what_steam_asks_stands_to_five_minutes()
-     {
-        assert_eq!(pause_after_refusal(1, None), Some(30));
-        assert_eq!(pause_after_refusal(2, None), Some(60));
-        assert_eq!(pause_after_refusal(4, None), Some(240));
-        assert_eq!(pause_after_refusal(5, None), None);
-        assert_eq!(pause_after_refusal(0, None), None);
-        assert_eq!(pause_after_refusal(1, Some(90)), Some(90));
-        assert_eq!(pause_after_refusal(2, Some(5)), Some(60));
-        assert_eq!(pause_after_refusal(1, Some(86_400)), Some(300));
     }
 
     const PAGE: &str = r#"<div class="changelog headline">Update: 12 Oct @ 10:17am</div>

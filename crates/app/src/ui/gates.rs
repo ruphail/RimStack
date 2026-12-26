@@ -60,6 +60,15 @@ fn pixels(line: &str) -> Vec<String> {
     found
 }
 
+/// A file's text before its tests, with the line endings a Windows checkout writes made `\n`.
+fn before_tests(file: &Path) -> String {
+    let text = std::fs::read_to_string(file).unwrap().replace("\r\n", "\n");
+    text.split("#[cfg(test)]\nmod tests {")
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
 #[test]
 fn no_view_sizes_a_thing_in_fixed_pixels() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
@@ -67,11 +76,7 @@ fn no_view_sizes_a_thing_in_fixed_pixels() {
     views(&root, &mut files);
     let mut found = Vec::new();
     for file in files {
-        let text = std::fs::read_to_string(&file).unwrap();
-        let shown = text
-            .split("#[cfg(test)]\nmod tests {")
-            .next()
-            .unwrap_or_default();
+        let shown = before_tests(&file);
         for (n, line) in shown.lines().enumerate() {
             if pixels(line).iter().any(|digits| digits.len() >= 2) {
                 found.push(format!(
@@ -103,11 +108,7 @@ fn no_view_draws_a_file_that_is_never_let_go() {
         if file.ends_with("pictures.rs") {
             continue;
         }
-        let text = std::fs::read_to_string(&file).unwrap();
-        let shown = text
-            .split("#[cfg(test)]\nmod tests {")
-            .next()
-            .unwrap_or_default();
+        let shown = before_tests(&file);
         for (n, line) in shown.lines().enumerate() {
             let bare = line.match_indices("img(").any(|(at, _)| {
                 let before = line[..at].chars().next_back().unwrap_or(' ');

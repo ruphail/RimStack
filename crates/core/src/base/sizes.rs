@@ -2,6 +2,11 @@ use crate::base::sentence::Sentence;
 use crate::say;
 
 const UNITS: [&str; 3] = ["KB", "MB", "GB"];
+pub const MIB: u64 = 1 << 20;
+
+pub fn megabytes(bytes: u64) -> f64 {
+    bytes as f64 / MIB as f64
+}
 
 /// Both sizes in the one unit the larger needs, so a small one never rounds to 0.
 pub fn together(a_mb: f64, b_mb: f64) -> (Sentence, Sentence) {
@@ -16,8 +21,13 @@ pub fn together(a_mb: f64, b_mb: f64) -> (Sentence, Sentence) {
     (in_unit(a_mb * scale, step), in_unit(b_mb * scale, step))
 }
 
+/// The longest `of_bytes` says, just under a gigabyte: "1024 MB".
+pub fn longest() -> Sentence {
+    of_bytes((MIB << 10) - 1)
+}
+
 pub fn of_bytes(bytes: u64) -> Sentence {
-    together(bytes as f64 / 1_048_576.0, 0.0).0
+    together(megabytes(bytes), 0.0).0
 }
 
 fn in_unit(n: f64, step: usize) -> Sentence {
@@ -56,5 +66,6 @@ mod tests {
         assert_eq!(pair(5.0, 0.0), ("5.0 MB".into(), "0 MB".into()));
         assert_eq!(of_bytes(3 * 1_048_576).to_string(), "3.0 MB");
         assert_eq!(of_bytes(2048).to_string(), "2.0 KB");
+        assert_eq!(longest().to_string(), "1024 MB");
     }
 }

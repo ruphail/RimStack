@@ -97,10 +97,10 @@ pub type AskTitles<'a> = dyn FnMut(&[String]) -> Result<BTreeMap<String, String>
 /// `GetCollectionDetails`, keeping whether each child is a collection.
 pub fn parse_tree(json: &str) -> Result<Vec<(String, Children)>, Error> {
     let root: Value = serde_json::from_str(json)
-        .map_err(|e| Error::format(said!("Steam's answer is not JSON: {}", e)))?;
+        .map_err(|e| Error::format(said!("Invalid JSON from Steam ({})", e)))?;
     let all = root["response"]["collectiondetails"]
         .as_array()
-        .ok_or_else(|| Error::format(said!("Steam's answer has no collections")))?;
+        .ok_or_else(|| Error::format(said!("Steam returned no collections")))?;
     let text = |v: &Value| match &v["publishedfileid"] {
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),

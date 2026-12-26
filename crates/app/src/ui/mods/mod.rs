@@ -5,7 +5,6 @@ mod bands;
 mod bench;
 mod chosen;
 mod columns;
-mod compare;
 mod details;
 mod edit;
 mod filter;
@@ -26,6 +25,7 @@ mod rows;
 mod selection;
 mod sideways;
 mod sort_moves;
+mod spot;
 mod state;
 mod tabs;
 mod unread;
@@ -52,16 +52,6 @@ gpui::actions!(mods, [FocusFilter, Undo, Redo, Save]);
 pub use columns::Menu;
 pub use edit::{acting, acting_from_afar};
 pub use list_state::ListState;
-
-/// glibc keeps what a thread freed in that thread's heap; after the scan's threads that was
-/// 100 MB (measured 2026-11-12). Capping the heaps instead made the scan wait on their locks.
-fn give_back_freed() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    // SAFETY: only returns free pages to the system.
-    unsafe {
-        libc::malloc_trim(0);
-    }
-}
 
 /// What changes nothing of the lists' rows, only the details.
 /// Facts arrive in batches while the mods' files are read: the lists follow once they pause.
@@ -95,6 +85,8 @@ pub struct Standing {
 }
 
 pub struct Mods {
+    /// Workshop ids activated once their mods are installed, while RimStack runs.
+    arriving: std::collections::BTreeSet<String>,
     pub(crate) list: Entity<ListState>,
     active: Shown,
     inactive: Shown,
@@ -102,7 +94,7 @@ pub struct Mods {
     pub filter: Entity<TextField>,
     filtering: Entity<filter::Filter>,
     active_list: Entity<list::ModList>,
-    /// The load order takes the keys at the next frame, as it does once a comparison closes.
+    /// The load order takes the keys at the next frame.
     focus_wanted: bool,
     keys: columns::Reachable,
     inactive_list: Entity<list::ModList>,
@@ -128,12 +120,12 @@ pub struct Mods {
     /// mods could not be read.
     why_unread: Option<(bool, Option<rimstack_core::base::sentence::Sentence>)>,
     hunting: bool,
-    comparing: Option<Entity<compare::CompareView>>,
-    compared: Option<Rc<crate::workspace::textures::Comparison>>,
     view: Rc<crate::workspace::ModsView>,
     mirror: Entity<TextField>,
     view_kept: Lane,
     left_off: left_off::LeftOff,
+    /// Where each list, active then inactive, was before the filter.
+    before_filter: Option<[spot::Spot; 2]>,
     /// How far each list, active then inactive, is scrolled sideways.
     sideways: [Entity<sideways::Sideways>; 2],
     /// A modpack's change asked for while the mod folders were being read.
@@ -204,10 +196,12 @@ impl Mods {
                 }
                 chosen::Asked::Filter(text) => mods.filter_by(text, cx),
                 chosen::Asked::Tab(tab) => mods.keep_left_tab(*tab, cx),
+                chosen::Asked::KeepDrafts => mods.keep_drafts(cx),
             },
         )
         .detach();
         let mut mods = Self {
+            arriving: Default::default(),
             list,
             thumbs,
             status: Default::default(),
@@ -236,8 +230,6 @@ impl Mods {
             hunting: false,
             focus_wanted: false,
             keys: Default::default(),
-            comparing: None,
-            compared: None,
             view,
             mirror,
             view_kept: Lane::default(),
@@ -246,6 +238,7 @@ impl Mods {
                 true => left_off::LeftOff::Off,
                 false => left_off::LeftOff::Waiting,
             },
+            before_filter: None,
             sideways,
             pack_waiting: Default::default(),
         };
@@ -257,13 +250,17 @@ impl Mods {
         mods
     }
 
+    /// What a reading of the mods would void: a change seen on disk waits for it.
+    pub fn held(&self, cx: &gpui::App) -> bool {
+        self.list.read(cx).held()
+    }
+
     fn hear(&self, cx: &mut Context<Self>) {
         super::hear(cx, READS, Self::heard);
     }
 
     fn heard(&mut self, changes: Changes, cx: &mut Context<Self>) {
         let app = super::app(cx);
-        self.follow_compare(changes, cx);
         let mut untouched = ROWS_UNTOUCHED;
         if changes.contains(Changes::SETTINGS) {
             let read = LoadOrder::settings_read(&app);
@@ -283,6 +280,10 @@ impl Mods {
                     mods.show(cx);
                 }
             });
+            return;
+        }
+        if changes == Changes::UNSUBSCRIBING {
+            self.show(cx);
             return;
         }
         if changes.within(untouched) {
@@ -315,7 +316,9 @@ impl Mods {
             if changes.contains(Changes::COMMUNITY | Changes::FILES_READ) {
                 order.refile(&app);
             }
-            if changes.contains(Changes::UPDATES | Changes::LAUNCHES | Changes::FIND) {
+            if changes
+                .contains(Changes::UPDATES | Changes::LAUNCHES | Changes::FIND | Changes::SETTINGS)
+            {
                 order.settle(&app);
             }
             if changes.contains(Changes::FACTS) {
@@ -353,28 +356,34 @@ impl Mods {
         app.outdate_files_read();
         self.files_reading
             .ask("active files", members, move |members| {
-                app.read_active_files(members)
+                app.read_active_files(members);
+                crate::freed::give_back();
             });
     }
 
-    /// How many mods Sort would move, counted off the window's thread once the list is quiet.
+    /// How many mods Sort would move, counted off the window's thread once the files are read;
+    /// the last count stays until then.
     fn count_sort_moves(&mut self, cx: &mut Context<Self>) {
-        const QUIET: std::time::Duration = std::time::Duration::from_millis(400);
         let list = self.list.read(cx);
-        let count = list.order.sort_count().filter(|_| list.files_read);
-        let Some(count) = count else {
+        let files_read = list.files_read;
+        let Some(count) = list.order.sort_count() else {
             self.counting.cancel();
             self.edit_list(cx, |list, _| list.sort_pending = 0);
             return;
         };
+        if !files_read {
+            self.counting.cancel();
+            return;
+        }
         let app = super::app(cx);
-        self.counting.run_after(
-            QUIET,
+        self.counting.run(
             "sort count",
             cx,
-            move |_| count.moves(&app),
-            |mods, moves, cx| {
-                mods.edit_list(cx, |list, _| list.sort_pending = moves);
+            move |_| count.count(&app),
+            |mods, counted, cx| {
+                mods.edit_list(cx, |list, _| {
+                    list.sort_pending = list.order.counted(counted)
+                });
                 cx.notify();
             },
         );
@@ -411,7 +420,6 @@ impl Mods {
                 .filter(|(of, _)| list.selected_id() == Some(*of))
                 .map(|(_, read)| read.clone()),
             unhide_problem: self.status.unhide_problem.clone(),
-            comparison: self.compared.clone(),
             sort_moves: list
                 .order
                 .previewing()
@@ -462,30 +470,39 @@ impl Mods {
             move |mods, mut order, cx| {
                 let text = mods.filter_text(cx);
                 order.set_filter(&text);
-                mods.edit_list(cx, |list, _| {
+                let same = mods.edit_list(cx, |list, _| {
                     list.rescanning = false;
+                    let same = match anew {
+                        true => list.order.same_mods_in(&order),
+                        false => Default::default(),
+                    };
                     if anew {
-                        let same = list.order.same_mods_in(&order);
                         let kept = list.order.carried(&same, &list.selection);
                         list.selection = kept.ids;
                         list.selected_active = kept.active;
                     }
                     order.keep_folds_of(&list.order);
                     list.order = order;
+                    same
                 });
                 if anew {
+                    mods.carry_spots(&same);
                     super::thumbs::renew(&mods.thumbs, cx);
                 }
                 mods.judge_unread(cx);
                 mods.show(cx);
                 mods.describe(cx);
-                give_back_freed();
+                crate::freed::give_back();
+                mods.activate_arrived(cx);
                 mods.read_files(cx);
                 mods.restore_left_off(cx);
                 mods.take_pack_waiting(cx);
                 cx.emit(Progress::ListRead);
+                static FIRST_SHOWN: std::sync::Once = std::sync::Once::new();
                 if let Some(started) = crate::STARTED.get() {
-                    rimstack_core::note!("mods_shown_ms={}", started.elapsed().as_millis());
+                    FIRST_SHOWN.call_once(|| {
+                        rimstack_core::note!("mods_shown_ms={}", started.elapsed().as_millis());
+                    });
                 }
             },
         );
@@ -494,6 +511,7 @@ impl Mods {
     fn show(&mut self, cx: &mut Context<Self>) {
         let app = super::app(cx);
         let demo = self.demo;
+        let pending = self.list.read(cx).order.unsubscribing_mods(&app);
         let (rows, orders, fresh, conflicts) = self.edit_list(cx, |list, _| {
             list.standing = match demo {
                 true => Standing::default(),
@@ -506,6 +524,9 @@ impl Mods {
                         can_redo: session.can_redo(),
                     }),
             };
+            if !pending.is_empty() {
+                list.selection.retain(|id| !pending.contains(id));
+            }
             let order = &list.order;
             let rows = [Side::Active, Side::Inactive].map(|side| order.rows(&app, side));
             list.overview = (!demo && order.is_installed()).then(|| Rc::new(order.overview(&app)));
@@ -525,10 +546,11 @@ impl Mods {
         }
         self.orders = orders;
         self.sync_lists(cx);
-        if self.details.is_some() {
+        if self.details.is_some() || !pending.is_empty() {
             self.describe(cx);
         }
         self.reads.fresh = fresh;
+        self.reads.unsubscribing = pending.len();
         self.reads.conflicts = conflicts;
         if !self.demo {
             self.count_sort_moves(cx);
@@ -728,6 +750,9 @@ mod details_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod list_state_tests;
 
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod spot_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod view_tests;
 

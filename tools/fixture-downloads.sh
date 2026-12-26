@@ -3,7 +3,8 @@
 # fixture-downloads.sh <fixture dir> <RimStack's data folder>. Workshop mods, three of them behind
 # the last check and two changed since the last start, a Git checkout behind its remote, two
 # SteamCMD downloads in the game's Mods folder (one RimStack recorded, behind; one it did not; one
-# Steam said nothing of), and three mods on the download list, one whose download failed.
+# Steam said nothing of), three mods on the download list, one whose download failed, and two mods
+# with a replacement, one of them installed.
 # Its Workshop folder is <fixture dir>/steam/workshop/content/294100, where Steam's record is found.
 set -euo pipefail
 mkdir -p "$2"
@@ -46,10 +47,19 @@ sed -i 's|    <li>fixture.mod040</li>|    <li>fixture.workshop0</li>\n    <li>fi
 
 checkout="$dir/game/Mods/fixture-005"
 git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 command git -C "$checkout" -c user.name=Fixture -c user.email=fixture@example.invalid "$@"; }
-git init -q
+git init -q -b main
 git add -A
 GIT_AUTHOR_DATE="@$installed" GIT_COMMITTER_DATE="@$installed" git commit -q -m "First version"
 GIT_AUTHOR_DATE="@$((now - 7200))" GIT_COMMITTER_DATE="@$((now - 7200))" git commit -q --allow-empty -m "Faster pawn search"
+git config remote.origin.url .
+git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+git config branch.main.remote origin
+git config branch.main.merge refs/heads/main
+ahead=HEAD
+for text in "Pawns no longer wait at doors" "Setting for the search range" "Fix an error on loading an old save"; do
+    ahead=$(GIT_AUTHOR_DATE="@$((now - 3600))" GIT_COMMITTER_DATE="@$((now - 3600))" git commit-tree -p "$ahead" -m "$text" 'HEAD^{tree}')
+done
+git update-ref refs/remotes/origin/main "$ahead"
 
 printf '{"time":%s,"workshop":{"%s":%s,"%s":%s,"%s":%s,"%s":%s}}' "$started" \
     "${ids[0]}" "$installed" "${ids[1]}" "$installed" "${ids[2]}" "$installed" "${ids[3]}" "$installed" > "$data/at-launch.json"
@@ -61,4 +71,9 @@ cat > "$data/downloadList.json" <<'LIST'
 [{"id":"3100000001","title":"Listed Fixture Hospitality","size":48234496,"why":"added","failed":null},
  {"id":"3100000002","title":"Listed Fixture Library","size":null,"why":"missing","failed":null},
  {"id":"3100000003","title":"Listed Fixture Vehicles","size":1260000,"why":"added","failed":["Not on the Workshop"]}]
+LIST
+
+gzip -c > "$data/replacements.json.gz" <<LIST
+{"rules":[{"oldWorkshopId":"${ids[1]}","newWorkshopId":"3300000001","newName":"Maintained Fixture Beta","newAuthor":"Fixture","newVersions":["1.6"]},
+ {"oldWorkshopId":"${ids[3]}","newWorkshopId":"${ids[2]}","newName":"${names[2]}","newAuthor":"Fixture","newVersions":["1.6"]}]}
 LIST

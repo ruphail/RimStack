@@ -69,12 +69,12 @@ fn label(key: Option<SortKey>, side: Side) -> Sentence {
         Some(SortKey::Name) => say!("Name"),
         Some(SortKey::Author) => say!("Author"),
         Some(SortKey::Version) => say!("Version"),
-        Some(SortKey::PackageId) => say!("Package id"),
+        Some(SortKey::PackageId) => say!("Package ID"),
         Some(SortKey::Updated) => say!("Updated"),
         Some(SortKey::Downloaded) => say!("Downloaded"),
         Some(SortKey::Activated) => say!("Activated"),
         Some(SortKey::Size) => say!("Size"),
-        Some(SortKey::Load) => say!("Load"),
+        Some(SortKey::Load) => say!("Load time"),
     }
 }
 
@@ -145,7 +145,6 @@ impl LoadOrder {
             most.unwrap_or_default()
         };
         let first_author = |m: &Mod| m.author.split(", ").next().unwrap_or_default().to_string();
-        let seconds = |micros: u32| startup::seconds(f64::from(micros) / 1000.0);
         BTreeMap::from([
             (
                 "name",
@@ -161,7 +160,7 @@ impl LoadOrder {
                 widest(
                     mods.iter()
                         .filter_map(|m| m.load_micros)
-                        .map(seconds)
+                        .map(startup::said_micros)
                         .collect(),
                 ),
             ),

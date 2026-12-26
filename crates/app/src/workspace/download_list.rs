@@ -6,7 +6,6 @@ use rimstack_core::base::sentence::Sentence;
 use rimstack_core::base::sizes;
 use rimstack_core::kept::download_list::{self, DownloadList, Row, Why};
 use rimstack_core::mods::describe::{self, Fix};
-use rimstack_core::rimworld::paths::Os;
 use rimstack_core::rimworld::{about, id};
 use rimstack_core::sources::browse::{Browse, Refusal, add_with_requirements};
 use rimstack_core::{say, say_n};
@@ -15,7 +14,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-#[derive(Serialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ListRow {
     pub id: String,
@@ -26,7 +25,7 @@ pub struct ListRow {
     pub failed: Option<Sentence>,
 }
 
-#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+#[derive(Serialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ListAction {
     pub download: bool,
@@ -35,10 +34,9 @@ pub struct ListAction {
     pub enabled: bool,
     pub subscribe_enabled: bool,
     pub label: Sentence,
-    pub stuck: Option<Sentence>,
 }
 
-#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+#[derive(Serialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ListShown {
     pub rows: Vec<ListRow>,
@@ -48,7 +46,7 @@ pub struct ListShown {
     pub action: ListAction,
 }
 
-#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+#[derive(Serialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AddShown {
     pub added: Vec<String>,
@@ -80,28 +78,22 @@ impl ListShown {
             count: 0,
             size_said: None,
             failures: false,
-            action: action(Os::running(), true, true, true),
+            action: action(true, true, true),
         }
     }
 }
 
-pub fn action(os: Os, steam: bool, steamcmd: bool, empty: bool) -> ListAction {
-    let runs = os != Os::Mac;
-    let (download, install_steamcmd) = (runs && steamcmd, runs && !steamcmd);
+pub fn action(steam: bool, steamcmd: bool, empty: bool) -> ListAction {
     ListAction {
-        download,
-        install_steamcmd,
+        download: steamcmd,
+        install_steamcmd: !steamcmd,
         subscribe: steam,
-        enabled: (download && !empty) || install_steamcmd,
+        enabled: !steamcmd || !empty,
         subscribe_enabled: steam && !empty,
-        label: if install_steamcmd {
-            say!("Install SteamCMD")
-        } else {
-            say!("Download with SteamCMD…")
+        label: match steamcmd {
+            true => say!("Download with SteamCMD…"),
+            false => say!("Install SteamCMD"),
         },
-        stuck: (!runs && !steam).then(|| {
-            say!("RimStack cannot download on this system without Steam: open each mod's Workshop page to get it")
-        }),
     }
 }
 
@@ -118,9 +110,9 @@ pub fn vet(
             .and_then(|all| all.iter().find(|d| d.id == *id));
         let why = match (found, answer) {
             (Some(d), _) => d.refusal(),
-            (None, Ok(_)) => Some(say!("Steam does not know this item")),
+            (None, Ok(_)) => Some(say!("Item not found on Steam")),
             (None, Err(_)) if in_database(id) => None,
-            (None, Err(_)) => Some(say!("Steam could not be asked about this item")),
+            (None, Err(_)) => Some(say!("Steam item check failed")),
         };
         match why {
             Some(why) => refused.push((id.clone(), why)),
@@ -190,7 +182,7 @@ impl App {
                 size: row.size,
                 size_said: row.size.map(sizes::of_bytes),
                 reason: match &row.why {
-                    Why::Added => say!("Added by you"),
+                    Why::Added => say!("Added manually"),
                     Why::Pack => say!("Modpack"),
                     Why::Missing => say!("Missing from your list"),
                     Why::NeededBy(by) => say!("Needed by {}", titled(by)),
@@ -204,7 +196,6 @@ impl App {
             size_said: (total > 0).then(|| sizes::of_bytes(total)),
             failures: rows.iter().any(|row| row.failed.is_some()),
             action: action(
-                Os::running(),
                 self.paths().steam,
                 self.steamcmd().is_some(),
                 rows.is_empty(),
@@ -238,8 +229,8 @@ impl App {
             unknown_said: (!unknown.is_empty()).then(|| {
                 say_n!(
                     unknown.len(),
-                    "{} requirement is not in the database, so it is not added",
-                    "{} requirements are not in the database, so they are not added",
+                    "Skipped {} requirement missing from the database",
+                    "Skipped {} requirements missing from the database",
                     unknown.len()
                 )
             }),
@@ -285,6 +276,11 @@ impl App {
             return alone;
         }
         source.collection_items(&alone).unwrap_or(alone)
+    }
+
+    /// Blocks on the network.
+    pub fn mods_of_collection(&self, id: &str) -> Result<Vec<String>> {
+        self.browse_source().collection_items(&[id.to_string()])
     }
 
     pub fn add_missing_to_list(&self, workshop_id: &str) -> AddShown {

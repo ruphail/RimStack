@@ -1,4 +1,5 @@
 mod changed;
+mod commits;
 mod copies;
 pub mod list;
 mod pack;
@@ -15,7 +16,7 @@ use super::theme::Theme;
 use crate::changes::Changes;
 use crate::jobs::Lane;
 use crate::reports::SettingsReport;
-use crate::workspace::changed::{ChangeNotes, NotesState, Only, SinceLaunch};
+use crate::workspace::changed::{NotesState, Only, SinceLaunch};
 use crate::workspace::download_list::ListShown;
 use crate::workspace::downloads::{Queue, Updates};
 use gpui::{AppContext, Context, Entity};
@@ -33,6 +34,7 @@ const TICK: Duration = Duration::from_secs(60);
 struct Waiting {
     doing: String,
     updating: Option<ModId>,
+    report_result: bool,
     work: Box<dyn FnOnce() -> crate::workspace::fetch::Done + Send>,
 }
 
@@ -78,7 +80,7 @@ pub struct Downloads {
     queue_busy: bool,
     pasted: Entity<TextField>,
     changed: SinceLaunch,
-    fetched: Rc<ChangeNotes>,
+    fetched: std::sync::Arc<rimstack_core::sources::changes::ChangeNotes>,
     since_only: Only,
     since_reading: Lane,
     reading: Lane,
@@ -89,6 +91,7 @@ pub struct Downloads {
     list: Rc<ListShown>,
     list_view: Entity<list::DownloadList>,
     tasks: Tasks,
+    commits: commits::Opened,
     inactive_open: bool,
     since_open: bool,
     installed_open: bool,
@@ -96,9 +99,7 @@ pub struct Downloads {
     folded: HashSet<&'static str>,
     paging: Paging,
     side_paging: Paging,
-    side: gpui::Pixels,
-    side_kept: Lane,
-    side_keys: gpui::FocusHandle,
+    side: super::divider::SidePane,
     /// The changed mods' list, reached by Tab: the row its arrows are on, and where each row was
     /// last drawn, to scroll the one reached into view.
     changed_keys: gpui::FocusHandle,
@@ -171,10 +172,6 @@ impl Downloads {
         cx.observe_self(|downloads, cx| downloads.tell_listed(cx))
             .detach();
         let reduce = theme.appearance.reduce_motion;
-        let side = match demo {
-            true => None,
-            false => super::app(cx).downloads_side(),
-        };
         let mut downloads = Self {
             demo,
             needed: Rc::new(to_get(&super::order::read(cx).overview)),
@@ -189,7 +186,7 @@ impl Downloads {
             queue_busy: false,
             pasted,
             changed: SinceLaunch::default(),
-            fetched: Rc::default(),
+            fetched: Default::default(),
             since_only: Only::All,
             since_reading: Lane::default(),
             notes_busy: false,
@@ -200,15 +197,14 @@ impl Downloads {
             list_view: cx.new(|cx| list::DownloadList::new(false, cx)),
             reading: Lane::default(),
             tasks: Tasks::default(),
+            commits: Default::default(),
             inactive_open: false,
             since_open: false,
             installed_open: false,
             folded: HashSet::new(),
             paging: Paging::new(reduce),
             side_paging: Paging::new(reduce),
-            side: side.map_or_else(|| pane::first_side(&theme), gpui::px),
-            side_kept: Lane::default(),
-            side_keys: cx.focus_handle().tab_stop(true),
+            side: super::divider::SidePane::new("Downloads", demo, cx),
             changed_keys: cx.focus_handle().tab_stop(true),
             changed_at: 0,
             changed_drawn: Rc::default(),
@@ -265,6 +261,11 @@ impl Downloads {
             | Changes::DOWNLOAD_LIST;
         if changes.contains(read) {
             self.read(cx);
+        }
+        if changes.contains(Changes::LIBRARY) {
+            self.commits.clear();
+        } else if changes.contains(Changes::UPDATES) {
+            self.reread_commits(cx);
         }
         if changes.contains(Changes::LIBRARY | Changes::UPDATES) {
             self.restore_updates(cx);
@@ -398,8 +399,12 @@ impl Downloads {
         self.since_reading.run(
             "changed since launch",
             cx,
-            move |_| app.since_launch(),
+            move |_| {
+                app.fetched_notes();
+                app.since_launch()
+            },
             |downloads, changed, cx| {
+                downloads.fetched = super::app(cx).fetched_notes();
                 let count = changed.items.len();
                 downloads.changed = changed;
                 super::counts::change(cx, |counts| counts.changed_since = count);

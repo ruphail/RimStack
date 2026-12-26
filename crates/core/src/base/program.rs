@@ -13,6 +13,9 @@ pub const NETWORK: Duration = Duration::from_secs(10 * 60);
 pub const DOWNLOAD: Duration = Duration::from_secs(2 * 60 * 60);
 
 const AFTER_END: Duration = Duration::from_secs(1);
+const FIRST_PAUSE: Duration = Duration::from_millis(1);
+const LONGEST_PAUSE: Duration = Duration::from_millis(50);
+const DRAIN_PAUSE: Duration = Duration::from_millis(5);
 
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
@@ -69,7 +72,7 @@ pub fn run(command: &mut Command, limit: Duration) -> std::io::Result<Output> {
         collected(child.stderr.take()),
     );
     let started = Instant::now();
-    let mut pause = Duration::from_millis(1);
+    let mut pause = FIRST_PAUSE;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -89,13 +92,13 @@ pub fn run(command: &mut Command, limit: Duration) -> std::io::Result<Output> {
             ));
         }
         std::thread::sleep(pause);
-        pause = (pause * 2).min(Duration::from_millis(50));
+        pause = (pause * 2).min(LONGEST_PAUSE);
     };
     let ended = Instant::now();
     let until = (started + limit).min(ended + AFTER_END);
     let done = |pipe: &Gathered| pipe.1.load(Ordering::Acquire);
     while !(done(&stdout) && done(&stderr)) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(DRAIN_PAUSE);
     }
     let taken = |pipe: &Gathered| std::mem::take(&mut *pipe.0.held());
     Ok(Output {

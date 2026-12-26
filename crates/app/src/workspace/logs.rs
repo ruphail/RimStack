@@ -14,9 +14,6 @@ use std::path::{Path, PathBuf};
 
 const SHOWN_LINES: usize = 30_000;
 
-/// Starts later than this after a recorded launch are not that launch.
-const LAUNCH_SLACK_SECS: u64 = 120;
-
 const LONGEST_KIND: usize = 90;
 
 #[derive(Serialize)]
@@ -27,11 +24,7 @@ pub struct LastStartSaid {
 }
 
 pub fn moment(seconds: u64) -> String {
-    use chrono::TimeZone;
-    let at = i64::try_from(seconds)
-        .ok()
-        .and_then(|s| chrono::Local.timestamp_opt(s, 0).single());
-    at.map_or(String::new(), |at| at.format("%Y-%m-%d %H:%M").to_string())
+    local(seconds, "%Y-%m-%d %H:%M")
 }
 
 pub fn day(seconds: u64) -> String {
@@ -43,11 +36,11 @@ pub fn clock(seconds: u64) -> String {
 }
 
 fn local(seconds: u64, shape: &str) -> String {
-    use chrono::TimeZone;
     let at = i64::try_from(seconds)
         .ok()
-        .and_then(|s| chrono::Local.timestamp_opt(s, 0).single());
-    at.map_or(String::new(), |at| at.format(shape).to_string())
+        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+        .map(|at| at.to_zoned_datetime(jiff::tz::TimeZone::system()));
+    at.map_or(String::new(), |at| at.strftime(shape).to_string())
 }
 
 pub struct LogsReport {
@@ -100,8 +93,8 @@ pub fn head(report: &LogsReport) -> Head<'_> {
     let cut = match report.lines > shown {
         true => say_n!(
             report.lines,
-            "{} line, the first {} shown",
-            "{} lines, the first {} shown",
+            "{} line, showing the first {}",
+            "{} lines, showing the first {}",
             shown
         ),
         false => Sentence::default(),
@@ -174,12 +167,16 @@ pub struct ErrorShown<'a> {
     pub trace_text: String,
 }
 
-fn kind_of(head: &str) -> (&str, &str) {
-    match head.find(':') {
-        Some(at) if (1..=LONGEST_KIND).contains(&head[..at].chars().count()) => {
-            (&head[..at], head[at + 1..].trim())
+/// An error's first line as a title and the rest, without the mod it begins with, which is shown
+/// beside it.
+fn kind_of<'a>(head: &'a str, mod_name: Option<&str>) -> (&'a str, &'a str) {
+    let begins = logs::begins_with(head, mod_name.into_iter());
+    let said = begins.map_or(head, |name| &head[name.len() + 3..]);
+    match said.find(": ") {
+        Some(at) if (1..=LONGEST_KIND).contains(&said[..at].chars().count()) => {
+            (&said[..at], said[at + 1..].trim())
         }
-        _ => (head, ""),
+        _ => (said, ""),
     }
 }
 
@@ -217,7 +214,7 @@ pub fn listed<'a>(
             )
         })
         .map(|error| {
-            let (kind, detail) = kind_of(&error.head);
+            let (kind, detail) = kind_of(&error.head, error.first.as_deref());
             let leads = error.alike > 1 && error.run == error.at && filter.is_empty();
             ErrorShown {
                 error,
@@ -311,7 +308,7 @@ impl App {
         self.last_start().map(|start| {
             let errors = start.errors.map(|n| match n {
                 0 => say!("no errors"),
-                n => say_n!(n, "{} different error", "{} different errors"),
+                n => say_n!(n, "{} unique error", "{} unique errors"),
             });
             let started = say!("Last started {}", moment(start.time));
             LastStartSaid {
@@ -338,7 +335,7 @@ impl App {
         let config = paths
             .config
             .as_ref()
-            .ok_or_else(|| Error::refused(said!("RimWorld's settings folder was not found.")))?;
+            .ok_or_else(|| Error::refused(said!("RimWorld settings folder not found.")))?;
         let found = logs::files(config);
         let kept = kept.map(|kept| self.kept_log(kept)).transpose()?;
         let on_last = !previous && kept.is_none();
@@ -355,8 +352,8 @@ impl App {
         let active = library.arrange(&list).active;
         let mut assemblies: HashMap<String, ModId> = HashMap::new();
         for i in active.iter().filter_map(|m| m.installed) {
-            for name in library.get(i).into_iter().flat_map(|m| m.assemblies()) {
-                assemblies.entry(name).or_insert(i);
+            for name in library.get(i).into_iter().flat_map(|m| &m.assemblies) {
+                assemblies.entry(name.clone()).or_insert(i);
             }
         }
         let ids: Vec<(String, ModId)> = library
@@ -364,8 +361,14 @@ impl App {
             .filter(|(_, m)| m.source != Source::Official)
             .filter_map(|(i, m)| Some((m.about.as_ref().ok()?.package_id.clone(), i)))
             .collect();
+        let ids = logs::Mentions::of(&ids);
+        let named = active
+            .iter()
+            .filter_map(|m| Some((m.name.clone(), m.installed?)));
+        let names: HashMap<String, ModId> = named.collect();
         let groups = logs::errors(&text);
         let clues = rimstack_core::mods::blame::Clues {
+            names: &names,
             assemblies: &assemblies,
             ids: &ids,
         };
@@ -413,7 +416,7 @@ impl App {
             culprits,
             launches: shown,
             since_clean,
-            outside: on_last && written > last_launch + LAUNCH_SLACK_SECS,
+            outside: on_last && written > last_launch + rimstack_core::kept::launches::SAME_START,
         };
         Ok((report, changed))
     }
@@ -424,7 +427,7 @@ impl App {
         match path.parent() == Some(dir.as_path()) && path.is_file() {
             true => Ok(path.to_path_buf()),
             false => Err(Error::refused(said!(
-                "{} is not a kept log",
+                "{} is not a saved log",
                 path.display()
             ))),
         }
@@ -480,7 +483,7 @@ mod tests {
         assert_eq!(app.last_start().unwrap().errors, Some(1));
         let line = app.last_start_said().unwrap().line.to_string();
         assert!(line.starts_with("Last started 20"), "{line}");
-        assert!(line.ends_with(", 1 different error"), "{line}");
+        assert!(line.ends_with(", 1 unique error"), "{line}");
         let (_, again) = app.logs_report(false, None).unwrap();
         assert!(!again, "a second read changes nothing");
     }
@@ -498,10 +501,16 @@ mod tests {
 
     #[test]
     fn a_kind_is_the_first_line_before_a_short_colon() {
-        assert_eq!(kind_of("Exception: boom"), ("Exception", "boom"));
-        assert_eq!(kind_of(": none"), (": none", ""));
+        assert_eq!(kind_of("Exception: boom", None), ("Exception", "boom"));
+        assert_eq!(kind_of(": none", None), (": none", ""));
         let long = format!("{}: tail", "x".repeat(91));
-        assert_eq!(kind_of(&long), (long.as_str(), ""));
+        assert_eq!(kind_of(&long, None), (long.as_str(), ""));
+        let patch = "[Roads: More] Verse.PatchOperationAdd(Defs): Failed to find a node";
+        assert_eq!(
+            kind_of(patch, Some("Roads: More")),
+            ("Verse.PatchOperationAdd(Defs)", "Failed to find a node"),
+            "the mod is beside it already"
+        );
     }
 
     #[test]

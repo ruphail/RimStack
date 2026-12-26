@@ -3,14 +3,16 @@ use crate::ui::theme::{self, Theme};
 use crate::ui::widgets::{Btn, Chip, btn_width, chip_width, label, measure};
 use crate::words::{count, put};
 use crate::workspace::load_order::Side;
-use gpui::{Context, FontWeight, ParentElement, Styled, Window, div, prelude::FluentBuilder, px};
+use gpui::{
+    Context, FontWeight, ParentElement, Pixels, Styled, Window, div, prelude::FluentBuilder, px,
+};
 use rimstack_core::say;
 
 impl Mods {
     pub(super) fn inactive_pane(
         &mut self,
         theme: &Theme,
-        width: gpui::Pixels,
+        width: Pixels,
         drawer: bool,
         window: &Window,
         cx: &mut Context<Self>,
@@ -23,17 +25,26 @@ impl Mods {
             false => put(&say!("Hide")),
         };
         let fresh = (self.reads.fresh > 0).then(|| put(&say!("{} new", count(self.reads.fresh))));
-        let named = measure(window, theme, &title, theme.heading(), FontWeight::BOLD)
-            + theme::GAP * 2.
-            + measure(window, theme, &counted, theme.body(), FontWeight::NORMAL)
-            + fresh.as_deref().map_or(px(0.), |said| {
-                chip_width(window, theme, said, false) + theme::GAP
-            });
-        let acts = btn_width(window, theme, &order, true, true)
+        let title_wide = measure(window, theme, &title, theme.heading(), FontWeight::BOLD)
             + theme::GAP
-            + btn_width(window, theme, &hide, false, false);
+            + measure(window, theme, &counted, theme.body(), FontWeight::NORMAL);
+        let fresh_wide = fresh.as_deref().map_or(px(0.), |said| {
+            theme::GAP + chip_width(window, theme, said, false)
+        });
         let room = width - theme::GAP_CARD - theme::GAP_LARGE;
-        let stacked = named + acts + theme::GAP > room;
+        let fits = |order: &str, hide: &str, fresh: Pixels| {
+            let buttons = btn_width(window, theme, order, true, true)
+                + theme::GAP
+                + btn_width(window, theme, hide, hide.is_empty(), false);
+            title_wide + fresh + theme::GAP * 2. + buttons <= room
+        };
+        let order_worded = fits(&order, &hide, fresh_wide);
+        let hide_worded = order_worded || fits("", &hide, fresh_wide);
+        let fresh = fresh.filter(|_| hide_worded || fits("", "", fresh_wide));
+        let hide_button = |id: &'static str, icon: &'static str| match hide_worded {
+            true => Btn::new(id, hide.clone()),
+            false => Btn::new(id, "").icon(icon).spoken(hide.clone()),
+        };
         let buttons = div()
             .flex()
             .flex_none()
@@ -41,22 +52,25 @@ impl Mods {
             .gap(theme::GAP)
             .child({
                 let me = cx.entity().downgrade();
-                let button = Btn::new("inactive-order", order)
-                    .icon("arrow-up-down")
-                    .tip(put(&say!("Order the inactive mods")))
-                    .spoken(put(&say!("Order the inactive mods")))
-                    .opens(move |below, window, cx| {
-                        let _ = me.update(cx, |mods, cx| mods.inactive_order_menu(below, window, cx));
-                    });
+                let button = Btn::new(
+                    "inactive-order",
+                    if order_worded { order } else { String::new() },
+                )
+                .icon("arrow-up-down")
+                .tip(put(&say!("Sort inactive mods")))
+                .spoken(put(&say!("Sort inactive mods")))
+                .opens(move |below, window, cx| {
+                    let _ = me.update(cx, |mods, cx| mods.inactive_order_menu(below, window, cx));
+                });
                 super::columns::placed(button, self.layout.menu_buttons.order.clone())
             })
             .child(match drawer {
-                true => Btn::new("pin-inactive", hide)
-                    .tip(put(&say!("Beside the load order, always open")))
+                true => hide_button("pin-inactive", "panel-left-open")
+                    .tip(put(&say!("Keep open beside the load order")))
                     .on_click(cx.listener(|mods, _, _, cx| mods.set_hidden(false, cx))),
-                false => Btn::new("hide-inactive", hide)
+                false => hide_button("hide-inactive", "panel-left-close")
                     .tip(put(&say!(
-                        "Folds the list into a bar at the left edge; its button opens the list over the load order"
+                        "Collapse the list. Reopen it from the left edge."
                     )))
                     .on_click(cx.listener(|mods, _, _, cx| mods.set_hidden(true, cx))),
             });
@@ -75,22 +89,18 @@ impl Mods {
         });
         let only_new = self.reads.fresh > 0 && self.filter_text(cx) == "is:new";
         let activate = only_new.then(|| {
-            div()
-                .flex()
-                .px(theme::GAP_LARGE)
-                .pb(theme::GAP)
-                .child(
-                    Btn::new(
-                        "activate-fresh",
-                        put(&say!("Activate all {}", count(self.reads.fresh))),
-                    )
-                    .primary()
-                    .enabled(!self.list.read(cx).previewing())
-                    .tip(put(&say!(
-                        "Each goes where its rules put it in the load order. One Undo takes them all back."
-                    )))
-                    .on_click(cx.listener(|mods, _, _, cx| mods.activate_fresh(cx))),
+            div().flex().px(theme::GAP_LARGE).pb(theme::GAP).child(
+                Btn::new(
+                    "activate-fresh",
+                    put(&say!("Activate all {}", count(self.reads.fresh))),
                 )
+                .primary()
+                .enabled(!self.list.read(cx).previewing())
+                .tip(put(&say!(
+                    "Follow load rules for each mod. Undo reverses all moves."
+                )))
+                .on_click(cx.listener(|mods, _, _, cx| mods.activate_fresh(cx))),
+            )
         });
         let shows = !super::columns::chosen(&self.view, &self.orders, Side::Inactive).is_empty();
         let headings = shows.then(|| {
@@ -116,17 +126,14 @@ impl Mods {
             .child(
                 div()
                     .flex()
-                    .when(stacked, |d| d.flex_col().items_end())
-                    .when(!stacked, |d| d.items_center())
+                    .items_center()
                     .pl(theme::GAP_CARD)
                     .pr(theme::GAP_LARGE)
                     .gap(theme::GAP)
-                    .when(stacked, |d| d.gap_0())
                     .child(
                         div()
                             .flex()
                             .flex_1()
-                            .w_full()
                             .items_center()
                             .gap(theme::GAP)
                             .h(theme.header())
@@ -139,7 +146,7 @@ impl Mods {
                                 d.child(
                                     Chip::new(said)
                                         .tone(c.ok)
-                                        .tip(put(&say!("Installed since the game was last started from RimStack. Click to show only these.")))
+                                        .tip(put(&say!("Show mods installed since the last launch from RimStack.")))
                                         .on_click(
                                             "fresh-chip",
                                             cx.listener(|mods, _, _, cx| {
@@ -150,7 +157,7 @@ impl Mods {
                                 )
                             }),
                     )
-                    .child(buttons.when(stacked, |d| d.mb(theme::GAP))),
+                    .child(buttons),
             )
             .children(mirror)
             .children(activate)

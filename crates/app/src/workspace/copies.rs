@@ -83,7 +83,7 @@ impl App {
         match (steamcmd, self.paths().local_mods()) {
             (Some(steamcmd), Some(local)) => Ok((steamcmd, local)),
             (None, _) => Err(Error::refused(said!("SteamCMD is not installed"))),
-            (_, None) => Err(Error::refused(said!("The game's folder is not known"))),
+            (_, None) => Err(Error::refused(said!("Game folder unknown"))),
         }
     }
 

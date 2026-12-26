@@ -23,7 +23,7 @@ fn the_kept_card_counts_saves_snapshots_and_rules() {
         [
             ("Saves", "0"),
             ("Snapshots", "0"),
-            ("Own rules", "0"),
+            ("Custom rules", "0"),
             ("Community rules", "Not downloaded"),
         ]
         .map(|(label, value)| (label.to_string(), value.to_string()))
@@ -168,4 +168,73 @@ fn the_fonts_offered_start_with_the_systems_and_are_found_by_any_part() {
     assert_eq!(fonts_matching(&fonts, "SANS", "System font"), [2]);
     assert_eq!(fonts_matching(&fonts, "system", "System font"), [0]);
     assert_eq!(fonts_matching(&fonts, "", "System font"), [0, 1, 2]);
+}
+
+#[test]
+fn a_database_in_use_is_due_after_a_day_and_one_never_downloaded_is_not() {
+    let (_tmp, app) = installed();
+    let file = |id: &str, hours: u64| {
+        let path = match id {
+            "rules" => community::file_in(app.data_dir()),
+            _ => workshopdb::file_in(app.data_dir()),
+        };
+        std::fs::create_dir_all(app.data_dir()).unwrap();
+        std::fs::write(&path, "{}").unwrap();
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 60 * 60);
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(at).unwrap();
+    };
+    let due = || -> Vec<&str> {
+        let due = app.databases_due(crate::workspace::now_secs());
+        due.iter().map(|d| d.id).collect()
+    };
+    assert!(due().is_empty());
+    file("rules", 25);
+    file("names", 23);
+    assert_eq!(due(), ["rules"]);
+    file("names", 30);
+    assert_eq!(due(), ["rules", "names"]);
+    app.use_database("rules", false).unwrap();
+    assert_eq!(due(), ["names"]);
+}
+
+#[test]
+#[ignore = "needs the network"]
+fn old_databases_are_downloaded_once_then_only_checked() {
+    let (_tmp, app) = installed();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 24 * 60 * 60);
+    let age = |path: std::path::PathBuf| {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(old).unwrap();
+    };
+    let files = [
+        community::file_in(app.data_dir()),
+        replacements::file_in(app.data_dir()),
+        workshopdb::file_in(app.data_dir()),
+    ];
+    std::fs::create_dir_all(app.data_dir()).unwrap();
+    for file in &files {
+        std::fs::write(file, "").unwrap();
+        age(file.clone());
+    }
+    let due = || app.databases_due(crate::workspace::now_secs()).len();
+    assert_eq!(due(), 3);
+    app.refresh_databases();
+    assert_eq!(due(), 0);
+    for file in &files {
+        assert!(std::fs::metadata(file).unwrap().len() > 1000, "{file:?}");
+        age(file.clone());
+        age(file.with_file_name(format!(
+            "{}.tag",
+            file.file_name().unwrap().to_str().unwrap()
+        )));
+    }
+    assert_eq!(due(), 3);
+    let started = std::time::Instant::now();
+    app.refresh_databases();
+    println!("checked in {:?}", started.elapsed());
+    assert_eq!(due(), 0);
+    let kept = rimstack_core::base::watch::changed_at(&files[2]);
+    let old = old.duration_since(std::time::UNIX_EPOCH).unwrap();
+    assert_eq!(kept, old.as_millis() as u64, "downloaded again");
 }

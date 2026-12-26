@@ -168,8 +168,8 @@ const STEP: Duration = Duration::from_millis(100);
 /// drops from its own the mods subscribed to before the answer is there: nothing is asked of
 /// it until the list has settled.
 const SETTLING: Duration = Duration::from_secs(3);
-/// How long Steam's answers are waited for.
-const LONGEST: Duration = Duration::from_secs(10);
+/// Steam's answers are waited for until this long passes without one.
+const LONGEST_SILENCE: Duration = Duration::from_secs(10);
 /// Nothing moved for this long: Steam is asked by name for the mods that are missing.
 const STILL: Duration = Duration::from_secs(20);
 /// Nothing moved for this long: the visit ends, and Steam goes on by itself.
@@ -222,7 +222,7 @@ fn reported(outcomes: &[(u64, Outcome)]) -> Result<(), Error> {
     match failed.is_empty() {
         true => Ok(()),
         false => Err(Error::program(said!(
-            "Steam did not do all it was asked: {}",
+            "Some Steam requests failed ({})",
             Sentence::listed(failed).inside()
         ))),
     }
@@ -311,15 +311,16 @@ fn wait(steam: &mut impl Workshop, longest: Duration) {
     }
 }
 
-/// Subscribes or unsubscribes, and waits for the answers; what is not answered is judged by the
-/// state the mod is in then.
+/// Subscribes or unsubscribes, and waits for as long as answers come; what is not answered is
+/// judged by the state the mod is in then.
 fn asked(steam: &mut impl Workshop, action: Action, ids: &[u64]) -> Vec<(u64, Outcome)> {
     let calls: Vec<u64> = ids.iter().map(|id| steam.ask(action, *id)).collect();
     let mut answers: Vec<Option<Outcome>> = vec![None; ids.len()];
     let mut waiting: Vec<usize> = (0..ids.len()).filter(|i| calls[*i] != 0).collect();
-    let until = steam.now() + LONGEST;
-    while !waiting.is_empty() && steam.now() < until {
+    let mut heard = steam.now();
+    while !waiting.is_empty() && steam.now() - heard < LONGEST_SILENCE {
         steam.step();
+        let before = waiting.len();
         waiting.retain(|&i| match steam.answer(action, calls[i]) {
             Some(answer) => {
                 answers[i] = answer;
@@ -327,6 +328,9 @@ fn asked(steam: &mut impl Workshop, action: Action, ids: &[u64]) -> Vec<(u64, Ou
             }
             None => true,
         });
+        if waiting.len() < before {
+            heard = steam.now();
+        }
     }
     ids.iter()
         .zip(answers)
@@ -404,12 +408,14 @@ fn stay(steam: &mut impl Workshop, ids: &[u64], subscribed: bool, longest: Durat
     }
 }
 
-/// One visit to Steam, once it is there and signed in.
+/// One visit to Steam, once it is there and signed in. `confirmed` is told each mod Steam
+/// subscribed to or unsubscribed from, also where it refused others.
 fn visit(
     steam: &mut impl Workshop,
     action: Action,
     ids: &[u64],
     longest: Duration,
+    mut confirmed: impl FnMut(u64),
 ) -> Result<Visit, Error> {
     wait(steam, SETTLING);
     let (outcomes, mut visit): (Vec<(u64, Outcome)>, Visit) = match action {
@@ -455,11 +461,16 @@ fn visit(
         }
     };
     visit.took = steam.now();
+    for &(id, outcome) in &outcomes {
+        if outcome == Outcome::Done {
+            confirmed(id);
+        }
+    }
     reported(&outcomes).map(|()| visit)
 }
 
 fn missing(what: &str) -> Error {
-    Error::program(said!("the game's Steam library has no {}", what))
+    Error::program(said!("{} missing from the Steam library", what))
 }
 
 // SteamAPI_InitFlat(SteamErrMsg *) -> ESteamAPIInitResult: SteamErrMsg is
@@ -473,7 +484,7 @@ const NOT_SIGNED_IN: &str = "ConnectToGlobalUser";
 /// # Safety
 /// `steam` is a Steamworks library and `start` was found in it.
 unsafe fn started(steam: &libloading::Library, start: Start) -> Result<(), Error> {
-    let refused = || said!("Steam is not running, or does not own the game");
+    let refused = || said!("Steam is closed or this account does not own RimWorld");
     // SAFETY: each symbol is called as steam_api.h declares it.
     unsafe {
         match start {
@@ -498,7 +509,7 @@ unsafe fn started(steam: &libloading::Library, start: Start) -> Result<(), Error
                             said!("Steam is open, but not signed in yet")
                         }
                         Some(message) => {
-                            said!("Steam could not be started for the game: {}", message)
+                            said!("Steam launch failed ({})", message)
                         }
                         None => refused(),
                     })),
@@ -666,6 +677,7 @@ pub fn act(
     action: Action,
     ids: &[u64],
     patience: Patience,
+    confirmed: impl FnMut(u64),
 ) -> Result<Visit, Error> {
     // SAFETY: the game's own Steamworks library, called as its flat C interface is declared:
     // Init before anything else, the interfaces only while initialised, Shutdown last.
@@ -707,7 +719,9 @@ pub fn act(
         let workshop = interface_of_workshop();
         if workshop.is_null() {
             shutdown();
-            return Err(Error::program(said!("Steam gave no Workshop interface")));
+            return Err(Error::program(said!(
+                "Steam Workshop interface unavailable"
+            )));
         }
         let mut real = Real {
             began: Instant::now(),
@@ -723,7 +737,7 @@ pub fn act(
             completed: steam.get(b"SteamAPI_ISteamUtils_IsAPICallCompleted\0").ok(),
             answer: steam.get(b"SteamAPI_ISteamUtils_GetAPICallResult\0").ok(),
         };
-        let visited = visit(&mut real, action, ids, patience.to_stay);
+        let visited = visit(&mut real, action, ids, patience.to_stay, confirmed);
         shutdown();
         visited
     }
@@ -794,6 +808,8 @@ mod tests {
         /// How long after it is subscribed to, or asked for by name, a mod is there.
         brings_after: Option<Duration>,
         refuses: Vec<u64>,
+        /// When what was asked of a mod is answered, where that is not at once.
+        answers_at: std::collections::BTreeMap<u64, Duration>,
         happens: Vec<(Duration, Happens)>,
         /// What was asked, each with the second it was asked in.
         asked: Vec<(u64, String)>,
@@ -856,6 +872,9 @@ mod tests {
         }
 
         fn answer(&mut self, _action: Action, call: u64) -> Option<Option<Outcome>> {
+            if self.answers_at.get(&call).is_some_and(|at| self.now < *at) {
+                return None;
+            }
             Some(Some(answered(match self.refuses.contains(&call) {
                 true => 15,
                 false => RESULT_OK,
@@ -874,13 +893,17 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(300);
 
+    fn long_visit(steam: &mut MadeUp, action: Action, ids: &[u64]) -> Result<Visit, Error> {
+        visit(steam, action, ids, LONG, |_| ())
+    }
+
     #[test]
     fn a_visit_subscribes_once_steam_s_list_has_settled_and_stays_until_the_mods_are_there() {
         let mut steam = MadeUp {
             brings_after: Some(Duration::from_secs(9)),
             ..MadeUp::default()
         };
-        let visited = visit(&mut steam, Action::Subscribe, &[1, 2, 3], LONG).unwrap();
+        let visited = long_visit(&mut steam, Action::Subscribe, &[1, 2, 3]).unwrap();
         let once = [1, 2, 3].map(|id| (3, format!("subscribe {id}")));
         assert_eq!(steam.asked, once, "nothing is asked for by name");
         assert_eq!((visited.here, visited.of), (3, 3));
@@ -900,7 +923,7 @@ mod tests {
             happens: vec![(Duration::from_secs(5), lost)],
             ..MadeUp::default()
         };
-        let visited = visit(&mut steam, Action::Subscribe, &[1, 2], LONG).unwrap();
+        let visited = long_visit(&mut steam, Action::Subscribe, &[1, 2]).unwrap();
         assert_eq!(steam.said(), ["subscribe 1", "subscribe 2", "subscribe 2"]);
         assert_eq!((visited.here, visited.again), (2, 1));
 
@@ -912,7 +935,7 @@ mod tests {
             });
             steam.happens.push((Duration::from_secs(second), lost));
         }
-        let visited = visit(&mut steam, Action::Subscribe, &[1], LONG).unwrap();
+        let visited = long_visit(&mut steam, Action::Subscribe, &[1]).unwrap();
         assert_eq!(visited.again, MOST_AGAIN);
         assert_eq!(visited.missing, [(1, 0)]);
     }
@@ -920,7 +943,7 @@ mod tests {
     #[test]
     fn steam_standing_still_is_asked_by_name_once_and_then_left_to_itself() {
         let mut steam = MadeUp::default();
-        let visited = visit(&mut steam, Action::Subscribe, &[1, 2], LONG).unwrap();
+        let visited = long_visit(&mut steam, Action::Subscribe, &[1, 2]).unwrap();
         let by_name = ["subscribe 1", "subscribe 2", "fetch 1", "fetch 2"];
         assert_eq!(steam.said(), by_name);
         assert!(steam.asked[2].0 >= 3 + STILL.as_secs());
@@ -945,7 +968,7 @@ mod tests {
             });
             steam.happens.push((Duration::from_secs(second), moves));
         }
-        let visited = visit(&mut steam, Action::Subscribe, &[1], LONG).unwrap();
+        let visited = long_visit(&mut steam, Action::Subscribe, &[1]).unwrap();
         assert!((300..=305).contains(&visited.took.as_secs()), "{visited}");
         assert_eq!(visited.named, 0, "Steam was at it all along");
         assert_eq!(visited.missing.len(), 1);
@@ -963,7 +986,7 @@ mod tests {
             steam.states.insert(1, HERE);
         });
         steam.happens.push((Duration::from_secs(6), there));
-        let refused = visit(&mut steam, Action::Subscribe, &[1, 2, 3], LONG).unwrap_err();
+        let refused = long_visit(&mut steam, Action::Subscribe, &[1, 2, 3]).unwrap_err();
         assert_eq!(steam.said(), ["subscribe 2", "subscribe 3"]);
         let said = refused.to_string();
         assert!(
@@ -991,7 +1014,7 @@ mod tests {
             steam.states.insert(2, HERE);
         });
         steam.happens.push((Duration::from_secs(12), there));
-        let visited = visit(&mut steam, Action::Download, &[1, 2, 3], LONG).unwrap();
+        let visited = long_visit(&mut steam, Action::Download, &[1, 2, 3]).unwrap();
         assert_eq!(steam.said(), ["fetch 1", "fetch 3"]);
         assert_eq!((visited.here, visited.of), (3, 3));
 
@@ -1000,16 +1023,47 @@ mod tests {
             ..MadeUp::default()
         };
         steam.states.extend([(1, HERE), (2, HERE)]);
-        assert!(visit(&mut steam, Action::Download, &[1, 2], LONG).is_err());
+        assert!(long_visit(&mut steam, Action::Download, &[1, 2]).is_err());
     }
 
     #[test]
     fn a_mod_is_unsubscribed_from_with_nothing_waited_for() {
         let mut steam = MadeUp::default();
         steam.states.insert(7, HERE);
-        let visited = visit(&mut steam, Action::Unsubscribe, &[7], LONG).unwrap();
+        let visited = long_visit(&mut steam, Action::Unsubscribe, &[7]).unwrap();
         assert_eq!(steam.said(), ["unsubscribe 7"]);
         assert_eq!(visited.to_string(), "4 s");
+    }
+
+    #[test]
+    fn answers_are_waited_for_while_they_come_and_what_steam_did_is_told_though_one_stays_out() {
+        let at = Duration::from_secs;
+        let mut steam = MadeUp {
+            answers_at: [(1, at(10)), (2, at(18)), (3, at(26))].into(),
+            ..MadeUp::default()
+        };
+        let mut done = Vec::new();
+        let asked = &[1, 2, 3];
+        let visited = visit(&mut steam, Action::Unsubscribe, asked, LONG, |id| {
+            done.push(id)
+        });
+        assert_eq!(visited.unwrap().took.as_secs(), 27);
+        assert_eq!(done, [1, 2, 3]);
+
+        let mut steam = MadeUp {
+            answers_at: [(1, at(10)), (2, Duration::MAX)].into(),
+            refuses: vec![2],
+            ..MadeUp::default()
+        };
+        steam.states.extend([(1, HERE), (2, HERE)]);
+        let mut done = Vec::new();
+        let visited = visit(&mut steam, Action::Unsubscribe, &[1, 2], LONG, |id| {
+            done.push(id)
+        });
+        let said = visited.unwrap_err().to_string();
+        assert!(said.contains("2: Steam did not confirm it"), "{said}");
+        assert_eq!(done, [1]);
+        assert_eq!(steam.now.as_secs(), 21);
     }
 
     #[test]

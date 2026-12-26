@@ -1,4 +1,5 @@
 use crate::base::error::Error;
+use crate::rimworld::savemods;
 use crate::said;
 
 use crate::rimworld::id;
@@ -28,7 +29,7 @@ pub struct SaveFile {
 }
 
 /// Reading stops at `</meta>`, or here: a save is tens of megabytes.
-const HEADER_LIMIT: usize = 4 * 1024 * 1024;
+const HEADER_LIMIT: usize = 4 << 20;
 
 /// The file as the game wrote it, or as a mod compressed it: zstd or gzip, told
 /// by their first bytes.
@@ -94,12 +95,42 @@ fn parse_header(text: &str) -> Result<Header, Error> {
     })
 }
 
-/// Newest first; a missing folder has no saves.
+/// Newest first; a missing folder has no saves. The headers are read on all cores.
 pub fn list(dir: &Path) -> Vec<SaveFile> {
+    use rayon::prelude::*;
+    unread(dir).into_par_iter().map(Unread::read).collect()
+}
+
+/// The newest save, its header alone read.
+pub fn newest(dir: &Path) -> Option<SaveFile> {
+    unread(dir).into_iter().next().map(Unread::read)
+}
+
+struct Unread {
+    path: PathBuf,
+    name: String,
+    modified: u64,
+    bytes: u64,
+}
+
+impl Unread {
+    fn read(self) -> SaveFile {
+        SaveFile {
+            header: read_header(&self.path),
+            path: self.path,
+            name: self.name,
+            modified: self.modified,
+            bytes: self.bytes,
+        }
+    }
+}
+
+/// Newest first, each header yet to be read.
+fn unread(dir: &Path) -> Vec<Unread> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut saves: Vec<SaveFile> = entries
+    let mut saves: Vec<Unread> = entries
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rws")))
@@ -107,7 +138,7 @@ pub fn list(dir: &Path) -> Vec<SaveFile> {
             let meta = std::fs::metadata(&path).ok();
             let modified = meta.as_ref().and_then(|m| m.modified().ok());
             let since = modified.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
-            SaveFile {
+            Unread {
                 name: path
                     .file_stem()
                     .unwrap_or_default()
@@ -115,7 +146,6 @@ pub fn list(dir: &Path) -> Vec<SaveFile> {
                     .into_owned(),
                 modified: since.map_or(0, |d| d.as_secs()),
                 bytes: meta.map_or(0, |m| m.len()),
-                header: read_header(&path),
                 path,
             }
         })
@@ -253,6 +283,7 @@ pub struct Row {
     pub name: String,
     pub facts: Vec<(&'static str, String)>,
     pub preview: Option<String>,
+    pub backups: Option<savemods::Backups>,
     pub path: String,
     pub modified: u64,
     pub megabytes: f64,
@@ -268,18 +299,20 @@ impl Row {
         save: &SaveFile,
         facts: Vec<(&'static str, String)>,
         preview: Option<PathBuf>,
+        backups: Option<savemods::Backups>,
         compared: Option<Compared>,
     ) -> Self {
-        let (folder, shown) = crate::rimworld::rimsaves::split(&save.name);
+        let (folder, shown) = savemods::split(&save.name);
         Self {
             file: save.name.clone(),
             folder: folder.to_string(),
             name: shown.to_string(),
             facts,
+            backups,
             preview: preview.map(|picture| picture.to_string_lossy().into_owned()),
             path: save.path.to_string_lossy().into_owned(),
             modified: save.modified,
-            megabytes: save.bytes as f64 / 1_048_576.0,
+            megabytes: crate::base::sizes::megabytes(save.bytes),
             verdict: compared
                 .as_ref()
                 .map_or(Verdict::Unreadable, Compared::verdict),
@@ -294,7 +327,7 @@ pub fn back_up(save: &Path, backups: &Path, stamp: u64, keep: usize) -> Result<P
     std::fs::create_dir_all(backups).map_err(failed)?;
     let name = save.file_name().unwrap_or_default().to_string_lossy();
     let copy = backups.join(format!("{stamp:012}-{name}"));
-    std::fs::copy(save, &copy).map_err(failed)?;
+    crate::base::atomic_file::copy(save, &copy).map_err(failed)?;
 
     // Names start with the time, so name order is age order.
     let mut copies: Vec<PathBuf> = std::fs::read_dir(backups)
@@ -413,6 +446,7 @@ mod tests {
             Vec::new(),
             None,
             None,
+            None,
         );
         let said = serde_json::to_value(&unreadable).unwrap();
         assert_eq!(said["verdict"]["unreadable"], true);
@@ -422,7 +456,7 @@ mod tests {
         let read = header(&["a.core"], "1.6.1");
         let compared = Compared::of(&read, &["a.core".to_string()], "1.6", &installed);
         let facts = vec![("Seed", "abc".to_string())];
-        let row = Row::of(&save(Ok(read)), facts, None, Some(compared));
+        let row = Row::of(&save(Ok(read)), facts, None, None, Some(compared));
         let said = serde_json::to_value(&row).unwrap();
         assert_eq!(said["verdict"]["same"], true);
         assert_eq!(said["megabytes"], 3.0);

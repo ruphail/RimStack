@@ -1,22 +1,24 @@
+use super::card::Card;
 use super::details::fill_text;
-use super::{Workshop, related_said};
+use super::{Workshop, acts, related_said};
 use crate::ui::button::{Btn, Chip};
+use crate::ui::divider::{Ghost, SideDivider, SidePane, divider};
 use crate::ui::field::Field;
-use crate::ui::focus;
 use crate::ui::menu::{self, Entry};
 use crate::ui::rows::{bar, rows};
 use crate::ui::theme::{self, Theme};
-use crate::ui::widgets::{TextSized, empty_state, icon, label, notice, with_alpha};
+use crate::ui::widgets::{TextSized, empty_state, label, notice};
 use crate::words::put;
 use crate::workspace::browse::Row;
 use gpui::{
-    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    Pixels, Render, RenderOnce, Role, StatefulInteractiveElement, Styled, StyledImage, WeakEntity,
-    Window, div, img, prelude::FluentBuilder,
+    AnyElement, AppContext, ClickEvent, Context, DragMoveEvent, InteractiveElement, IntoElement,
+    KeyDownEvent, ObjectFit, ParentElement, Pixels, Render, Role, StatefulInteractiveElement,
+    Styled, StyledImage, Window, div, prelude::FluentBuilder,
 };
 use rimstack_core::say;
-use std::path::PathBuf;
 use std::rc::Rc;
+
+const FIRST_COLUMN_SHARE: f32 = 0.4;
 
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
@@ -36,15 +38,21 @@ impl Workshop {
         let wide = width >= theme.sized(1100.);
         let side_shown = wide || self.filters;
         let side_width = if wide {
-            theme.sized(250.)
+            SidePane::narrow(theme)
         } else {
             Pixels::ZERO
         };
-        let card_least = theme.sized(369.);
-        let column_width = theme.sized(360.).min(width * 0.4);
-        let docked =
-            width - theme::GAP_WIDE * 2. - side_width - column_width - theme::GAP_LARGE * 2.
-                >= card_least;
+        let card_least =
+            (acts::widest(theme, window) + theme::GAP_MEDIUM * 2.).max(theme.sized(200.));
+        let first_column = SidePane::first(theme).min(width * FIRST_COLUMN_SHARE);
+        let most_column =
+            width - theme::GAP_WIDE * 2. - side_width - theme::GAP_LARGE * 2. - theme.sized(369.);
+        let docked = first_column <= most_column;
+        let column_width = self
+            .side
+            .width
+            .min(most_column)
+            .max(SidePane::least(theme).min(first_column));
         let covered = !docked && (self.opened() || self.list) && (wide || !self.filters);
         let results_width = width
             - theme::GAP_WIDE * 2.
@@ -79,14 +87,14 @@ impl Workshop {
             text: &self.field,
             icon: "search",
             placeholder: put(&say!(
-                "Search, or w: id  t: tag  d: expansion  m: needs a mod  a: author  or a link"
+                "Search by mod, author or package ID, or paste a link"
             )),
             found: None,
             keys: None,
         };
         let field = crate::ui::tip::tipped(
             field.render(theme, window, cx).h(theme.sized(30.)),
-            put(&say!("Words match titles, authors and package ids. w:<id> one item, t:<tag>, d:<expansion app id>, m:<id> mods that need that mod, a:<author>. A pasted Workshop or collection link works too.")).into(),
+            put(&say!("w:<item ID>, t:<tag>, d:<DLC ID>, m:<required mod ID>, a:<author>. Workshop and collection links also work.")).into(),
         );
         let count = crate::ui::listed::read(cx).list.count;
         div()
@@ -117,7 +125,7 @@ impl Workshop {
                 Btn::new("workshop-list", put(&say!("Download list ({})", count)))
                     .icon("list")
                     .primary_if(self.list || self.opened())
-                    .tip(put(&say!("Show or hide the download list.")))
+                    .tip(put(&say!("Toggle download list")))
                     .on_click(cx.listener(|w, _, _, cx| {
                         let opened = w.opened();
                         w.select(String::new(), cx);
@@ -158,7 +166,7 @@ impl Workshop {
             .collect();
         Btn::new("workshop-sort", self.sort_label.clone())
             .icon("arrow-up-down")
-            .tip(put(&say!("Sort the results")))
+            .tip(put(&say!("Sort results")))
             .opens(move |below, window, cx| {
                 let entries = sorts
                     .iter()
@@ -263,6 +271,7 @@ impl Workshop {
         let (shown, previews) = (Rc::new(rows_shown), Rc::new(self.previews.clone()));
         let (me, selected) = (cx.entity().downgrade(), self.selected.clone());
         let thumbs = self.thumbs.clone();
+        let active = crate::ui::order::read(cx).active;
         let list = rows(
             "workshop-grid",
             self.scroll.clone(),
@@ -278,6 +287,7 @@ impl Workshop {
                                 Card {
                                     at,
                                     row: row.clone(),
+                                    offer: row.offer(&active),
                                     preview: previews.get(&row.id).cloned(),
                                     current: row.id == selected,
                                     width: each,
@@ -327,36 +337,10 @@ impl Workshop {
             .relative()
             .flex_1()
             .min_h_0()
-            .when(found && self.total > 0, |d| d.child(self.grid(theme, layout, cx)))
-            .when(!self.ready, |d| {
-                d.child(centred(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(theme::GAP_LARGE)
-                        .w(empty_width)
-                        .child(empty_state(
-                            theme,
-                            empty_width,
-                            "download",
-                            put(&say!("The Workshop database is not downloaded")),
-                            put(&say!("Browsing searches a list of the Workshop's mods that RimStack keeps on this computer. It comes from the community database, downloaded once and refreshed from Settings.")),
-                        ))
-                        .child(
-                            Btn::new("download-community", put(&say!("Download the Workshop database")))
-                                .icon("download")
-                                .primary()
-                                .enabled(!self.community_busy)
-                                .on_click(cx.listener(|w, _, _, cx| w.download_community(cx))),
-                        )
-                        .when(self.community_busy, |d| {
-                            d.child(label(theme, theme.small(), c.ink3, put(&say!("Downloading…"))))
-                        })
-                        .into_any_element(),
-                ))
+            .when(found && self.total > 0, |d| {
+                d.child(self.grid(theme, layout, cx))
             })
-            .when(self.ready && !self.problem.is_empty(), |d| {
+            .when(!self.problem.is_empty(), |d| {
                 d.child(centred(
                     div()
                         .flex()
@@ -368,15 +352,17 @@ impl Workshop {
                             theme,
                             empty_width,
                             "circle-alert",
-                            put(&say!("The search did not work")),
+                            put(&say!("Search failed")),
                             self.problem.clone(),
                         ))
-                        .child(Btn::new("workshop-retry", put(&say!("Try again"))).on_click(
-                            cx.listener(|w, _, _, cx| {
-                                let text = w.field.read(cx).text().to_string();
-                                w.search(text, cx);
-                            }),
-                        ))
+                        .child(
+                            Btn::new("workshop-retry", put(&say!("Try again"))).on_click(
+                                cx.listener(|w, _, _, cx| {
+                                    let text = w.field.read(cx).text().to_string();
+                                    w.search(text, cx);
+                                }),
+                            ),
+                        )
                         .into_any_element(),
                 ))
             })
@@ -495,192 +481,36 @@ impl Workshop {
                     .border_1()
                     .border_color(c.line),
             )
+            .when(layout.docked, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(-(theme::GAP_LARGE + theme::HANDLE) / 2.)
+                        .child(self.side_divider(theme, window, cx)),
+                )
+            })
             .into_any_element()
     }
 
-    fn download_community(&mut self, cx: &mut Context<Self>) {
-        if self.community_busy || self.demo {
-            return;
-        }
-        self.community_busy = true;
-        let app = crate::ui::app(cx);
-        crate::jobs::run(
-            "community download",
-            cx,
-            move || app.download_databases(),
-            |w, done, cx| {
-                w.community_busy = false;
-                if let Err(problem) = done {
-                    w.problem = crate::words::said_of(&problem);
+    fn side_divider(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        divider(theme, "workshop-divider", &self.side.keys, window)
+            .on_key_down(cx.listener(|w, event: &KeyDownEvent, window, cx| {
+                let shown = w.layout(cx.global::<Theme>(), window).column_width;
+                w.side.nudge(event, shown, cx);
+            }))
+            .on_drag(SideDivider, |_, _, _, cx| cx.new(|_| Ghost))
+            .on_click(cx.listener(|w, event: &ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    w.side.set(SidePane::first(cx.global::<Theme>()), cx);
                 }
-                cx.notify();
-            },
-        );
-        cx.notify();
-    }
-}
-
-#[derive(IntoElement)]
-struct Card {
-    at: usize,
-    row: Row,
-    preview: Option<PathBuf>,
-    current: bool,
-    width: Pixels,
-    me: WeakEntity<Workshop>,
-    thumbs: crate::ui::thumbs::Shared,
-}
-
-impl RenderOnce for Card {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let id = ElementId::Name(format!("card-{}", self.row.id).into());
-        let handle = focus::handle(id.clone(), window, cx);
-        let theme = cx.global::<Theme>().clone();
-        let c = &theme.colours;
-        let row = &self.row;
-        let inner = self.width - theme::GAP_MEDIUM * 2.;
-        let letter: String = row
-            .title
-            .chars()
-            .next()
-            .map(|l| l.to_uppercase().collect())
-            .unwrap_or_default();
-        let mark = |tone, name| {
-            div()
-                .absolute()
-                .top(theme::GAP_SMALL)
-                .right(theme::GAP_SMALL)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(theme.control())
-                .rounded(theme.control() / 2.)
-                .bg(tone)
-                .child(icon(name, theme.icon(), c.accent_ink))
-        };
-        let picture = self.preview.as_ref().and_then(|path| {
-            let scale = window.scale_factor();
-            let device = |logical: Pixels| (f32::from(logical) * scale).round() as u32;
-            let size = (device(inner), device(inner * 9. / 16.));
-            let path = path.to_string_lossy();
-            crate::ui::thumbs::thumb(&self.thumbs, &path, size, self.me.entity_id(), cx)
-        });
-        let picture = div()
-            .relative()
-            .w(inner)
-            .h(inner * 9. / 16.)
-            .rounded(theme::CORNER)
-            .bg(c.ctl)
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(label(&theme, theme.display(), c.ink3, letter).font_weight(theme.semibold))
-            .when_some(picture, |d, picture| {
-                d.child(
-                    img(picture)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
-            .when(row.installed, |d| d.child(mark(c.ok, "check")))
-            .when(row.on_list && !row.installed, |d| {
-                d.child(mark(c.moved, "list"))
-            });
-        let author = row
-            .author
-            .as_ref()
-            .map(|a| put(&say!("by {}", a.clone())))
-            .unwrap_or_default();
-        let line = theme.line(theme.body());
-        let (chosen, added, row_id) = (self.me.clone(), self.me.clone(), row.id.clone());
-        let add_id = row.id.clone();
-        let stars = row.stars.clone();
-        let card =
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(row.title.clone())
-                .relative()
-                .flex_none()
-                .w(self.width)
-                .p(theme::GAP_MEDIUM)
-                .rounded(theme::CORNER_LARGE)
-                .bg(c.card)
-                .cursor_pointer()
-                .hover(|d| d.bg(gpui::Hsla::blend(c.card, with_alpha(c.hover, 0.05))))
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(theme::CORNER_LARGE)
-                        .border_1()
-                        .border_color(c.line),
-                )
-                .when(self.current, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(theme::CORNER_LARGE)
-                            .border_2()
-                            .border_color(c.focus),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(theme::GAP_SMALL)
-                        .child(picture)
-                        .child(
-                            div()
-                                .h(line)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .sized_text(&theme, theme.body())
-                                .font_weight(theme.semibold)
-                                .text_color(c.ink)
-                                .child(row.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .h(line)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .sized_text(&theme, theme.small())
-                                .text_color(c.ink3)
-                                .child(author),
-                        )
-                        .when(!stars.is_empty(), |d| {
-                            d.child(div().flex().gap(theme::GAP_HAIR).children(stars.iter().map(
-                                |on| icon("star", theme.icon(), if *on { c.warn } else { c.line }),
-                            )))
-                        })
-                        .child(div().h(theme.control()).flex().items_center().when(
-                            row.can_add,
-                            |d| {
-                                d.child(
-                                    Btn::new(("card-add", self.at), put(&say!("Add")))
-                                        .icon("plus")
-                                        .on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            let id = add_id.clone();
-                                            let _ = added.update(cx, |w, cx| w.add(id, false, cx));
-                                        }),
-                                )
-                            },
-                        )),
-                )
-                .on_click(move |_, _, cx| {
-                    let id = row_id.clone();
-                    let _ = chosen.update(cx, |w, cx| w.select(id, cx));
-                });
-        focus::reachable(card, &handle, theme::CORNER_LARGE, false, window, &theme)
+            }))
     }
 }
 
@@ -737,7 +567,15 @@ impl Render for Workshop {
                             .gap(theme::GAP_LARGE)
                             .children(side)
                             .children(results)
-                            .children(panel),
+                            .children(panel)
+                            .on_drag_move::<SideDivider>(cx.listener(
+                                |w, event: &DragMoveEvent<SideDivider>, _, cx| {
+                                    let at = event.event.position.x;
+                                    let width = event.bounds.right() - at - theme::GAP_LARGE / 2.;
+                                    w.side.set(width, cx);
+                                },
+                            ))
+                            .on_drop(cx.listener(|_, _: &SideDivider, _, _| {})),
                     ),
             )
             .children(enlarged)

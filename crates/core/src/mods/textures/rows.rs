@@ -82,7 +82,7 @@ impl Row {
         active: bool,
         converts: bool,
     ) -> Option<Self> {
-        let megabytes = |bytes: u64| bytes as f64 / 1_048_576.0;
+        let megabytes = crate::base::sizes::megabytes;
         let state = counted.state(skipped);
         (counted.textures > 0).then(|| Self {
             id,

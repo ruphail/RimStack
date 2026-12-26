@@ -6,7 +6,7 @@
 //! Names the pack lists only in its compressed manifest (pictures it found
 //! identical to another) are not seen.
 
-use crate::base::{walk, zipnames};
+use crate::base::{walk, zips};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -51,9 +51,9 @@ fn loose_texture(folder: &Path, file: &Path) -> Option<String> {
 pub fn hiding(loaded: &[PathBuf]) -> Vec<PathBuf> {
     let packed: HashSet<String> = loaded
         .iter()
-        .filter_map(|folder| zipnames::names_in(&folder.join(PACK)).ok())
+        .filter_map(|folder| zips::entries_in(&folder.join(PACK)).ok())
         .flatten()
-        .filter_map(|entry| packed_texture(&entry))
+        .filter_map(|entry| packed_texture(&entry.name))
         .collect();
     if packed.is_empty() {
         return Vec::new();
@@ -80,7 +80,7 @@ mod tests {
 
     fn pack(at: &Path, entries: &[&str]) {
         fs::create_dir_all(at.parent().unwrap()).unwrap();
-        fs::write(at, crate::base::zipnames::zip_of(entries, false)).unwrap();
+        fs::write(at, crate::base::zips::zip_of(entries, false)).unwrap();
     }
 
     fn file(at: &Path) {
@@ -139,7 +139,11 @@ mod tests {
         for root in fs::read_dir(&mods).unwrap().flatten().map(|e| e.path()) {
             let loaded = crate::rimworld::loadfolders::every_folder(&root, "1.7");
             for pack in loaded.iter().map(|f| f.join(PACK)).filter(|p| p.is_file()) {
-                let names = zipnames::names_in(&pack).unwrap();
+                let names: Vec<String> = zips::entries_in(&pack)
+                    .unwrap()
+                    .into_iter()
+                    .map(|entry| entry.name)
+                    .collect();
                 packs += usize::from(names.iter().any(|n| packed_texture(n).is_some()));
             }
             let found = hiding(&loaded).len();

@@ -8,11 +8,23 @@ use gpui::{App as Cx, AppContext, Entity, Global};
 use rimstack_core::mods::library::ModId;
 use std::rc::Rc;
 
-#[derive(Default, Clone, PartialEq)]
+#[derive(Default, Clone)]
 pub struct Order {
     pub overview: Option<Rc<Overview>>,
     pub selected: Option<ModId>,
     pub active: Rc<Vec<ModId>>,
+}
+
+/// An overview is compared whole only when it is not the one already held: being no `Eq`,
+/// `Rc`'s own comparison never looks at the pointer.
+impl PartialEq for Order {
+    fn eq(&self, other: &Self) -> bool {
+        let overview = match (&self.overview, &other.overview) {
+            (Some(mine), Some(theirs)) => Rc::ptr_eq(mine, theirs) || mine == theirs,
+            (mine, theirs) => mine.is_none() && theirs.is_none(),
+        };
+        overview && self.selected == other.selected && self.active == other.active
+    }
 }
 
 struct Held(Entity<Order>);

@@ -1,5 +1,7 @@
 use super::Mods;
 use crate::ui::menu::{self, Entry};
+use crate::ui::notices;
+use crate::ui::theme::{self, Theme};
 use crate::words::put;
 use crate::workspace::load_order::{LoadOrder, Side};
 use gpui::{Context, Pixels, Point, Window};
@@ -66,13 +68,30 @@ impl Mods {
         self.changed(cx);
     }
 
-    pub(super) fn compare_with(&mut self, other: ModId, cx: &mut Context<Self>) {
+    /// The Textures tab's conflicts, narrowed to the textures this mod shares with `other`.
+    pub(super) fn conflicts_with(&mut self, other: ModId, cx: &mut Context<Self>) {
+        use crate::ui::navigate::{Go, go};
+        use crate::ui::textures::conflicts::Narrow;
+        use crate::workspace::textures::conflict_list::Mode;
         let list = self.list.read(cx);
         let Some(id) = list.selected_id() else {
             return;
         };
         if let Some((earlier, later)) = list.order.list(Side::Active).in_load_order(id, other) {
-            self.open_compare(earlier, later, cx);
+            go(
+                Go::TextureConflicts(Mode::Mods, Narrow::Pair(earlier, later)),
+                cx,
+            );
+        }
+    }
+
+    /// The Textures tab's vanilla textures, narrowed to those this mod replaces.
+    pub(super) fn conflicts_with_game(&mut self, cx: &mut Context<Self>) {
+        use crate::ui::navigate::{Go, go};
+        use crate::ui::textures::conflicts::Narrow;
+        use crate::workspace::textures::conflict_list::Mode;
+        if let Some(id) = self.selected_id(cx) {
+            go(Go::TextureConflicts(Mode::Vanilla, Narrow::Mod(id)), cx);
         }
     }
 
@@ -135,18 +154,15 @@ impl Mods {
 
     pub(super) fn category_choices(
         &mut self,
+        ids: Vec<ModId>,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = self.selected_id(cx) else {
+        if ids.is_empty() || self.list.read(cx).previewing() {
             return;
-        };
-        let chosen = self
-            .details
-            .as_ref()
-            .map(|d| d.category_chosen.clone())
-            .unwrap_or_default();
+        }
+        let chosen = self.list.read(cx).order.chosen_category(&ids);
         let labels = self
             .list
             .read(cx)
@@ -156,36 +172,38 @@ impl Mods {
             .unwrap_or_default();
         let me = cx.entity().downgrade();
         let file = |label: &'static str| {
-            let me = me.clone();
+            let (me, ids) = (me.clone(), ids.clone());
             move |_: &mut Window, cx: &mut gpui::App| {
-                let _ = me.update(cx, |mods, cx| mods.file_under(id, label, cx));
+                let _ = me.update(cx, |mods, cx| mods.file_under(&ids, label, cx));
             }
         };
+        let theme = cx.global::<Theme>().clone();
         let mut entries: Vec<Entry> = vec![
             Entry::item(put(&say!("Automatic")), file(""))
-                .icon(if chosen.is_empty() { "check" } else { "" })
+                .icon("zap")
+                .ring(chosen == Some(""))
                 .into(),
             Entry::Line,
         ];
         for label in labels {
-            let item = Entry::item(put(&Sentence::said(label, Vec::new())), file(label));
-            entries.push(
-                if chosen == label {
-                    item.icon("check")
-                } else {
-                    item
-                }
-                .into(),
-            );
+            let mut item = Entry::item(put(&Sentence::said(label, Vec::new())), file(label));
+            if let Some(at) = theme::CATEGORY_NAMES.iter().position(|name| *name == label) {
+                item = item
+                    .icon(theme::CATEGORY_ICONS[at])
+                    .tint(theme.category_colour(at));
+            }
+            entries.push(item.ring(chosen == Some(label)).into());
         }
         menu::open_at(at, entries, window, cx);
     }
 
-    fn file_under(&mut self, id: ModId, label: &str, cx: &mut Context<Self>) {
+    pub(super) fn file_under(&mut self, ids: &[ModId], label: &str, cx: &mut Context<Self>) {
         let app = super::super::app(cx);
-        app.set_category(id, label);
-        self.edit_list(cx, |list, _| list.order.sync(&app));
-        self.show(cx);
+        let held = self.edit_list(cx, |list, _| list.order.file_under(&app, ids, label));
+        self.changed(cx);
+        if let Some(held) = held {
+            notices::say(put(&held), notices::Tone::Plain, cx);
+        }
     }
 
     pub(super) fn read_chosen(&mut self, cx: &mut Context<Self>) {

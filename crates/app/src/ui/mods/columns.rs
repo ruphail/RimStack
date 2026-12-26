@@ -4,14 +4,15 @@ use super::rows::Columns;
 use crate::ui::menu::{self, Entry};
 use crate::ui::notices;
 use crate::ui::theme::{self, Theme};
-use crate::ui::widgets::{btn_width, measure};
-use crate::words::put;
+use crate::ui::widgets::measure;
+use crate::words::{count, put};
 use crate::workspace::ModsView;
 use crate::workspace::load_order::{OrderEntry, Orders, Side};
 use gpui::{
     AppContext, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px,
+    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px, size,
 };
+use rimstack_core::base::elapsed;
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::mods::columns as kept;
 use rimstack_core::mods::library::ModId;
@@ -23,6 +24,7 @@ use std::rc::Rc;
 pub struct Placed {
     pub view: Rc<Cell<Bounds<Pixels>>>,
     pub order: Rc<Cell<Bounds<Pixels>>>,
+    pub more: Rc<Cell<Bounds<Pixels>>>,
 }
 
 pub(super) fn placed(control: impl IntoElement, at: Rc<Cell<Bounds<Pixels>>>) -> gpui::Div {
@@ -48,7 +50,7 @@ pub struct ColumnHeld {
 }
 
 /// An edge taken: where, which column's, and the name and the columns but the last as drawn then,
-/// with the room they share with the last, what it may shrink to and what the last can give.
+/// with the room they share with the last and what it may shrink to.
 #[derive(Clone)]
 pub struct EdgeDrag {
     pub side: Side,
@@ -57,13 +59,11 @@ pub struct EdgeDrag {
     pub drawn: Vec<(&'static str, f64)>,
     pub room: f64,
     pub least: f64,
-    pub give: f64,
     pub sizes: String,
 }
 
 /// The edge right of `key`'s cell (a column, or "name"), over the gap after it: dragged, that one
-/// changes width and the last column gives or takes it; clicked twice, it takes its natural width
-/// again.
+/// alone changes width, past the list's own too; clicked twice, it takes its natural width again.
 pub(super) fn edge(
     theme: &Theme,
     side: Side,
@@ -83,12 +83,12 @@ pub(super) fn edge(
         .collect();
     let least = match columns.fitting.iter().position(|(k, _)| *k == key) {
         Some(at) => as_f64(columns.leasts[at]),
-        None => as_f64(name_least(theme)),
+        None => as_f64(name_least(theme, true)),
     };
-    let (room, give) = (as_f64(columns.cells), as_f64(columns.give));
+    let room = as_f64(columns.cells);
     let group = SharedString::from(format!("edge-{}-{key}", side as usize));
     let focus = c.focus;
-    let tip = put(&say!("Drag to size the column"));
+    let tip = put(&say!("Drag to resize this column"));
     crate::ui::tip::tipped(
         div()
             .id(group.clone())
@@ -120,7 +120,6 @@ pub(super) fn edge(
                         drawn: drawn.clone(),
                         room,
                         least,
-                        give,
                         sizes: mods.view.columns_of(side).1.to_string(),
                     });
                     cx.stop_propagation();
@@ -169,7 +168,7 @@ pub(super) fn column_name(key: &str) -> Sentence {
     match key {
         "author" => say!("Author"),
         "version" => say!("Version"),
-        "load" => say!("Load"),
+        "load" => say!("Load time"),
         "updated" => say!("Updated"),
         "downloaded" => say!("Downloaded"),
         "activated" => say!("Activated"),
@@ -177,24 +176,19 @@ pub(super) fn column_name(key: &str) -> Sentence {
     }
 }
 
-fn ago_widest(window: &Window, theme: &Theme) -> Pixels {
-    [
-        put(&say_n!(59, "{} minute ago", "{} minutes ago")),
-        put(&say_n!(47, "{} hour ago", "{} hours ago")),
-        put(&say_n!(59, "{} day ago", "{} days ago")),
-        put(&say_n!(11, "{} month ago", "{} months ago")),
-        put(&say_n!(99, "{} year ago", "{} years ago")),
-    ]
-    .iter()
-    .map(|text| measure(window, theme, text, theme.body(), FontWeight::NORMAL))
-    .fold(px(0.), Pixels::max)
+/// How wide the headings menu is, in letters of its note.
+const NOTE_LETTERS: usize = 40;
+
+fn ago_widest(window: &Window, theme: &Theme, said: [Sentence; 5]) -> Pixels {
+    said.iter()
+        .map(|said| measure(window, theme, &put(said), theme.body(), FontWeight::NORMAL))
+        .fold(px(0.), Pixels::max)
 }
 
-/// The least room the name gives way to as the list narrows: past it, the list scrolls sideways.
-/// The name is as wide as its longest name, or as kept, and the last column fills the row, down
-/// to its contents' width; past that, the name gives way.
-fn name_least(theme: &Theme) -> Pixels {
-    theme.sized(160.)
+/// What the name gives way to before the list scrolls sideways; `sized` by an edge, it may be
+/// narrower.
+fn name_least(theme: &Theme, sized: bool) -> Pixels {
+    theme.sized(if sized { 90. } else { 160. })
 }
 
 pub(super) fn columns(
@@ -220,29 +214,28 @@ pub(super) fn columns(
         "size" => heading(key).max(measure(
             window,
             theme,
-            &put(&say!("{} MB", 999)),
+            &put(&rimstack_core::base::sizes::longest()),
             theme.small(),
             FontWeight::NORMAL,
         )),
-        _ => heading(key).max(ago_widest(window, theme)),
+        _ => heading(key).max(ago_widest(window, theme, elapsed::longest())),
     };
     let shared = kept::shares(view.columns_of(side).1);
     let keys = chosen(view, orders, side);
     let shown = width - bar_room(theme);
     let wide = load_order && width >= theme.sized(620.);
-    let view_button = btn_width(window, theme, &put(&say!("View")), false, true);
+    let chip = |text: &str| crate::ui::widgets::chip_width(window, theme, text, true);
+    let moved = chip(&count(9999));
+    let menu = super::rows::menu_room(theme);
+    let marked = |said: Sentence| chip(&put(&said)) + menu;
     let (number, quick) = match (load_order, wide) {
-        (true, true) => (theme.sized(28.), view_button.max(theme.sized(124.))),
-        (true, false) => (theme.sized(28.), view_button.max(theme.sized(44.))),
+        (true, true) => {
+            let marks = marked(super::rows::loses_said()).max(marked(super::rows::wins_said()));
+            (theme.sized(28.), moved.max(marks))
+        }
+        (true, false) => (theme.sized(28.), moved.max(chip("") + menu)),
         (false, _) => (px(0.), px(0.)),
     };
-    let tile = load_order && theme.appearance.comfortable && shown >= theme.sized(420.);
-    let beside_name = theme.sized(13.)
-        + theme::GAP_SMALL * 2.
-        + match tile {
-            true => theme.sized(64.) + theme::GAP_SMALL,
-            false => px(0.),
-        };
     let (around, fixed) = match load_order {
         true => (number + theme::GAP_LARGE, theme::GAP_WIDE + quick),
         false => (px(0.), px(0.)),
@@ -251,16 +244,33 @@ pub(super) fn columns(
         true => shown - fixed - theme::GAP_LARGE,
         false => shown - theme::GAP_WIDE,
     };
-    let beside = theme::GAP_WIDE + around + beside_name + theme::GAP_LARGE * keys.len() as f32;
+    let name_least = name_least(theme, shared.contains_key("name"));
+    let leasts: Vec<Pixels> = keys.iter().map(|key| heading(key)).collect();
+    let icon_room = theme.sized(13.) + theme::GAP_SMALL * 2.;
+    let gaps = theme::GAP_WIDE + around + theme::GAP_LARGE * keys.len() as f32;
+    let tile = super::rows::pictured(theme, side).then(|| {
+        let full = super::rows::full_tile(theme);
+        let wide = |tall: Pixels| tall * (full.width / full.height);
+        let least = leasts
+            .iter()
+            .fold(self::name_least(theme, false), |all, width| all + *width);
+        let spare = room - gaps - icon_room - theme::GAP_SMALL - least;
+        let width = spare
+            .max(wide(theme.line(theme.body())))
+            .min(full.width)
+            .round();
+        size(width, (width * (full.height / full.width)).round())
+    });
+    let beside_name = icon_room + tile.map_or(px(0.), |tile| tile.width + theme::GAP_SMALL);
+    let beside = gaps + beside_name;
     let cells = room - beside;
     let as_f64 = |width: Pixels| f64::from(f32::from(width));
-    let name_natural = widest("name", theme.body()).max(name_least(theme));
+    let name_natural = widest("name", theme.body()).max(name_least);
     let naturals: Vec<f64> = std::iter::once(name_natural)
         .chain(keys.iter().map(|key| natural(key)))
         .map(as_f64)
         .collect();
-    let leasts: Vec<Pixels> = keys.iter().map(|key| heading(key)).collect();
-    let least_all: Vec<f64> = std::iter::once(name_least(theme))
+    let least_all: Vec<f64> = std::iter::once(name_least)
         .chain(leasts.iter().copied())
         .map(as_f64)
         .collect();
@@ -269,10 +279,20 @@ pub(super) fn columns(
         .map(|key| shared.get(key).copied())
         .collect();
     let laid = kept::laid(as_f64(cells), &wanted, &naturals, &least_all);
-    let drawn: Vec<Pixels> = laid.widths.iter().map(|width| px(*width as f32)).collect();
+    let drawn: Vec<Pixels> = laid.iter().map(|width| px(*width as f32)).collect();
     let name_room = drawn[0];
     let fitting: Vec<(&'static str, Pixels)> =
         keys.into_iter().zip(drawn[1..].iter().copied()).collect();
+    let dates = ["updated", "downloaded", "activated"];
+    let narrower = |said: [Sentence; 5]| -> Vec<&'static str> {
+        let widest = ago_widest(window, theme, said);
+        (fitting.iter())
+            .filter(|(key, width)| dates.contains(key) && *width < widest)
+            .map(|(key, _)| *key)
+            .collect()
+    };
+    let short = narrower(elapsed::longest());
+    let shortest = narrower(elapsed::longest_short());
     let across = drawn.iter().fold(beside, |all, width| all + *width);
     Columns {
         load_order,
@@ -283,12 +303,13 @@ pub(super) fn columns(
         quick,
         wide,
         tile,
+        short,
+        shortest,
         across,
         room,
         fixed,
         cells,
         leasts,
-        give: px(laid.give as f32),
     }
 }
 
@@ -296,6 +317,7 @@ pub(super) fn columns(
 pub enum Menu {
     View,
     InactiveOrder,
+    More,
 }
 
 impl Mods {
@@ -304,6 +326,7 @@ impl Mods {
         let at = match menu {
             Menu::View => self.layout.menu_buttons.view.get(),
             Menu::InactiveOrder => self.layout.menu_buttons.order.get(),
+            Menu::More => self.layout.menu_buttons.more.get(),
         };
         if at.size.width <= px(0.) {
             return false;
@@ -311,6 +334,7 @@ impl Mods {
         match menu {
             Menu::View => self.view_menu(at, window, cx),
             Menu::InactiveOrder => self.inactive_order_menu(at, window, cx),
+            Menu::More => self.more_menu(at, window, cx),
         }
         true
     }
@@ -383,7 +407,6 @@ impl Mods {
                     drag.key,
                     by,
                     drag.least,
-                    drag.give,
                 );
             },
             cx,
@@ -533,9 +556,9 @@ impl Mods {
         };
         let mut entries = vec![
             Entry::Title(put(&say!("Load order")).into()),
-            headings(true, say!("Under category headings"), self.view.headings),
-            headings(false, say!("One numbered list"), !self.view.headings),
-            Entry::Title(put(&say!("Order")).into()),
+            headings(true, say!("Group by category"), self.view.headings),
+            headings(false, say!("Numbered list"), !self.view.headings),
+            Entry::Title(put(&say!("Sort by")).into()),
         ];
         entries.extend(self.order_entries(&self.orders.active, Mods::order_active, cx));
         entries.push(Entry::Title(put(&say!("Columns")).into()));
@@ -544,12 +567,9 @@ impl Mods {
             entries.push(Entry::Note(how.into()));
         }
         entries.push(Entry::Note(
-            put(&say!(
-                "A heading orders the list when clicked and moves when dragged."
-            ))
-            .into(),
+            put(&say!("Click to sort. Drag to move.")).into(),
         ));
-        menu::open_buttons_under_end(below, Some(40), entries, window, cx);
+        menu::open_buttons_under_end(below, Some(NOTE_LETTERS), entries, window, cx);
     }
 
     pub(super) fn columns_menu(
@@ -568,7 +588,7 @@ impl Mods {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut entries = vec![Entry::Title(put(&say!("Order")).into())];
+        let mut entries = vec![Entry::Title(put(&say!("Sort by")).into())];
         entries.extend(self.order_entries(&self.orders.inactive, Mods::order_inactive, cx));
         entries.push(Entry::Title(put(&say!("Columns")).into()));
         entries.extend(self.column_entries(Side::Inactive, false, cx));

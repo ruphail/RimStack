@@ -7,7 +7,7 @@ use gpui::{Context, KeyDownEvent, Window};
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::mods::library::ModId;
 use rimstack_core::rimworld::modsconfig;
-use rimstack_core::{say, say_n};
+use rimstack_core::{said, say, say_n};
 
 pub type AfterSave = Box<dyn FnOnce(&mut Mods, &mut Context<Mods>)>;
 
@@ -65,17 +65,13 @@ impl Mods {
         to: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        let Some(name) = self
-            .list
-            .read(cx)
-            .order
-            .list(from)
-            .mods()
-            .get(index)
-            .map(|m| m.name.clone())
-        else {
+        let taken = self.list.read(cx).order.list(from).mods().get(index);
+        let Some((name, id)) = taken.map(|m| (m.name.clone(), m.installed)) else {
             return;
         };
+        if from == Side::Inactive && self.say_kept_out(id.as_slice(), cx) > 0 {
+            return;
+        }
         let app = super::super::app(cx);
         self.edit_list(cx, |list, _| list.order.take(&app, from, index, to));
         self.changed(cx);
@@ -86,18 +82,78 @@ impl Mods {
         self.done_said(said, cx);
     }
 
+    /// How many of these inactive mods another of their package id keeps out.
+    pub(super) fn say_kept_out(&self, ids: &[ModId], cx: &mut Context<Self>) -> usize {
+        let kept_out = self.list.read(cx).order.kept_out(ids);
+        let count = kept_out.len();
+        let said = kept_out.first().map(|(_, m, active)| {
+            put(&say!(
+                "{} was not activated. It has the same package ID as {}, and RimWorld loads only one of them.",
+                m.name.clone(),
+                active.name.clone()
+            ))
+        });
+        if let Some(said) = said {
+            notices::say(said, notices::Tone::Err, cx);
+        }
+        count
+    }
+
     fn take_ids(&mut self, from: Side, ids: &[ModId], to: Option<usize>, cx: &mut Context<Self>) {
-        if ids.is_empty() {
+        let kept_out = match from {
+            Side::Inactive => self.say_kept_out(ids, cx),
+            Side::Active => 0,
+        };
+        let taken = ids.len() - kept_out;
+        if taken == 0 {
             return;
         }
         let app = super::super::app(cx);
         self.edit_list(cx, |list, _| list.order.take_all(&app, from, ids, to));
         self.changed(cx);
         let said = match from {
-            Side::Inactive => say_n!(ids.len(), "Activated {} mod", "Activated {} mods"),
-            Side::Active => say_n!(ids.len(), "Deactivated {} mod", "Deactivated {} mods"),
+            Side::Inactive => say_n!(taken, "Activated {} mod", "Activated {} mods"),
+            Side::Active => say_n!(taken, "Deactivated {} mod", "Deactivated {} mods"),
         };
         self.done_said(said, cx);
+    }
+
+    pub fn set_active(&mut self, id: ModId, active: bool, cx: &mut Context<Self>) {
+        let from = Side::of(!active);
+        let at = self.list.read(cx).order.list(from).position_of(id);
+        if let Some(at) = at {
+            self.take(from, at, None, cx);
+        }
+    }
+
+    pub fn activate_workshop(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let app = super::super::app(cx);
+        let (here, absent) = self.list.read(cx).order.to_activate(&app, &ids);
+        if here.is_empty() && absent.is_empty() {
+            let said = put(&say!("These mods are already active"));
+            return notices::say(said, notices::Tone::Plain, cx);
+        }
+        self.take_ids(Side::Inactive, &here, None, cx);
+        if !absent.is_empty() {
+            let said = say_n!(
+                absent.len(),
+                "{} missing mod will be activated once downloaded",
+                "{} missing mods will be activated once downloaded"
+            );
+            notices::say(put(&said), notices::Tone::Plain, cx);
+            self.arriving.extend(absent);
+        }
+    }
+
+    pub(super) fn activate_arrived(&mut self, cx: &mut Context<Self>) {
+        if self.arriving.is_empty() || !self.list.read(cx).order.is_installed() {
+            return;
+        }
+        let app = super::super::app(cx);
+        let ids: Vec<String> = self.arriving.iter().cloned().collect();
+        let (here, absent) = self.list.read(cx).order.to_activate(&app, &ids);
+        self.arriving = absent.into_iter().collect();
+        self.take_ids(Side::Inactive, &here, None, cx);
     }
 
     pub fn move_selected(&mut self, cx: &mut Context<Self>) {
@@ -130,8 +186,8 @@ impl Mods {
         }
     }
 
-    /// A drop: `held` (more than one) move together, one alone moves from `index`; `to` is the
-    /// place dropped on, the list's length for its end.
+    /// A drop: `held` (more than one) move together, one alone moves from `index`; they land
+    /// before the mod now at `to`, the list's length for its end.
     pub(super) fn drop_on(
         &mut self,
         (from, index, held): (Side, usize, Vec<ModId>),
@@ -148,8 +204,7 @@ impl Mods {
             }
             (true, false) => self.take_ids(from, &held, Some(to), cx),
             (false, true) => {
-                let last = self.list.read(cx).count(from).saturating_sub(1);
-                let place = to.min(last);
+                let place = to - usize::from(index < to);
                 if index != place {
                     self.move_mod(from, index, place, cx);
                 }
@@ -204,10 +259,18 @@ impl Mods {
     /// The list on disk taken in place of this one, or this one kept to overwrite it.
     pub fn keep_file(&mut self, take: bool, cx: &mut Context<Self>) {
         let app = super::super::app(cx);
-        self.edit_list(cx, |list, _| list.order.keep_file(&app, take));
-        self.status.save_problem.clear();
-        self.status.file_changed = false;
-        self.changed(cx);
+        let reading = app.clone();
+        crate::jobs::run(
+            "list on disk",
+            cx,
+            move || reading.list_on_disk(),
+            move |mods, on_disk, cx| {
+                mods.edit_list(cx, |list, _| list.order.keep_file(&app, take, on_disk));
+                mods.status.save_problem.clear();
+                mods.status.file_changed = false;
+                mods.changed(cx);
+            },
+        );
     }
 
     /// Writes the load order to ModsConfig.xml off the window's thread; `then` runs once written.
@@ -235,19 +298,33 @@ impl Mods {
             "save",
             cx,
             move || {
-                let snapshot = worker.snapshot("@saving", &before);
-                let written = worker.write_list(&saving.file, &saving.written, &saving.expected);
-                if written.is_ok() {
-                    let said = say!("Saved the load order: {}", changes.inside());
-                    worker.note_change(said, snapshot.as_deref());
-                }
-                (saving.list, written)
+                let write = || {
+                    let snapshot = worker.snapshot("@saving", &before);
+                    let written =
+                        worker.write_list(&saving.file, &saving.written, &saving.expected);
+                    if written.is_ok() {
+                        let said = say!("Saved the load order: {}", changes.inside());
+                        worker.note_change(said, snapshot.as_deref());
+                    }
+                    written
+                };
+                let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write))
+                    .unwrap_or_else(|_| {
+                        Err(rimstack_core::base::error::Error::refused(said!(
+                            "RimStack stopped after an error. See Diagnostics for details."
+                        )))
+                    });
+                let activated = written
+                    .is_ok()
+                    .then(|| worker.dated(&saving.list, crate::workspace::now_secs()))
+                    .flatten();
+                (saving.list, written, activated)
             },
-            move |mods, (list, written), cx| {
+            move |mods, (list, written, activated), cx| {
                 mods.edit_list(cx, |state, _| {
                     state.saving = false;
                     if written.is_ok() {
-                        state.order.saved(&app, list);
+                        state.order.saved(&app, list, activated);
                     }
                 });
                 mods.status.save_problem = crate::words::why_not(&written);
@@ -281,6 +358,7 @@ impl Mods {
         let order = &self.list.read(cx).order;
         if let Some(position) = order.first_moved()
             && let Some(row) = order.list(Side::Active).row_of(position)
+            && let Some(row) = self.active.rows.iter().position(|r| r.list_row == row)
         {
             self.list(Side::Active)
                 .update(cx, |list, cx| list.reveal(row, cx));
@@ -366,7 +444,9 @@ impl Mods {
         in_active: bool,
         cx: &mut Context<Self>,
     ) {
-        let mut ids = ids.into_iter();
+        let app = super::super::app(cx);
+        let pending = self.list.read(cx).order.unsubscribing_mods(&app);
+        let mut ids = ids.into_iter().filter(|id| !pending.contains(id));
         let first = ids.next();
         let mut others: Vec<ModId> = ids.filter(|id| Some(*id) != first).collect();
         others.sort();
@@ -434,9 +514,17 @@ impl Mods {
                     .selected_id(cx)
                     .filter(|_| self.list.read(cx).selected_active == (side == Side::Active));
                 let row = self.list.read(cx).order.list(side).step_from(current, by);
-                let id = row
-                    .and_then(|row| self.shown(side).rows.get(row))
-                    .and_then(|r| r.mod_id);
+                let id = row.and_then(|row| {
+                    let rows = &self.shown(side).rows;
+                    if by > 0 {
+                        rows.iter()
+                            .find_map(|r| (r.list_row >= row).then_some(r.mod_id).flatten())
+                    } else {
+                        rows.iter()
+                            .rev()
+                            .find_map(|r| (r.list_row <= row).then_some(r.mod_id).flatten())
+                    }
+                });
                 if let Some(id) = id {
                     self.select(Some(id), side == Side::Active, cx);
                     self.reveal_selected(side, false, cx);
@@ -504,10 +592,16 @@ impl Mods {
         let Some(row) = found else {
             return;
         };
-        if let Some(id) = self.active.rows.get(row).map(|r| r.mod_id) {
-            self.select(id, true, cx);
+        let shown = self
+            .active
+            .rows
+            .iter()
+            .enumerate()
+            .find(|(_, shown)| shown.list_row == row);
+        if let Some((at, row)) = shown {
+            self.select(row.mod_id, true, cx);
             self.list(Side::Active)
-                .update(cx, |list, cx| list.contain(row, cx));
+                .update(cx, |list, cx| list.contain(at, cx));
         }
     }
 
@@ -576,9 +670,7 @@ impl Mods {
                     crate::ui::navigate::Go::Section(crate::ui::section::Section::Mods),
                     cx,
                 );
-                if let Some(id) = said.mod_id {
-                    self.show_mod(id, cx)
-                }
+                self.show_listed(said.mod_id, &said.package_id, cx);
             }
         }
     }
@@ -629,7 +721,7 @@ impl Mods {
             list.order.take_all(&app, Side::Inactive, &ids, None)
         });
         self.changed(cx);
-        self.done_said(say!("Activated the needed mods"), cx);
+        self.done_said(say!("Activated required mods"), cx);
     }
 
     pub fn chosen_details(&self) -> Option<std::rc::Rc<crate::workspace::load_order::Details>> {

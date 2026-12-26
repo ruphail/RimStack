@@ -4,7 +4,7 @@ mod web;
 pub use canned::Canned;
 pub use web::Web;
 
-use super::{Browse, Catalog, Memory, Request, Sort};
+use super::{Browse, Catalog, Memory, Request, Sort, capitalised};
 use crate::base::error::Error;
 use crate::rimworld::steamapi::{
     self, ApiKey, Call, Found, SEXUAL_DESCRIPTORS, Search, query_type,
@@ -99,18 +99,14 @@ pub struct Steam {
     state: Mutex<State>,
 }
 
-fn capitalised(tag: &str) -> String {
-    let mut chars = tag.chars();
-    chars
-        .next()
-        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
-}
-
 fn ranking(sort: Sort, words: bool) -> (u32, Option<u8>) {
     match sort {
         Sort::Relevance if words => (query_type::TEXT, None),
         Sort::Relevance => (query_type::BY_VOTE, None),
-        Sort::Trending { days } => (query_type::TREND, Some(days.clamp(1, 7))),
+        Sort::Trending { days } => (
+            query_type::TREND,
+            Some(days.clamp(1, super::MOST_TRENDING_DAYS)),
+        ),
         Sort::MostSubscribed => (query_type::MOST_SUBSCRIBED, None),
         Sort::MostRecent => (query_type::NEWEST, None),
         Sort::LastUpdated => (query_type::LAST_UPDATED, None),
@@ -256,6 +252,14 @@ impl Steam {
     }
 
     fn allowed(&self, request: &Request, file: &Details) -> bool {
+        if request
+            .filters
+            .installed
+            .as_ref()
+            .is_some_and(|installed| installed.contains(&file.id))
+        {
+            return false;
+        }
         let Some(index) = &self.index else {
             return true;
         };
@@ -361,14 +365,7 @@ impl Browse for Steam {
     }
 
     fn sorts(&self) -> Vec<Sort> {
-        vec![
-            Sort::Relevance,
-            Sort::Trending { days: 1 },
-            Sort::Trending { days: 7 },
-            Sort::MostSubscribed,
-            Sort::MostRecent,
-            Sort::LastUpdated,
-        ]
+        super::STEAM_SORTS.to_vec()
     }
 
     fn counts(&self, _: &Request) -> Option<Counts> {
@@ -386,15 +383,7 @@ impl Browse for Steam {
             return Some(entry);
         }
         let details = self.state().memory.get(id)?;
-        Some(Entry {
-            id: details.id.clone(),
-            title: details.title.clone(),
-            author: None,
-            package_id: None,
-            tags: details.tags.clone(),
-            requires: Vec::new(),
-            dlc: Vec::new(),
-        })
+        Some(Entry::of(&details))
     }
 
     fn app_name(&self, app_id: &str) -> Option<String> {
@@ -571,6 +560,9 @@ mod tests {
             ids(&steam, &request("storage", Sort::Relevance)),
             ["3100000001", "3100000002"]
         );
+        let mut hide_installed = request("storage", Sort::Relevance);
+        hide_installed.filters.installed = Some(vec!["3100000001".into()]);
+        assert_eq!(ids(&steam, &hide_installed), ["3100000002"]);
         let mut scenario = request("", Sort::Relevance);
         scenario.filters = Filters {
             include_tags: vec!["Scenario".into(), "1.6".into()],

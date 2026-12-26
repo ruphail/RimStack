@@ -5,20 +5,44 @@ use rimstack_core::mods::library::ModId;
 
 impl Mods {
     pub fn show_mod(&mut self, mod_id: ModId, cx: &mut Context<Self>) {
-        for side in [Side::Active, Side::Inactive] {
-            let at = self
-                .shown(side)
-                .rows
-                .iter()
-                .position(|row| row.mod_id == Some(mod_id) && !row.is_header);
-            if let Some(at) = at {
-                if side == Side::Inactive && self.view.inactive_hidden {
-                    self.set_hidden(false, cx);
-                }
-                self.choose(side, mod_id, cx);
-                self.list(side).update(cx, |list, cx| list.reveal(at, cx));
-                return;
-            }
+        self.show_listed(Some(mod_id), "", cx);
+    }
+
+    /// Shows a mod's row, by its package id where it is not installed: what hides it, a fold or
+    /// the filter, is undone.
+    pub(super) fn show_listed(
+        &mut self,
+        mod_id: Option<ModId>,
+        package: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let app = crate::ui::app(cx);
+        let order = &self.list.read(cx).order;
+        let on = |side: &Side| order.lists(*side, mod_id, package);
+        let Some(side) = [Side::Active, Side::Inactive].into_iter().find(on) else {
+            return;
+        };
+        if side == Side::Inactive && self.view.inactive_hidden {
+            self.set_hidden(false, cx);
+        }
+        let row_of = |mods: &Self, cx: &mut Context<Self>| {
+            mods.edit_list(cx, |list, _| {
+                list.order.unfolded_row(&app, side, mod_id, package)
+            })
+        };
+        let row = row_of(self, cx).or_else(|| {
+            self.before_filter = None;
+            self.clear_filter(cx);
+            self.edit_list(cx, |list, _| list.order.set_filter(""));
+            row_of(self, cx)
+        });
+        self.show(cx);
+        match mod_id {
+            Some(id) => self.choose(side, id, cx),
+            None => self.select(None, side == Side::Active, cx),
+        }
+        if let Some(row) = row {
+            self.list(side).update(cx, |list, cx| list.reveal(row, cx));
         }
     }
 
@@ -49,8 +73,8 @@ impl Mods {
             use rimstack_core::say_n;
             let taken = say_n!(
                 count,
-                "Another list taken: {} mod",
-                "Another list taken: {} mods"
+                "Switched to a list of {} mod",
+                "Switched to a list of {} mods"
             );
             app.note_change(taken, before.as_deref());
             let said = say_n!(count, "Using a list of {} mod", "Using a list of {} mods");

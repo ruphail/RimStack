@@ -39,12 +39,7 @@ pub fn stage(shell: &mut Shell, options: &Options, window: &mut Window, cx: &mut
         once(&mods, listed, |mods, cx| mods.choose_several(cx), cx);
     }
     if options.comparing {
-        once(
-            &mods,
-            ListState::files_read,
-            |mods, cx| mods.compare_first(cx),
-            cx,
-        );
+        conflicts(shell, options.full, cx);
     }
     if options.sorting {
         once(
@@ -70,6 +65,56 @@ pub fn stage(shell: &mut Shell, options: &Options, window: &mut Window, cx: &mut
         show_notices(cx);
     }
     open(shell, options.open.as_deref(), window, cx);
+}
+
+fn conflicts(shell: &mut Shell, full: bool, cx: &mut Context<Shell>) {
+    use crate::ui::textures::{Textures, conflicts::Narrow};
+    use crate::workspace::textures::conflict_list::Mode;
+    shell.go(super::section::Section::Textures, cx);
+    let textures: Entity<Textures> = shell.sections.get(cx);
+    textures.update(cx, |textures, cx| {
+        textures.show_conflicts(Mode::Mods, Narrow::Everything, cx)
+    });
+    if full {
+        let view = textures.read(cx).conflicts.clone();
+        view.update(cx, |view, cx| view.full_screen_once_drawn(cx));
+    }
+}
+
+fn texture_reset(shell: &mut Shell, cx: &mut Context<Shell>) {
+    use crate::ui::textures::Textures;
+    conflicts(shell, false, cx);
+    let textures: Entity<Textures> = shell.sections.get(cx);
+    let view = textures.read(cx).conflicts.clone();
+    let mut asked = false;
+    cx.observe(&view, move |_, view, cx| {
+        if !asked && view.read(cx).list().is_some() {
+            asked = true;
+            view.update(cx, |view, cx| view.start_resetting(cx));
+        }
+    })
+    .detach();
+}
+
+fn texture_files(shell: &mut Shell, cx: &mut Context<Shell>) {
+    use crate::ui::textures::{Pane, Textures};
+    shell.go(super::section::Section::Textures, cx);
+    let textures: Entity<Textures> = shell.sections.get(cx);
+    textures.update(cx, |textures, cx| textures.choose_pane(Pane::Files, cx));
+}
+
+fn commits(shell: &mut Shell, cx: &mut Context<Shell>) {
+    shell.go(super::section::Section::Downloads, cx);
+    let downloads = shell.downloads(cx);
+    let mut asked = false;
+    cx.observe(&downloads, move |_, downloads, cx| {
+        let due = downloads.read(cx).first_behind();
+        if let Some(id) = due.filter(|_| !asked) {
+            asked = true;
+            downloads.update(cx, |downloads, cx| downloads.toggle_commits(id, cx));
+        }
+    })
+    .detach();
 }
 
 fn once(
@@ -118,12 +163,17 @@ fn open(shell: &mut Shell, open: Option<&str>, window: &mut Window, cx: &mut Con
             .mods
             .update(cx, |mods, cx| mods.open_problems(cx)),
         Some("keys") => shell.open_keys(window, cx),
+        Some("conflicts") => conflicts(shell, false, cx),
+        Some("files") => texture_files(shell, cx),
+        Some("reset") => texture_reset(shell, cx),
+        Some("commits") => commits(shell, cx),
         Some("commands") => shell.open_commands(window, cx),
         Some("lists") => shell.open_popup(super::lists::Which::Lists, window, cx),
         Some("history") => shell.open_popup(super::lists::Which::History, window, cx),
         Some("tray") => shell.tray_open = true,
         Some("view") => open_menu(&shell.sections.mods, Menu::View, cx),
         Some("order") => open_menu(&shell.sections.mods, Menu::InactiveOrder, cx),
+        Some("more") => open_menu(&shell.sections.mods, Menu::More, cx),
         Some("ask") => ask(window, cx),
         Some("support") => {
             let theme = cx.global::<super::theme::Theme>().clone();
@@ -158,15 +208,15 @@ fn ask(window: &mut Window, cx: &mut Context<Shell>) {
     use crate::words::put;
     use rimstack_core::say;
     let question = Question {
-        title: put(&say!("Set the mods' settings aside")),
+        title: put(&say!("Set aside mod settings")),
         lines: vec![
-            Line::Text(put(&say!("Every Mod_*.xml is moved out of"))),
+            Line::Text(put(&say!("Move all Mod_*.xml files from"))),
             Line::Path(
                 "/home/example/.config/unity3d/Ludeon Studios/RimWorld by Ludeon Studios/Config"
                     .into(),
             ),
             Line::Text(put(&say!(
-                "Mods start from their defaults. Moving the files back restores them."
+                "Mods will use default settings. Move the files back to restore yours."
             ))),
         ],
         label: put(&say!("Set aside")),

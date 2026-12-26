@@ -383,10 +383,9 @@ fn edges_at(text_scale: Option<f32>, shares: &str, drags: &[(&str, f32)]) {
     let was = lefts(&mut cx);
     drag(&mut cx, "version", &[300., 900.]);
     let now = lefts(&mut cx);
-    let grew = now[3] - was[3];
     assert!(
-        (0. ..900.).contains(&grew) && now[..3] == was[..3],
-        "dragged far, Version grows only by what Updated can give: {was:?} {now:?}"
+        (now[3] - was[3] - 900.).abs() < 1. && now[..3] == was[..3],
+        "dragged far, Version goes on past the list, which scrolls: {was:?} {now:?}"
     );
     assert_eq!(view_at(&mut cx), view_first);
     cx.update(|cx| {
@@ -623,7 +622,7 @@ fn a_column_and_a_divider_move_by_their_keys() {
                 is_held: false,
                 prefer_character_input: false,
             };
-            mods.nudge_grip(Grip::Inactive, &right, cx);
+            mods.nudge_grip(Grip::Inactive, &right, gpui::px(1440.), cx);
             assert_eq!(mods.layout.inactive_width, before + step);
         })
     });
@@ -1027,6 +1026,135 @@ fn a_jump_of_the_scroll_bar_finds_the_pictures_decoded_while_idle() {
         thumbs.borrow().awaited_in_view(),
         0,
         "the end of the list drew without its pictures"
+    );
+}
+
+#[test]
+fn the_inactive_mods_show_their_pictures_once_asked_beside_the_load_orders() {
+    let (_tmp, mut cx, mods) = with_previews();
+    let window = cx.update(|cx| cx.windows()[0]);
+    let settle = |cx: &mut gpui::HeadlessAppContext| {
+        for _ in 0..5 {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
+    };
+    settle(&mut cx);
+    let thumbs = cx.update(|cx| mods.read(cx).thumbs.clone());
+    let inactive = cx.update(|cx| mods.read(cx).list(Side::Inactive).clone());
+    assert!(!cx.update(|cx| inactive.read(cx).shows_pictures()));
+    let load_orders = thumbs.borrow().decoded();
+    cx.update(|cx| crate::ui::keep_appearance("inactivePictures", "true", cx));
+    settle(&mut cx);
+    assert!(cx.update(|cx| inactive.read(cx).shows_pictures()));
+    assert!(
+        thumbs.borrow().decoded() > load_orders,
+        "the inactive mods' pictures were not decoded"
+    );
+    assert_eq!(thumbs.borrow().awaited_in_view(), 0);
+    let active = cx.update(|cx| mods.read(cx).list(Side::Active).clone());
+    assert!(cx.update(|cx| active.read(cx).shows_pictures()));
+}
+
+fn settled(cx: &mut gpui::HeadlessAppContext) {
+    let window = cx.update(|cx| cx.windows()[0]);
+    for _ in 0..5 {
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+    }
+}
+
+fn inactive_at(mods: &gpui::Entity<super::Mods>, width: f32, cx: &mut gpui::HeadlessAppContext) {
+    cx.update(|cx| {
+        let width = cx.global::<crate::ui::theme::Theme>().sized(width);
+        mods.update(cx, |mods, cx| {
+            mods.layout.inactive_width = width;
+            cx.notify();
+        })
+    });
+    settled(cx);
+}
+
+#[test]
+fn a_narrower_list_shows_a_smaller_picture_and_shorter_rows() {
+    let (_tmp, mut cx, mods) = with_previews();
+    cx.update(|cx| crate::ui::keep_appearance("inactivePictures", "true", cx));
+    settled(&mut cx);
+    let inactive = cx.update(|cx| mods.read(cx).list(Side::Inactive).clone());
+    let seen = |cx: &mut gpui::HeadlessAppContext| {
+        cx.update(|cx| {
+            let list = inactive.read(cx);
+            (list.picture().unwrap(), list.last_row_height())
+        })
+    };
+    let full = cx.update(|cx| super::rows::full_tile(cx.global::<crate::ui::theme::Theme>()));
+    inactive_at(&mods, 500., &mut cx);
+    let (wide, wide_row) = seen(&mut cx);
+    assert_eq!(wide, full);
+    inactive_at(&mods, 200., &mut cx);
+    let (narrow, narrow_row) = seen(&mut cx);
+    assert!(narrow.width < wide.width && narrow.height < wide.height);
+    assert!(narrow_row < wide_row, "{narrow_row:?} under {wide_row:?}");
+    inactive_at(&mods, 500., &mut cx);
+    assert_eq!(seen(&mut cx), (wide, wide_row));
+}
+
+#[test]
+fn rows_placed_again_at_a_new_width_keep_the_row_at_the_top() {
+    let (_tmp, mut cx, mods) = with_previews();
+    settled(&mut cx);
+    let active = cx.update(|cx| mods.read(cx).list(Side::Active).clone());
+    cx.update(|cx| {
+        active.update(cx, |list, cx| {
+            let most = list.scroll().borrow().most();
+            list.scroll().borrow_mut().set_top(most / 2.);
+            cx.notify();
+        })
+    });
+    settled(&mut cx);
+    let top = cx.update(|cx| active.read(cx).top_row());
+    assert!(top > 0);
+    let before = cx.update(|cx| active.read(cx).picture());
+    inactive_at(&mods, 700., &mut cx);
+    assert_ne!(cx.update(|cx| active.read(cx).picture()), before);
+    assert_eq!(cx.update(|cx| active.read(cx).top_row()), top);
+}
+
+#[test]
+fn a_date_column_too_narrow_for_the_whole_time_says_it_short() {
+    let (_tmp, mut cx, mods) = opened_with(|_| {});
+    cx.update(|cx| {
+        mods.update(cx, |mods, cx| {
+            mods.toggle_column(Side::Inactive, "updated", cx)
+        })
+    });
+    let inactive = cx.update(|cx| mods.read(cx).list(Side::Inactive).clone());
+    let forms = |cx: &mut gpui::HeadlessAppContext| cx.update(|cx| inactive.read(cx).short_dates());
+    inactive_at(&mods, 700., &mut cx);
+    assert_eq!(forms(&mut cx), (vec![], vec![]));
+    cx.update(|cx| {
+        mods.update(cx, |mods, cx| {
+            let shared = |view: &mut crate::workspace::ModsView| {
+                *view.columns_of_mut(Side::Inactive).1 = "name=0.75".into()
+            };
+            mods.keep_view(shared, cx)
+        })
+    });
+    let mut seen = Vec::new();
+    for wide in (200..=700).rev().step_by(20) {
+        inactive_at(&mods, wide as f32, &mut cx);
+        let (short, shortest) = forms(&mut cx);
+        let form = short.len() + shortest.len();
+        if seen.last() != Some(&form) {
+            seen.push(form);
+        }
+    }
+    assert_eq!(
+        seen,
+        [0, 1, 2],
+        "the whole time, its words, then its letters"
     );
 }
 

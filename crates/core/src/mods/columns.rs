@@ -1,8 +1,11 @@
 //! Kept as `author,version,load` (the columns) and `name=0.35,author=0.12` (each a share of the
-//! row's room for its cells, so the row keeps its proportions at any width).
+//! row's room for its cells, so the row keeps its proportions at any width; over 1, it is wider
+//! than the row and the list scrolls sideways).
 
 use crate::mods::list::SortKey;
 use std::collections::BTreeMap;
+
+const MOST_SHARE: f64 = 20.0;
 
 pub fn chosen(kept: &str) -> Vec<&str> {
     kept.split(',')
@@ -28,7 +31,11 @@ pub fn moved(kept: &str, column: &str, to: i32) -> String {
 
 pub fn shares(kept: &str) -> BTreeMap<&str, f64> {
     let pairs = kept.split(',').filter_map(|pair| pair.split_once('='));
-    let share = |text: &str| text.parse().ok().filter(|s: &f64| *s > 0.0 && *s <= 1.0);
+    let share = |text: &str| {
+        text.parse()
+            .ok()
+            .filter(|s: &f64| *s > 0.0 && *s <= MOST_SHARE)
+    };
     pairs
         .filter_map(|(column, text)| Some((column, share(text)?)))
         .collect()
@@ -42,11 +49,11 @@ fn written(shares: &BTreeMap<&str, f64>) -> String {
     pairs.join(",")
 }
 
-/// The edge right of `key` moved `by` (to the right is more): `key` changes width and the last
-/// column, which fills the row, gives or takes it, so nothing else moves. `drawn` is the name's
-/// and each column's but the last as drawn when the edge was taken, `room` what they and the last
-/// one shared; each is kept as its share of it, so the row keeps its proportions from then on.
-/// `key` stays between `least` and its width with all the last column could `give`.
+/// The edge right of `key` moved `by` (to the right is more): `key` changes width, down to
+/// `least`, and nothing else does but the last column, which fills what is left of the row.
+/// `drawn` is the name's and each column's but the last as drawn when the edge was taken, `room`
+/// what they and the last one shared; each is kept as its share of it, so the row keeps its
+/// proportions from then on.
 pub fn resized(
     kept: &str,
     drawn: &[(&str, f64)],
@@ -54,15 +61,14 @@ pub fn resized(
     key: &str,
     by: f64,
     least: f64,
-    give: f64,
 ) -> String {
     let mut now = shares(kept);
     for &(column, wide) in drawn {
         let wide = match column == key {
-            true => wide + by.clamp((least - wide).min(0.0), give.max(0.0)),
+            true => (wide + by).max(least.min(wide)),
             false => wide,
         };
-        now.insert(column, (wide / room).clamp(0.0001, 1.0));
+        now.insert(column, (wide / room).clamp(0.0001, MOST_SHARE));
     }
     written(&now)
 }
@@ -74,19 +80,11 @@ pub fn natural(kept: &str, key: &str) -> String {
     written(&now)
 }
 
-/// A row's widths as drawn: the name's first, then each column's, and what the last column, which
-/// fills the row, can give a column dragged wider.
-#[derive(Debug, PartialEq)]
-pub struct Laid {
-    pub widths: Vec<f64>,
-    pub give: f64,
-}
-
-/// The name and columns in `room`: each as its share of it, or as `natural` without one, and no
-/// narrower than its `least`; the last fills what is left. Short of room, the last gives down to
-/// its `natural`, then all the others alike down to their `least`, then the last down to its
-/// `least`; still short, the row scrolls.
-pub fn laid(room: f64, shares: &[Option<f64>], natural: &[f64], least: &[f64]) -> Laid {
+/// The widths of the name and columns in `room`: each as its share of it, or as `natural` without
+/// one, and no narrower than its `least`; the last fills what is left. Short of room, the last
+/// gives down to its `natural`, then those without a share alike down to their `least`, then the
+/// last down to its `least`; still short, the row scrolls.
+pub fn laid(room: f64, shares: &[Option<f64>], natural: &[f64], least: &[f64]) -> Vec<f64> {
     let last = shares.len() - 1;
     let mut widths: Vec<f64> = (0..last)
         .map(|at| {
@@ -97,19 +95,20 @@ pub fn laid(room: f64, shares: &[Option<f64>], natural: &[f64], least: &[f64]) -
         .collect();
     let floor = natural[last].max(least[last]);
     let short = floor - (room - widths.iter().sum::<f64>());
-    let spare: f64 = (0..last).map(|at| (widths[at] - least[at]).max(0.0)).sum();
-    if short > 0.0 && spare > 0.0 {
-        let part = (short / spare).min(1.0);
-        for at in 0..last {
-            widths[at] -= (widths[at] - least[at]).max(0.0) * part;
+    let spare = |at: usize, wide: f64| match shares[at] {
+        Some(_) => 0.0,
+        None => (wide - least[at]).max(0.0),
+    };
+    let all: f64 = widths.iter().enumerate().map(|(at, w)| spare(at, *w)).sum();
+    if short > 0.0 && all > 0.0 {
+        let part = (short / all).min(1.0);
+        for (at, wide) in widths.iter_mut().enumerate() {
+            *wide -= spare(at, *wide) * part;
         }
     }
     let left = room - widths.iter().sum::<f64>();
     widths.push(left.max(least[last]));
-    Laid {
-        widths,
-        give: (left - floor).max(0.0),
-    }
+    widths
 }
 
 /// `None` is the list's own order: the load order, or the inactive mods by category.
@@ -172,27 +171,48 @@ mod tests {
     }
 
     #[test]
-    fn an_edge_sizes_the_column_left_of_it_and_the_last_one_alone() {
+    fn an_edge_sizes_the_column_left_of_it_and_no_other() {
         let drawn = [("name", 300.0), ("author", 100.0)];
+        let by = |key, by, least| resized("", &drawn, 1000.0, key, by, least);
         assert_eq!(
-            resized("", &drawn, 1000.0, "author", 50.0, 40.0, 200.0),
+            by("author", 50.0, 40.0),
             "author=0.15,name=0.3",
             "the name and the others are kept as they were drawn"
         );
         assert_eq!(
-            resized("", &drawn, 1000.0, "author", 500.0, 40.0, 200.0),
-            "author=0.3,name=0.3",
-            "no wider than the last column can give"
+            by("author", 900.0, 40.0),
+            "author=1,name=0.3",
+            "wider than the row has room for"
         );
         assert_eq!(
-            resized("", &drawn, 1000.0, "author", -500.0, 40.0, 200.0),
+            by("author", -500.0, 40.0),
             "author=0.04,name=0.3",
             "no narrower than its least"
         );
-        assert_eq!(
-            resized("", &drawn, 1000.0, "name", -100.0, 160.0, 0.0),
-            "author=0.1,name=0.2"
-        );
+        assert_eq!(by("name", -100.0, 160.0), "author=0.1,name=0.2");
+    }
+
+    #[test]
+    fn a_column_that_was_sized_keeps_its_width_in_a_row_too_narrow_for_all() {
+        let natural = [200.0, 80.0, 90.0];
+        let least = [100.0, 50.0, 60.0];
+        let room = 400.0;
+        for wide in [150.0, 250.0, 330.0, 600.0] {
+            let kept = resized(
+                "",
+                &[("name", 200.0), ("author", 80.0)],
+                room,
+                "name",
+                wide - 200.0,
+                100.0,
+            );
+            let shares = shares(&kept);
+            let shared = [shares.get("name").copied(), shares.get("author").copied()];
+            let drawn = laid(room, &[shared[0], shared[1], None], &natural, &least);
+            assert!((drawn[0] - wide).abs() < 0.1, "{wide}: {drawn:?}");
+            assert!((drawn[1] - 80.0).abs() < 0.1, "{wide}: {drawn:?}");
+            assert!(drawn[2] >= 60.0);
+        }
     }
 
     #[test]
@@ -200,33 +220,25 @@ mod tests {
         let natural = [200.0, 80.0, 60.0, 90.0];
         let least = [160.0, 50.0, 50.0, 50.0];
         let shared = [Some(0.3), Some(0.2), None, None];
+        let at = |room| laid(room, &shared, &natural, &least);
+        assert_eq!(at(1000.0), [300.0, 200.0, 60.0, 440.0]);
         assert_eq!(
-            laid(1000.0, &shared, &natural, &least),
-            Laid {
-                widths: vec![300.0, 200.0, 60.0, 440.0],
-                give: 350.0
-            }
-        );
-        let half = laid(500.0, &shared, &natural, &least);
-        assert_eq!(
-            half.widths,
+            at(500.0),
             [160.0, 100.0, 60.0, 180.0],
             "the name no narrower than its least"
         );
-        let narrow = laid(340.0, &shared, &natural, &least);
         assert_eq!(
-            narrow.widths,
-            [160.0, 50.0, 50.0, 80.0],
-            "short, the others give their room, then the last below its contents"
+            at(340.0),
+            [160.0, 68.0, 50.0, 62.0],
+            "short, those never sized give their room, then the last below its contents"
         );
-        assert_eq!(narrow.give, 0.0);
         assert_eq!(
-            laid(250.0, &shared, &natural, &least).widths,
+            at(250.0),
             [160.0, 50.0, 50.0, 50.0],
             "past every least: it scrolls"
         );
         assert_eq!(
-            laid(800.0, &[None], &[200.0], &[160.0]).widths,
+            laid(800.0, &[None], &[200.0], &[160.0]),
             [800.0],
             "the name alone fills the row"
         );

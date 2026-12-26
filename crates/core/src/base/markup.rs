@@ -1,9 +1,22 @@
-//! Workshop descriptions are BBCode; the game's own tags (`<b>`, `<color=…>`) are read too.
+//! Workshop descriptions are BBCode, or Markdown written for GitHub; the game's own tags
+//! (`<b>`, `<color=…>`) are read too.
 
 mod blocks;
+mod markdown;
 
 pub use blocks::{Block, Kind, Run};
 use blocks::{Reader, Tag};
+use std::borrow::Cow;
+
+/// How far the end of a tag, link, emphasis or code span is looked for from where it opens:
+/// a description of thousands of unclosed marks is read in a time that grows with its length,
+/// not with its square.
+const SPAN_AT_MOST: usize = 4096;
+
+/// The start of `text` within which a span that opens at its start must close.
+fn within(text: &str) -> &str {
+    &text[..text.floor_char_boundary(SPAN_AT_MOST)]
+}
 
 fn without_game_tags(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -12,7 +25,7 @@ fn without_game_tags(text: &str) -> String {
         out += &rest[..open];
         let inside = &rest[open + 1..];
         let named = inside.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/');
-        let Some(close) = inside.find('>').filter(|_| named) else {
+        let Some(close) = named.then(|| within(inside).find('>')).flatten() else {
             out.push('<');
             rest = inside;
             continue;
@@ -24,6 +37,49 @@ fn without_game_tags(text: &str) -> String {
         rest = &inside[close + 1..];
     }
     out + rest
+}
+
+/// HTML's character references, numbered or named; one unknown or invalid stays as written.
+pub fn unescaped(text: &str) -> Cow<'_, str> {
+    if !text.contains('&') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out += &rest[..at];
+        rest = &rest[at + 1..];
+        let named = rest.bytes().take(16).position(|b| b == b';');
+        match named.and_then(|end| Some((referenced(&rest[..end])?, end))) {
+            Some((c, end)) => {
+                out.push(c);
+                rest = &rest[end + 1..];
+            }
+            None => out.push('&'),
+        }
+    }
+    Cow::Owned(out + rest)
+}
+
+fn referenced(name: &str) -> Option<char> {
+    let number = match name.strip_prefix('#') {
+        Some(n) => match n.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok(),
+            None => n.parse().ok(),
+        },
+        None => {
+            return Some(match name {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "nbsp" => '\u{a0}',
+                _ => return None,
+            });
+        }
+    };
+    number.filter(|&n| n != 0).and_then(char::from_u32)
 }
 
 fn safe_link(url: &str) -> bool {
@@ -76,6 +132,10 @@ fn read_tag(reader: &mut Reader, tag: &str, in_link: &mut bool) -> bool {
 }
 
 pub fn blocks(text: &str) -> Vec<Block> {
+    read(&markdown::to_bbcode(text))
+}
+
+fn read(text: &str) -> Vec<Block> {
     let text = without_game_tags(text).replace("\r\n", "\n");
     let mut reader = Reader::default();
     let mut rest = text.trim();
@@ -121,13 +181,14 @@ pub enum Piece {
 
 /// Pictures past `most`, and any whose address is not `https`, are left out.
 pub fn pieces(text: &str, most: usize) -> Vec<Piece> {
+    let text = &markdown::to_bbcode(text);
     let lower = text.to_ascii_lowercase();
     let mut found = Vec::new();
     let (mut at, mut images) = (0, 0);
     let text_of = |chunk: &str, found: &mut Vec<Piece>| {
-        let read = blocks(chunk);
-        if !read.is_empty() {
-            found.push(Piece::Text(read));
+        let said = read(chunk);
+        if !said.is_empty() {
+            found.push(Piece::Text(said));
         }
     };
     while let Some(open) = lower[at..].find("[img]").map(|o| o + at) {
@@ -210,6 +271,18 @@ mod tests {
         );
         assert_eq!(said("a < b & c")[0].1, "a < b & c");
         assert_eq!(said("x [script]y")[0].1, "x [script]y");
+    }
+
+    #[test]
+    fn character_references_are_the_characters_they_name() {
+        assert_eq!(
+            said("&#8226; a &amp; b &#x2022; &lt;i&gt;")[0].1,
+            "• a & b • <i>"
+        );
+        assert_eq!(
+            said("&bogus; &#0; &#xD800; & c &&amp;lt; &#1234567890123;")[0].1,
+            "&bogus; &#0; &#xD800; & c &&lt; &#1234567890123;"
+        );
     }
 
     #[test]

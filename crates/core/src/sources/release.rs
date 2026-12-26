@@ -113,7 +113,7 @@ pub fn check(channel: Channel, system: &str, running: Running) -> Result<Option<
         Channel::Stable => format!("{REPO}?per_page=30"),
         Channel::Nightly => format!("{REPO}/tags/{NIGHTLY_TAG}"),
     };
-    let asked = crate::base::web::agent(15)
+    let asked = crate::base::web::agent(crate::base::web::ANSWER)
         .get(&url)
         .header("User-Agent", "RimStack")
         .header("Accept", "application/vnd.github+json")

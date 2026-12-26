@@ -58,27 +58,27 @@ Most managers sort with the rules mod authors wrote down. Plenty of mods never w
 
 RimStack opens the mods' compiled DLLs and reads them. It never runs anything. It sees which game methods each mod patches with Harmony (prefix, postfix, transpiler, finalizer) and uses that to find load order rules nobody declared. It reads XML patches the same way. Every move Sort makes is shown with the reason first, and nothing is applied until you say so.
 
-It also sorts your mods into categories on its own (loaders, game and DLC, libraries, content, patches, textures, interface, performance), again from what is in the mod and never from its name. You can override any of them.
+It also sorts your mods into categories on its own (loaders, game and DLC, libraries, content, patches, textures, sound, interface, gameplay and performance, translations), again from what is in the mod and never from its name. You can override any of them.
 
 ## Nothing reaches the game before Save
 
 Moving, activating, sorting and loading a list only change the list inside RimStack, and every step can be undone. Save writes one file, the game's `ModsConfig.xml`, after copying the old one beside it.
 
-Everything else that writes happens only when you ask: converting textures (up to 1.6), deleting spare DDS files (from 1.7), hiding a texture that loses to another mod's, downloading, unsubscribing, or setting mod settings aside. Every file RimStack makes or hides is recorded so it can be undone. Play also copies your newest save into RimStack's own folder first, just in case.
+Everything else that writes happens only when you ask: converting textures (up to 1.6), deleting redundant DDS files (from 1.7), choosing which mod's texture the game uses, downloading, unsubscribing, or setting mod settings aside. Every file RimStack makes or hides is recorded so it can be undone. Play also copies your newest save into RimStack's own folder first, just in case.
 
 ## What else is in it
 
-- **Explains every problem.** Missing requirements, mods that clash, the wrong game version, duplicates, a mod placed above the game, each with its fix beside it.
-- **Texture conflicts.** Two mods ship the same texture? See them side by side, as a slider or as their difference, and keep the one you want.
+- **Explains every problem.** Missing requirements, mods that clash, the wrong game version, duplicates, a mod listed twice, a mod placed above the game, each with its fix beside it.
+- **Texture conflicts.** Every texture two or more of your mods share, in one list, by folder or by mod. See all the versions side by side, as a split view or as their difference, then keep one, use another, or prefer one mod over another for everything they share. Each choice can be undone, and all of them reset at once, for one mod or for all. From 1.7 you can also compare with vanilla.
 - **Textures, on either engine.** Up to 1.6, PNG to DDS built in: the game loads faster, with no extra tool, and only the files RimStack made are ever removed. From 1.7, where the game makes its own, it finds the DDS files that only take room or hide a mod's packed textures.
-- **Find the broken mod.** It switches half your mods off, you play and say whether it still breaks, until one mod is left. Your list comes back after.
+- **Find the broken mod.** It switches half your mods off, you play and say whether it still breaks, until one mod is left. It can then keep that mod active and find what conflicts with it. Your list comes back after.
 - **Reads the game's errors.** Thousands of log lines become a few errors, each with the mod its stack trace points at and a report to copy.
 - **Saves.** Which mods each save was played with, what is missing, and its list as your load order in one click.
-- **Downloads and updates.** Paste Workshop, collection or Git links to subscribe, fetch with SteamCMD, or clone. Workshop, SteamCMD and Git mods update by themselves as often as you choose, and you see what changed since the game last started.
+- **Downloads and updates.** Paste Workshop, collection or Git links to subscribe, fetch with SteamCMD, or clone, and activate a whole collection at once. Workshop, SteamCMD and Git mods update by themselves as often as you choose, a Git mod can be frozen at a commit, and you see what changed since the game last started.
 - **Browse the Workshop.** Search and filter the Steam Workshop inside RimStack, with or without a Steam key, then subscribe or download.
 - **Search mods' files.** A word or a pattern in every mod's XML, grouped by mod and file (Ctrl + Shift + F).
-- **Filters, saved lists, tags and notes, Undo and Redo,** load orders shared on Rentry.co, and every action from one search box (Ctrl + K).
-- **Coming from RimSort?** The first run imports your rules, tags and notes.
+- **Filters, saved lists, tags and notes, Undo and Redo,** load orders shared on Rentry.co or as a file RimSort and RimWorld can read, and every action from one search box (Ctrl + K).
+- **Coming from RimSort?** The first run imports your rules and tags.
 - **Nine languages:** English, Deutsch, Español, Français, Italiano, Polski, Português, Русский and 한국어.
 
 Every panel is explained, with pictures, in the [guide](https://theforgotten69.github.io/RimStack/#guide).

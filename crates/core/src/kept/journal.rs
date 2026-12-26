@@ -14,18 +14,31 @@ pub struct Entry {
     pub revert: String,
 }
 
-/// A missing or damaged file reads as empty.
+/// A missing, unreadable or damaged file reads as empty.
 pub fn read(file: &Path) -> Vec<Entry> {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
-    serde_json::from_str(&text).unwrap_or_default()
+    kept(file).unwrap_or_default()
 }
 
+/// Fails, writing nothing, when the file is there but cannot be read; a damaged one is kept
+/// beside itself and started again.
 pub fn add(file: &Path, entry: Entry) -> Result<(), Error> {
-    let mut entries = read(file);
+    let mut entries = kept(file)?;
     entries.push(entry);
     let from = entries.len().saturating_sub(KEPT);
     let text = serde_json::to_string(&entries[from..]).map_err(|e| Error::format(e.to_string()))?;
     crate::base::atomic_file::write(file, text)
+}
+
+fn kept(file: &Path) -> Result<Vec<Entry>, Error> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(Error::file(file, e)),
+    };
+    Ok(serde_json::from_str(&text).unwrap_or_else(|e| {
+        crate::base::atomic_file::set_aside(file, e);
+        Vec::new()
+    }))
 }
 
 #[cfg(test)]
@@ -66,5 +79,16 @@ mod tests {
         };
         add(&file, with_revert.clone()).unwrap();
         assert_eq!(read(&file), [with_revert]);
+        let aside = std::fs::read_to_string(dir.path().join("journal.json.damaged")).unwrap();
+        assert_eq!(aside, "not json");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("journal.json");
+        std::fs::create_dir(&file).unwrap();
+        assert!(add(&file, entry(1, "Saved")).is_err());
+        assert!(file.is_dir());
     }
 }

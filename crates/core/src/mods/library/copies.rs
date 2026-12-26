@@ -50,16 +50,13 @@ impl Library {
             .collect();
         let judged = |id: ModId| match self.get(id) {
             None => Err(Error::refused(said!(
-                "That mod has moved since it was read; read the folders again"
+                "This mod has moved. Rescan the mod folders."
             ))),
             Some(m) if m.source != Source::Workshop => {
                 Err(Error::refused(said!("Not a Workshop mod")))
             }
             Some(m) => match m.key().and_then(|key| local.get(&key)) {
-                Some(there) => Err(Error::refused(said!(
-                    "{} is there already",
-                    there.display()
-                ))),
+                Some(there) => Err(Error::refused(said!("{} already exists", there.display()))),
                 None => Ok(m),
             },
         };

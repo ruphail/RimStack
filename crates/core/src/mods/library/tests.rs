@@ -11,6 +11,12 @@ fn add_mod(root: &Path, folder: &str, about: &str, dirs: &[&str]) {
     }
 }
 
+fn add_dll(root: &Path, dll: &str) {
+    let dll = root.join(dll);
+    fs::create_dir_all(dll.parent().unwrap()).unwrap();
+    fs::write(dll, "").unwrap();
+}
+
 fn about(id: &str, name: &str, deps: &[&str]) -> String {
     let deps: String = deps
         .iter()
@@ -50,12 +56,8 @@ fn sample() -> (tempfile::TempDir, Vec<ModRoot>) {
         &about("Test.Dup", "Dup (workshop)", &[]),
         &["Defs"],
     );
-    add_mod(
-        &workshop,
-        "200",
-        &about("Test.Lib", "Lib", &[]),
-        &["1.6/Assemblies"],
-    );
+    add_mod(&workshop, "200", &about("Test.Lib", "Lib", &[]), &[]);
+    add_dll(&workshop, "200/1.6/Assemblies/Lib.dll");
     add_mod(
         &workshop,
         "300",
@@ -66,8 +68,9 @@ fn sample() -> (tempfile::TempDir, Vec<ModRoot>) {
         &workshop,
         "400",
         &about("Test.Tool", "Tool", &["Test.Lib"]),
-        &["Common/Assemblies"],
+        &[],
     );
+    add_dll(&workshop, "400/Common/Assemblies/Tool.dll");
     let roots = vec![
         ModRoot {
             path: data,
@@ -204,7 +207,161 @@ fn content_folders_are_found_at_any_depth_but_not_in_its_source() {
     let found = &scan(&roots)[0];
     let k = found.kinds;
     assert!(k.assemblies && k.defs && k.textures && !k.patches);
-    assert_eq!(found.assemblies(), ["declutter ui"]);
+    assert_eq!(found.assemblies, ["declutter ui"]);
+}
+
+#[test]
+fn a_folder_for_assemblies_with_none_in_it_is_no_code() {
+    let dir = tempfile::tempdir().unwrap();
+    add_mod(
+        dir.path(),
+        "left",
+        &about("t.left", "Left", &[]),
+        &["1.3/Assemblies", "Textures"],
+    );
+    let roots = [ModRoot {
+        path: dir.path().to_path_buf(),
+        source: Source::Local,
+    }];
+    let kinds = scan(&roots)[0].kinds;
+    assert!(kinds.textures && !kinds.assemblies);
+}
+
+#[test]
+fn what_a_mod_is_made_of_is_read_only_where_it_has_no_code() {
+    use crate::rimworld::dotnet::build::Builder;
+    let code = |references: &str| {
+        let mut b = Builder::new();
+        b.reference(references);
+        b.type_def("My", "Code", 0);
+        b.finish()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    for (folder, dirs) in [
+        ("art", &["Defs", "Textures"][..]),
+        ("bundled", &["Textures"]),
+        ("coded", &["Defs"]),
+        ("patch", &["Patches"]),
+    ] {
+        add_mod(dir.path(), folder, &about(folder, folder, &[]), dirs);
+    }
+    fs::write(dir.path().join("art/Textures/a.png"), "").unwrap();
+    for (dll, references) in [
+        ("bundled/Assemblies/Lib.dll", "mscorlib"),
+        ("coded/Assemblies/Mine.dll", "Assembly-CSharp"),
+    ] {
+        add_dll(dir.path(), dll);
+        fs::write(dir.path().join(dll), code(references)).unwrap();
+    }
+    let mut mods = scan(&[ModRoot {
+        path: dir.path().to_path_buf(),
+        source: Source::Local,
+    }]);
+    let game = Game::read(&code("mscorlib")).unwrap();
+    read_code(&mut mods, Some(&game), "1.7", &CodeKept::default());
+    let made: Vec<_> = mods
+        .iter()
+        .map(|m| (m.folder.as_str(), m.kinds.made.map(|made| made.pictures)))
+        .collect();
+    assert_eq!(
+        made,
+        [
+            ("art", Some(1)),
+            ("bundled", Some(0)),
+            ("coded", None),
+            ("patch", None)
+        ]
+    );
+}
+
+#[test]
+fn a_mod_s_code_is_read_again_only_once_its_files_or_the_game_changed() {
+    use crate::rimworld::dotnet::build::Builder;
+    let dir = tempfile::tempdir().unwrap();
+    let (game_dir, mods) = (dir.path().join("game"), dir.path().join("mods"));
+    let mut b = Builder::new();
+    b.type_def("Verse", "Pawn", 0);
+    fs::create_dir_all(&game_dir).unwrap();
+    fs::write(game_dir.join("Assembly-CSharp.dll"), b.finish()).unwrap();
+    let game = Game::find(&game_dir).unwrap();
+    add_mod(
+        &mods,
+        "art",
+        &about("art", "art", &[]),
+        &["Defs", "Patches"],
+    );
+    let patches = mods.join("art/Patches/a.xml");
+    let one = r#"<Patch><Operation Class="PatchOperationRemove"><xpath>Defs/ThingDef[defName="Wall"]</xpath></Operation></Patch>"#;
+    let two = one.replace(
+        "</Patch>",
+        r#"<Operation Class="PatchOperationRemove"><xpath>Defs/ThingDef[defName="Door"]</xpath></Operation></Patch>"#,
+    );
+    let one = format!("{one:<width$}", width = two.len());
+    fs::write(&patches, &one).unwrap();
+    let written = fs::metadata(&patches).unwrap().modified().unwrap();
+    let file = dir.path().join("mod-code.json");
+    let patched = |game: &Game| {
+        let kept = CodeKept::read(&file);
+        let mut found = scan(&[ModRoot {
+            path: mods.clone(),
+            source: Source::Local,
+        }]);
+        read_code(&mut found, Some(game), "1.7", &kept);
+        if kept.is_changed() {
+            kept.write(&file).unwrap();
+        }
+        found[0].kinds.made.map(|made| made.patches)
+    };
+    let rewrite = |text: &str, at: std::time::SystemTime| {
+        fs::write(&patches, text).unwrap();
+        let file = fs::File::options().write(true).open(&patches).unwrap();
+        file.set_modified(at).unwrap();
+    };
+    assert_eq!(patched(&game), Some(1));
+    rewrite(&two, written);
+    assert_eq!(patched(&game), Some(1));
+    let mut b = Builder::new();
+    b.type_def("Verse", "Pawn", 0);
+    b.type_def("Verse", "Thing", 0);
+    fs::write(game_dir.join("Assembly-CSharp.dll"), b.finish()).unwrap();
+    let updated = Game::find(&game_dir).unwrap();
+    assert_eq!(patched(&updated), Some(2));
+    rewrite(&one, written);
+    assert_eq!(patched(&updated), Some(2));
+    rewrite(&one, written + std::time::Duration::from_secs(5));
+    assert_eq!(patched(&updated), Some(1));
+}
+
+#[test]
+fn a_mod_whose_textures_are_mostly_the_game_s_counts_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (game, mods) = (dir.path().join("game"), dir.path().join("mods"));
+    fs::create_dir_all(&game).unwrap();
+    let packed = ["A", "B", "C"].map(|name| format!("Resources/Textures/Things/{name}.png.dds"));
+    let held: Vec<(&str, &[u8])> = packed.iter().map(|p| (p.as_str(), &b""[..])).collect();
+    let pack = crate::base::zips::zip_holding(&held);
+    fs::write(game.join("Assets.zip"), pack).unwrap();
+    for (folder, textures) in [
+        ("most", &["A.png", "B.png", "New.png"][..]),
+        ("few", &["A.png", "New.png", "Newer.png"]),
+    ] {
+        add_mod(&mods, folder, &about(folder, folder, &[]), &[]);
+        let things = mods.join(folder).join("Textures/Things");
+        fs::create_dir_all(&things).unwrap();
+        for texture in textures {
+            fs::write(things.join(texture), "").unwrap();
+        }
+    }
+    let mut found = scan(&[ModRoot {
+        path: mods,
+        source: Source::Local,
+    }]);
+    read_textures(&mut found, &game, "1.7");
+    let counted: Vec<_> = found
+        .iter()
+        .map(|m| (m.folder.as_str(), m.kinds.retextured))
+        .collect();
+    assert_eq!(counted, [("few", 0), ("most", 2)]);
 }
 
 #[test]
@@ -231,6 +388,7 @@ fn active_ids_resolve_in_order_whatever_their_case() {
         folder: "Royalty".into(),
         about: about::parse(b"<a><packageId>Ludeon.RimWorld.Royalty</packageId></a>"),
         kinds: Kinds::default(),
+        assemblies: Vec::new(),
         code: Code::default(),
         preview: None,
         git: false,
@@ -257,6 +415,23 @@ fn duplicate_id_prefers_local_and_steam_suffix_picks_workshop() {
         })
         .collect();
     assert_eq!(sources, [Source::Local, Source::Workshop]);
+}
+
+#[test]
+fn a_folder_not_named_by_an_id_among_workshop_mods_is_local() {
+    let tmp = tempfile::tempdir().unwrap();
+    for folder in ["100", "my-mod"] {
+        add_mod(tmp.path(), folder, &about(folder, folder, &[]), &[]);
+    }
+    let mods = scan(&[ModRoot {
+        path: tmp.path().to_path_buf(),
+        source: Source::Workshop,
+    }]);
+    let found: Vec<_> = mods.iter().map(|m| (m.folder.as_str(), m.source)).collect();
+    assert_eq!(
+        found,
+        [("my-mod", Source::Local), ("100", Source::Workshop)]
+    );
 }
 
 #[test]
@@ -298,6 +473,64 @@ fn categories_come_from_source_contents_and_dependents() {
     assert_eq!(category("Art"), Category::Textures);
     assert_eq!(category("Tool"), Category::Content);
     assert_eq!(category("Dup (local)"), Category::Content);
+}
+
+#[test]
+fn a_mod_of_only_language_files_is_a_translation_but_a_font_mod_is_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("Mods");
+    add_mod(&local, "base", &about("Test.Base", "Base", &[]), &["Defs"]);
+    add_mod(
+        &local,
+        "translated",
+        &about("Test.Base.ru", "Base Rus", &["Test.Base"]),
+        &[
+            "1.6/Languages/Russian/Keyed",
+            "1.6/Languages/Russian/DefInjected",
+        ],
+    );
+    add_mod(
+        &local,
+        "colours",
+        &about("Test.Colours", "Colours", &["Ludeon.RimWorld"]),
+        &["Languages/Russian/Keyed"],
+    );
+    add_mod(
+        &local,
+        "font",
+        &about("Test.Font", "Font", &[]),
+        &["1.6/Assemblies", "Common/Languages/Russian/Keyed", "Source"],
+    );
+    add_dll(&local, "font/1.6/Assemblies/Font.dll");
+    let data = tmp.path().join("Data");
+    add_mod(
+        &data,
+        "Core",
+        &about("Ludeon.RimWorld", "Core", &[]),
+        &["Defs"],
+    );
+    let roots = [
+        ModRoot {
+            path: data,
+            source: Source::Official,
+        },
+        ModRoot {
+            path: local,
+            source: Source::Local,
+        },
+    ];
+    let library = build(scan(&roots), &[], "1.6");
+    let category = |name: &str| {
+        library
+            .inactive
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap()
+            .category
+    };
+    assert_eq!(category("Base Rus"), Category::Translations);
+    assert_eq!(category("Colours"), Category::Content);
+    assert_eq!(category("Font"), Category::Content);
 }
 
 #[test]
@@ -374,11 +607,15 @@ fn arranging_by_the_ids_of_any_split_gives_the_same_split_back() {
     assert_eq!(all.missing, 1);
     for (m, id) in all.active.iter().zip(&ids) {
         if let Some(i) = m.installed {
-            assert_eq!(library.written_id(i.index()), *id);
+            assert_eq!(
+                library.written_id(i.index(), &library.keys_outside_workshop()),
+                *id
+            );
         }
     }
     let folders: HashSet<ModId> = all.active.iter().filter_map(|m| m.installed).collect();
     assert_eq!(folders.len(), ids.len() - 1);
+    assert_eq!(library.active_ids(&ids), folders);
 }
 
 #[test]
@@ -388,6 +625,7 @@ fn assemblies_are_found_at_the_root_and_one_folder_down() {
         "Assemblies/Main.dll",
         "1.6/Assemblies/Main.dll",
         "1.6/Assemblies/Other.DLL",
+        "1.6/Assemblies/net10.0/Deep.dll",
         "Assemblies/notes.txt",
     ] {
         let path = dir.path().join("mod").join(file);
@@ -404,7 +642,7 @@ fn assemblies_are_found_at_the_root_and_one_folder_down() {
         path: dir.path().to_path_buf(),
         source: Source::Local,
     }];
-    assert_eq!(scan(&roots)[0].assemblies(), ["main", "other"]);
+    assert_eq!(scan(&roots)[0].assemblies, ["deep", "main", "other"]);
 }
 
 #[test]
@@ -449,7 +687,7 @@ fn rows_point_back_at_their_mod_and_requirements_are_named() {
 
 #[test]
 fn loading_without_a_game_says_what_to_set() {
-    let nothing_found = load(&Paths::default()).unwrap_err();
+    let nothing_found = load(&Paths::default(), &CodeKept::default()).unwrap_err();
     assert_eq!(nothing_found.kind(), crate::base::error::Kind::Refused);
     assert!(nothing_found.to_string().contains("RIMSTACK_GAME"));
 }
@@ -467,4 +705,35 @@ fn an_id_from_an_earlier_reading_finds_nothing_in_the_next() {
     let again = after.active[0].installed.unwrap();
     assert_ne!(art, again);
     assert_eq!(after.get(again).unwrap().display_name(), "Art");
+}
+
+#[test]
+fn only_a_git_folder_with_a_head_or_a_pointer_to_one_is_a_checkout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let made = |name: &str| {
+        let root = tmp.path().join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    };
+    let objects_only = made("objects-only");
+    std::fs::create_dir_all(objects_only.join(".git/objects")).unwrap();
+    let clone = made("clone");
+    std::fs::create_dir_all(clone.join(".git")).unwrap();
+    std::fs::write(clone.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let pointed = made("pointed");
+    std::fs::create_dir_all(pointed.join("repository")).unwrap();
+    std::fs::write(pointed.join("repository/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(pointed.join(".git"), "gitdir: repository\n").unwrap();
+    let elsewhere = made("elsewhere");
+    std::fs::write(elsewhere.join(".git"), "gitdir: ../../.git/modules/Mod\n").unwrap();
+    let none = made("none");
+    for (root, checkout) in [
+        (&objects_only, false),
+        (&clone, true),
+        (&pointed, true),
+        (&elsewhere, false),
+        (&none, false),
+    ] {
+        assert_eq!(super::is_checkout(root), checkout, "{}", root.display());
+    }
 }

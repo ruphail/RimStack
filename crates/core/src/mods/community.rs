@@ -186,19 +186,27 @@ pub fn download_works_on(
     game_version: &str,
     to: &Path,
 ) -> Result<std::collections::HashSet<String>, Error> {
-    let agent = crate::base::web::agent(30);
+    let agent = crate::base::web::agent(crate::base::web::ANSWER);
     // No list is published for a game version until someone starts one:
     // that is an empty list, not a failure.
-    let text = match agent.get(works_on_url(game_version)).call() {
-        Ok(mut response) => response
+    let url = works_on_url(game_version);
+    let mut answer = match agent.get(&url).call() {
+        Ok(response) => Some(response),
+        Err(ureq::Error::StatusCode(404)) => None,
+        Err(problem) => return Err(crate::base::web::failed(problem)),
+    };
+    let text = match &mut answer {
+        Some(response) => response
             .body_mut()
             .read_to_string()
             .map_err(crate::base::web::failed)?,
-        Err(ureq::Error::StatusCode(404)) => "<ModIdsToFix></ModIdsToFix>".to_string(),
-        Err(problem) => return Err(crate::base::web::failed(problem)),
+        None => "<ModIdsToFix></ModIdsToFix>".to_string(),
     };
     let parsed = works_on(&text)?;
     crate::base::atomic_file::write(to, &text)?;
+    if let Some(response) = &answer {
+        crate::base::fetched::remember(response, &url, to);
+    }
     Ok(parsed)
 }
 
@@ -223,13 +231,15 @@ pub fn store(text: &str, to: &Path) -> Result<Community, Error> {
 }
 
 pub fn download(to: &Path) -> Result<Community, Error> {
-    let agent = crate::base::web::agent(30);
+    let agent = crate::base::web::agent(crate::base::web::ANSWER);
     let mut response = agent.get(URL).call().map_err(crate::base::web::failed)?;
     let text = response
         .body_mut()
         .read_to_string()
         .map_err(crate::base::web::failed)?;
-    store(&text, to)
+    let parsed = store(&text, to)?;
+    crate::base::fetched::remember(&response, URL, to);
+    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -385,5 +395,6 @@ mod tests {
             community.timestamp
         );
         assert!(community.len() > 100);
+        assert!(crate::base::fetched::still_current(&file_in(dir.path())));
     }
 }

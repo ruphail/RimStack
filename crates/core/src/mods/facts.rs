@@ -1,6 +1,6 @@
 use crate::base::path_text::has_extension;
 use crate::base::walk;
-use crate::mods::infer::{self, Scanned};
+use crate::mods::infer::{self, InFile, Scanned};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ops::ControlFlow;
@@ -58,7 +58,7 @@ fn holds(dir: &Path, wanted: &dyn Fn(&Path) -> bool) -> bool {
 }
 
 fn any_in(folders: &[PathBuf], name: &str, wanted: &dyn Fn(&Path) -> bool) -> bool {
-    let dirs = folders.iter().filter_map(|f| infer::subfolder(f, name));
+    let dirs = folders.iter().filter_map(|f| walk::subfolder(f, name));
     dirs.into_iter().any(|dir| holds(&dir, wanted))
 }
 
@@ -70,10 +70,12 @@ impl Facts {
 
     pub fn read_names(load_folders: Vec<PathBuf>) -> Self {
         let found = infer::scan_xml(&load_folders);
-        let mut patched: Vec<(String, PathBuf)> = found.patched;
+        let mut patched: Vec<InFile> = found.patched;
         patched.sort();
         patched.dedup_by(|a, b| a.0 == b.0);
-        let patched = patched.into_iter().map(|(name, _)| (name, PathBuf::new()));
+        let patched = patched
+            .into_iter()
+            .map(|(name, _)| (name, Path::new("").into()));
         let scanned = Scanned {
             defines: found.defines,
             patched: patched.collect(),
@@ -112,7 +114,7 @@ impl Facts {
     }
 
     pub fn patches_def(&self, def_name: &str) -> bool {
-        let same = |(name, _): &(String, PathBuf)| name.eq_ignore_ascii_case(def_name);
+        let same = |(name, _): &InFile| name.eq_ignore_ascii_case(def_name);
         self.scanned.patched.iter().any(same)
     }
 }
@@ -238,7 +240,7 @@ mod tests {
         assert_eq!(whole.scanned.patched.len(), 2);
         assert_eq!(
             names.scanned.patched,
-            [("Steel".to_string(), PathBuf::new())]
+            [("Steel".to_string(), Path::new("").into())]
         );
         assert!(names.scanned.parents.is_empty() && names.defines("gold"));
         assert!(names.has(Has::Defs) && names.has(Has::Patches));

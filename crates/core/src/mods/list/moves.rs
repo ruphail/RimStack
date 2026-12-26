@@ -2,9 +2,8 @@ use super::GroupedList;
 use crate::mods::library::ModId;
 
 impl GroupedList {
-    /// `to` is the place dropped on, the length for past the end. The mods keep their
-    /// order and land after the mod at `to` when the first of them was above it, before
-    /// it otherwise, as `move_mod` puts one. Whether the order changed.
+    /// The mods keep their order and land before the mod now at `to`, the length for past the
+    /// end. Whether the order changed.
     pub fn move_mods(&mut self, positions: &[usize], to: usize) -> bool {
         let len = self.mods.len();
         let mut taken: Vec<usize> = positions.iter().copied().filter(|&p| p < len).collect();
@@ -15,8 +14,7 @@ impl GroupedList {
         };
         let is_taken = |at: &usize| taken.binary_search(at).is_ok();
         let to = to.min(len);
-        let past_it = first < to && to < len && !is_taken(&to);
-        let at = (0..to).filter(|p| !is_taken(p)).count() + usize::from(past_it);
+        let at = (0..to).filter(|p| !is_taken(p)).count();
         if at == first && last - first + 1 == taken.len() {
             return false;
         }
@@ -53,15 +51,15 @@ mod tests {
     }
 
     #[test]
-    fn mods_moved_down_land_after_the_one_dropped_on_and_up_before_it() {
+    fn mods_moved_land_before_the_place_given_up_or_down() {
         let mut list = installed_sample();
         assert!(list.move_mods(&[1, 0], 4));
         let down = [
             "Royalty",
             "HugsLib",
-            "Dubs Bad Hygiene",
             "Harmony",
             "Core",
+            "Dubs Bad Hygiene",
             "Rimefeller",
         ];
         assert_eq!(names(&list), down);
@@ -104,12 +102,13 @@ mod tests {
     }
 
     #[test]
-    fn one_mod_lands_where_move_mod_puts_it() {
-        for (from, to) in [(0, 3), (4, 1), (2, 5), (5, 0)] {
-            let (mut one, mut many) = (installed_sample(), installed_sample());
-            one.move_mod(from, to);
-            assert!(many.move_mods(&[from], to));
-            assert_eq!(names(&many), names(&one), "{from} to {to}");
+    fn one_mod_lands_before_the_one_that_was_there() {
+        for (from, before) in [(0, 3), (4, 1), (2, 5), (5, 0)] {
+            let mut list = installed_sample();
+            let was: Vec<String> = names(&list).iter().map(|n| n.to_string()).collect();
+            assert!(list.move_mods(&[from], before));
+            let at = names(&list).iter().position(|n| *n == was[from]).unwrap();
+            assert_eq!(names(&list)[at + 1], was[before], "{from} before {before}");
         }
     }
 

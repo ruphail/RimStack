@@ -7,8 +7,6 @@ updates:
       day: monday
     open-pull-requests-limit: 5
     groups:
-      gpui-fast:
-        patterns: ["gpui-fast*", "gpui-pre-scheduler"]
       icu:
         patterns: ["icu_*"]
       minor-and-patch:

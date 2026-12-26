@@ -1,8 +1,9 @@
 use super::Mods;
 use super::edit_tests::opened_with;
 use super::notes::Picking;
+use crate::ui::text_field::TextField;
 use crate::workspace::load_order::Side;
-use gpui::{Entity, HeadlessAppContext};
+use gpui::{Entity, Focusable, HeadlessAppContext};
 use rimstack_core::mods::library::ModId;
 
 fn active_id(mods: &Mods, nth: usize) -> ModId {
@@ -85,62 +86,66 @@ fn tags_and_a_note_typed_are_kept_for_the_mod_they_were_typed_for() {
     });
 }
 
-#[test]
-fn keeping_all_textures_from_the_earlier_mod_sets_the_later_ones_aside() {
-    let (_tmp, mut cx, mods) = opened_with(shared_textures);
-    cx.update(|cx| mods.update(cx, |mods, cx| mods.compare_first(cx)));
-    let view = cx
-        .update(|cx| mods.read(cx).comparing.clone())
-        .expect("a comparison is shown");
-    let comparison = cx.update(|cx| view.read(cx).comparison()).unwrap();
-    assert_eq!((comparison.total, comparison.kept_earlier), (2, 0));
-    cx.update(|cx| mods.update(cx, |mods, cx| mods.keep_all_compared(true, cx)));
-    cx.run_until_parked();
-    let comparison = cx.update(|cx| view.read(cx).comparison()).unwrap();
-    assert_eq!(comparison.kept_earlier, 2);
-    let told = cx.update(|cx| mods.read(cx).compared.clone()).unwrap();
-    assert_eq!(told.kept_earlier, 2, "the details tell what was kept");
-    cx.update(|cx| mods.update(cx, |mods, cx| mods.close_compare(cx)));
-    assert!(cx.update(|cx| mods.read(cx).comparing.is_none()));
-}
-
-#[test]
-fn keys_typed_in_the_filter_of_a_comparison_keep_no_texture() {
-    let (_tmp, mut cx, mods) = opened_with(shared_textures);
-    cx.update(|cx| mods.update(cx, |mods, cx| mods.compare_first(cx)));
-    let view = cx.update(|cx| mods.read(cx).comparing.clone()).unwrap();
+fn typed_then_entered(field: fn(&super::chosen::DetailsView) -> &Entity<TextField>) {
+    let (_tmp, mut cx, mods) = opened_with(|_| {});
+    chosen(&mut cx, &mods, 4);
     let window = cx.update(|cx| cx.windows()[0]);
-    use gpui::Focusable;
     cx.update_window(window, |_, window, cx| {
-        let field = view.read(cx).filter.clone();
-        window.focus(&field.focus_handle(cx), cx);
+        window.draw(cx).clear(cx);
+        let details = mods.read(cx).details_view.clone();
+        details.update(cx, |details, cx| details.edit_notes(true, window, cx));
+        window.draw(cx).clear(cx);
+        let focus = field(details.read(cx)).read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
     })
     .unwrap();
+    for key in ["w", "o", "r", "n", "enter"] {
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        })
+        .unwrap();
+    }
     cx.run_until_parked();
-    cx.update_window(window, |_, window, cx| {
-        window.dispatch_keystroke(gpui::Keystroke::parse("2").unwrap(), cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    let comparison = cx.update(|cx| view.read(cx).comparison()).unwrap();
-    assert_eq!(
-        comparison.yours, 0,
-        "a key typed in the filter chose nothing"
-    );
-    assert_eq!(
-        cx.update(|cx| view.read(cx).filter.read(cx).text().to_string()),
-        "2"
-    );
+    cx.update(|cx| {
+        let mods = mods.read(cx);
+        assert_eq!(mods.details.as_ref().unwrap().tags, "worn");
+        assert!(mods.chosen_reads.notes_saved);
+    });
 }
 
 #[test]
-fn a_comparison_holds_the_watcher_and_ends_when_the_mods_are_read_again() {
-    let (_tmp, mut cx, mods) = opened_with(shared_textures);
-    cx.update(|cx| mods.update(cx, |mods, cx| mods.compare_first(cx)));
-    assert!(cx.update(|cx| mods.read(cx).held(cx)));
-    let app = cx.update(|cx| crate::ui::app(cx));
-    crate::jobs::waiting_here(|| app.rescan());
-    cx.run_until_parked();
-    assert!(cx.update(|cx| mods.read(cx).comparing.is_none()));
-    assert!(!cx.update(|cx| mods.read(cx).held(cx)));
+fn enter_keeps_the_tags_just_typed() {
+    typed_then_entered(|details| &details.tags);
+}
+
+#[test]
+fn enter_keeps_the_group_just_typed() {
+    typed_then_entered(|details| &details.group);
+}
+
+pub(super) fn textures_of_the_game(root: &std::path::Path) {
+    use crate::workspace::textures::game::{pack, packed_square};
+    shared_textures(root);
+    let (wall, other) = (packed_square(4, [9, 9, 9, 255]), packed_square(8, [1; 4]));
+    pack(
+        &root.join("fx/game/Assets.zip"),
+        &[
+            ("Resources/Textures/Things/Wall.psd.dds", &wall),
+            ("Resources/Textures/Things/Shared.png.dds", &other),
+            ("Resources/Textures/Things/Only.png.dds", &other),
+        ],
+    );
+}
+
+pub(super) fn choose_first_replacing(mods: &mut Mods, cx: &mut gpui::Context<Mods>) -> bool {
+    let app = crate::ui::app(cx);
+    let ids: Vec<_> = mods.active.rows.iter().filter_map(|r| r.mod_id).collect();
+    let replaces = |id: &ModId| app.game_textures_replaced(*id) > 0;
+    let found = crate::jobs::waiting_here(|| ids.into_iter().find(replaces));
+    if let Some(id) = found {
+        mods.choose(Side::Active, id, cx);
+    }
+    found.is_some()
 }

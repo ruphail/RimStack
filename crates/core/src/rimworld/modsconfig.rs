@@ -88,7 +88,7 @@ pub fn with_active(text: &str, ids: &[String]) -> Result<String> {
     };
     if parse(&changed)? != wanted {
         return Err(Error::refused(said!(
-            "the new list would not read back the same"
+            "the saved list differed from the original"
         )));
     }
     Ok(changed)
@@ -110,7 +110,7 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
 }
 pub fn changed_outside() -> Error {
     Error::refused(said!(
-        "ModsConfig.xml was changed outside RimStack since it was read"
+        "ModsConfig.xml changed outside RimStack since it was loaded"
     ))
 }
 

@@ -65,7 +65,16 @@ type Stamp = (Written, bool);
 
 /// What the last ask of the store gave: `None` is the cache.
 #[derive(Default)]
-pub struct Chosen(Option<(Stamp, Option<Arc<dyn Browse>>)>);
+pub struct Chosen {
+    chosen: Option<(Stamp, Option<Arc<dyn Browse>>)>,
+    /// When the credential store last failed to answer: not asked again for `VAULT_AGAIN`.
+    pub(in crate::workspace) store_failed: Option<std::time::Instant>,
+}
+
+/// A store that is locked, or asks the user and is not answered, costs `secret::PATIENCE` per
+/// ask: searches meanwhile go through the cache instead of waiting each time.
+pub(in crate::workspace) const VAULT_AGAIN: std::time::Duration =
+    std::time::Duration::from_secs(60);
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -77,11 +86,11 @@ pub struct KeyState {
 }
 
 pub fn refusal() -> Sentence {
-    say!("The Steam key was refused; searching the downloaded database instead")
+    say!("Steam rejected the key. Searching without it.")
 }
 
 pub fn unreachable() -> Sentence {
-    say!("Steam could not be reached; searching the downloaded database instead")
+    say!("Steam unavailable. Searching the local database.")
 }
 
 impl App {
@@ -143,9 +152,7 @@ impl App {
             KeyCheck::Valid => {}
             KeyCheck::Invalid => return Err(say!("Steam refused this key")),
             KeyCheck::Unreachable => {
-                return Err(say!(
-                    "Steam could not be reached to check the key, so it was not kept"
-                ));
+                return Err(say!("Steam unavailable. Key not verified or saved."));
             }
         }
         self.vault.set(key.reveal())?;
@@ -163,7 +170,7 @@ impl App {
 
     fn key_changed(&self) {
         self.watch.forgive();
-        self.keyed.held().0 = None;
+        *self.keyed.held() = Chosen::default();
         *self.browse_details.held() = Default::default();
         self.publish(Changes::KEY | Changes::SOURCE);
     }
@@ -177,23 +184,36 @@ impl App {
             return None;
         }
         let stamp = (self.index_stamp(), self.show_mature());
-        if let Some((was, source)) = &self.keyed.held().0
-            && *was == stamp
         {
-            return source.clone();
+            let keyed = self.keyed.held();
+            if let Some((was, source)) = &keyed.chosen
+                && *was == stamp
+            {
+                return source.clone();
+            }
+            if keyed
+                .store_failed
+                .is_some_and(|at| at.elapsed() < VAULT_AGAIN)
+            {
+                return None;
+            }
         }
-        let source = self.steam_source(stamp.1);
-        self.keyed.held().0 = Some((stamp, source.clone()));
+        let Ok(held) = self.vault.get() else {
+            self.keyed.held().store_failed = Some(std::time::Instant::now());
+            return None;
+        };
+        let source = self.steam_source(held, stamp.1);
+        *self.keyed.held() = Chosen {
+            chosen: Some((stamp, source.clone())),
+            store_failed: None,
+        };
         source
     }
 
-    fn steam_source(&self, show_mature: bool) -> Option<Arc<dyn Browse>> {
-        let held = match self.vault.get().ok()? {
-            Some(held) => held,
-            None => {
-                self.mark_key(false);
-                return None;
-            }
+    fn steam_source(&self, held: Option<String>, show_mature: bool) -> Option<Arc<dyn Browse>> {
+        let Some(held) = held else {
+            self.mark_key(false);
+            return None;
         };
         let key = ApiKey::new(&held)?;
         if self.fixture {

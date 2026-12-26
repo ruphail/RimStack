@@ -123,15 +123,11 @@ impl Mods {
         let at_right = step > 1;
         let wide = theme.sized(280.);
         let said = put(&match step {
-            1 => say!(
-                "The arrows beside it go from one mod with a problem to the next. Its details say what is wrong and offer the fix."
-            ),
+            1 => say!("Use the arrows to switch problems. Open mod details for a fix."),
             2 => say!(
-                "Sort shows the order the mods' rules ask for and what would move. Apply moves the mods; Discard leaves the list as it was."
+                "Sort shows which mods would move. Choose Apply to move them or Discard to keep the current order."
             ),
-            _ => say!(
-                "Nothing reaches the game before Save. Until then every change can be undone or discarded."
-            ),
+            _ => say!("Undo or discard changes any time before you save."),
         });
         let corner = match at_right {
             true => point(below.right() - wide, below.bottom() + px(9.)),
@@ -175,7 +171,7 @@ impl Mods {
                         .child(notch)
                         .child(
                             div()
-                                .spaced_text(theme, theme.body(), 1.25)
+                                .spaced_text(theme, theme.body(), theme::LEADING_TIGHT)
                                 .text_color(c.accent_ink)
                                 .child(said),
                         )

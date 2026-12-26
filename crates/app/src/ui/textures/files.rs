@@ -1,7 +1,7 @@
 use super::Textures;
 use crate::ui::rows::{Scrolling, bar, rows};
 use crate::ui::theme::{self, Theme};
-use crate::ui::widgets::{TextSized, elide_start_in, icon, label, measure, with_alpha};
+use crate::ui::widgets::{TextSized, elide_start_in, icon, label, measure};
 use crate::words::put;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Role,
@@ -13,6 +13,9 @@ use rimstack_core::say_n;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
+
+/// The most of a row the reason a file was left takes.
+const WHY_SHARE: f32 = 0.45;
 
 pub(crate) enum Note {
     Bytes(u64),
@@ -164,7 +167,7 @@ fn draw_line(
     window: &Window,
 ) -> AnyElement {
     let c = &theme.colours;
-    let hover = with_alpha(c.hover, 0.04);
+    let hover = theme.hover_wash();
     let row = div()
         .id(("file-line", at))
         .role(Role::ListItem)
@@ -217,7 +220,7 @@ fn draw_line(
             let why = matches!(item.note, Note::Why(_));
             let said_width = measure(window, theme, &note, theme.small(), FontWeight::NORMAL);
             let note_room = match why {
-                true => (width * 0.45).min(said_width),
+                true => (width * WHY_SHARE).min(said_width),
                 false => said_width,
             };
             let room = width - indent - note_room - theme::GAP_SMALL * 4.;

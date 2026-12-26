@@ -1,4 +1,4 @@
-use super::Settings;
+use super::{Part, Settings};
 use crate::ui::field::Field;
 use crate::ui::theme::{self, Theme};
 use crate::ui::widgets::{Btn, TextSized, elide_middle_in, measure_in};
@@ -13,7 +13,7 @@ use std::rc::Rc;
 pub(super) type Reset = Rc<dyn Fn(&mut Settings, &mut Window, &mut Context<Settings>)>;
 
 pub(super) struct Line {
-    pub part: usize,
+    pub part: Part,
     pub id: &'static str,
     pub title: String,
     pub tip: String,
@@ -23,7 +23,7 @@ pub(super) struct Line {
 }
 
 impl Line {
-    pub fn new(part: usize, id: &'static str, title: String) -> Self {
+    pub fn new(part: Part, id: &'static str, title: String) -> Self {
         Self {
             part,
             id,
@@ -61,10 +61,10 @@ impl Line {
 }
 
 pub(super) enum Row {
-    Group(usize, String),
-    Note(usize, String),
+    Group(Part, String),
+    Note(Part, String),
     Line(Line),
-    Under(usize, AnyElement),
+    Under(Part, AnyElement),
 }
 
 pub(super) fn named(theme: &Theme) -> Pixels {
@@ -123,8 +123,8 @@ impl Settings {
                     div()
                         .id("not-the-default")
                         .flex_none()
-                        .size(gpui::px(6.))
-                        .rounded(gpui::px(3.))
+                        .size(theme.dot())
+                        .rounded_full()
                         .bg(c.moved),
                     crate::words::put(&rimstack_core::say!("Not the default")).into(),
                 ))
@@ -163,7 +163,7 @@ impl Settings {
                         d.child(
                             Btn::new((line.id, 1usize), "")
                                 .icon("undo-2")
-                                .tip(put(&say!("Back to the default")))
+                                .tip(put(&say!("Restore default")))
                                 .on_click(cx.listener(move |settings, _, window, cx| {
                                     reset(settings, window, cx)
                                 })),
@@ -174,7 +174,7 @@ impl Settings {
                 d.child(
                     div()
                         .pl(named(theme) + theme::GAP)
-                        .spaced_text(theme, theme.small(), 1.2)
+                        .spaced_text(theme, theme.small(), theme::LEADING_TIGHT)
                         .text_color(c.ink3)
                         .child(line.tip),
                 )
@@ -217,7 +217,7 @@ impl Settings {
             None => {
                 let how = match (in_use.is_empty(), by_hand.is_some()) {
                     (true, _) => put(&say!("Not found")),
-                    (false, true) => put(&say!("Set by hand")),
+                    (false, true) => put(&say!("Set manually")),
                     (false, false) => put(&say!("Found automatically")),
                 };
                 let said = [how, note]
@@ -263,7 +263,7 @@ impl Settings {
                     .child(said.1),
             );
         Line::new(
-            0,
+            Part::Game,
             ["folder-game", "folder-config", "folder-workshop"][at],
             title,
         )

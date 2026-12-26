@@ -1,5 +1,5 @@
 use super::build::{Builder, op, ser};
-use super::{Assembly, MEMBER_REF, METHOD_DEF, il};
+use super::{Assembly, MEMBER_REF, METHOD_DEF, METHOD_SPEC, il};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,8 @@ fn sound() -> Vec<u8> {
     );
     b.method_with("Helper", 0, &[0x2a]);
     b.user_string("Verse.Pawn");
+    let given = b.blob(&[0x0a, 1, 0x12, (outer << 2) as u8]);
+    b.row(METHOD_SPEC, &[2 << 1, given]);
     b.attribute(
         true,
         after,
@@ -110,7 +112,10 @@ fn a_damaged_assembly_is_refused_or_read_and_never_panics() {
             let _ = assembly.patches();
             let _ = assembly.hand_applied();
             let _ = assembly.looked_up();
+            let _ = assembly.names();
+            let _ = assembly.given_outside();
             let layout = assembly.layout();
+            let _ = assembly.given_types(&layout);
             for at in 0..layout.methods.len() {
                 let _ = assembly.steps(&layout, at);
             }

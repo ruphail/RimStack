@@ -134,7 +134,13 @@ impl Game {
             }
         }
         if noticed.theme {
-            super::retheme(cx);
+            let reading = app.clone();
+            crate::jobs::run(
+                "own colours",
+                cx,
+                move || drop(reading.read_own_theme()),
+                |_, (), cx| super::retheme(cx),
+            );
         }
         if !changes.is_empty() {
             app.publish(changes);
@@ -146,9 +152,8 @@ impl Game {
                 cx,
                 move || speaking.speak(),
                 |_, table, cx| {
-                    crate::words::show_in(crate::words::Words::of(&table));
+                    super::speak(crate::words::Words::of(&table), cx);
                     super::app(cx).publish(Changes::LANGUAGE);
-                    cx.refresh_windows();
                 },
             );
         }

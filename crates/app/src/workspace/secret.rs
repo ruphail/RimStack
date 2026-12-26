@@ -67,11 +67,11 @@ impl Vault for Memory {
 }
 
 fn unavailable() -> Sentence {
-    say!("No credential store is available to keep the key in")
+    say!("No credential store available to save the key")
 }
 
 fn silent() -> Sentence {
-    say!("The credential store did not answer")
+    say!("Credential store unresponsive")
 }
 
 #[cfg(target_os = "linux")]

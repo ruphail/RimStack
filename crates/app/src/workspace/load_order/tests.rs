@@ -1,6 +1,17 @@
 use super::*;
 use crate::workspace::tests::installed;
 
+mod together;
+
+fn keys(order: &LoadOrder, side: Side) -> Vec<String> {
+    order
+        .list(side)
+        .mods()
+        .iter()
+        .map(|m| m.id.clone())
+        .collect()
+}
+
 fn roads_made_for_an_older_game(tmp: &tempfile::TempDir) {
     let about = "<ModMetaData><packageId>Ann.Roads</packageId><name>Ann.Roads</name><supportedVersions><li>1.5</li></supportedVersions></ModMetaData>";
     std::fs::write(tmp.path().join("game/Mods/roads/About/About.xml"), about).unwrap();
@@ -290,6 +301,26 @@ fn a_mod_made_for_another_game_version_is_marked_on_either_side_until_trusted() 
 }
 
 #[test]
+fn the_outdated_flag_leaves_out_the_trusted_and_holds_with_version_warnings_off() {
+    let (tmp, app) = installed();
+    roads_made_for_an_older_game(&tmp);
+    let mut order = LoadOrder::read(&app, true, None);
+    let id = roads(&order, Side::Inactive);
+    let flagged = |order: &LoadOrder| order.list(Side::Inactive).flagged(flag::OUTDATED);
+    assert_eq!(flagged(&order), 1);
+    app.set_version_ok(&[id], true);
+    order.recheck(&app);
+    assert_eq!(flagged(&order), 0);
+    app.set_version_ok(&[id], false);
+    app.version_warnings(2).unwrap();
+    order.recheck(&app);
+    let marked = order.rows(&app, Side::Inactive);
+    assert!(marked.iter().all(|r| !r.outdated), "no warning is shown");
+    assert_eq!(flagged(&order), 1, "yet it is still not made for this game");
+    assert_eq!(order.list(Side::Active).flagged(flag::OUTDATED), 0);
+}
+
+#[test]
 fn saving_writes_the_load_order_and_marks_it_saved() {
     let (tmp, app) = installed();
     let mut order = LoadOrder::read(&app, true, None);
@@ -310,7 +341,8 @@ fn a_list_saved_here_is_never_taken_for_one_written_outside() {
     app.write_list(&saving.file, &saving.written, &saving.expected)
         .unwrap();
     assert_eq!(app.stamps().mods_config, 0);
-    order.saved(&app, saving.list);
+    let activated = app.dated(&saving.list, crate::workspace::now_secs());
+    order.saved(&app, saving.list, activated);
 
     assert_eq!(app.stamps().mods_config, 0);
 }
@@ -338,7 +370,7 @@ fn a_file_written_outside_is_not_saved_over_until_its_list_or_ours_is_kept() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     assert!(app.session().is_dirty());
 
-    order.keep_file(&app, false);
+    order.keep_file(&app, false, app.list_on_disk());
     assert_eq!(app.session().current(), ["ludeon.rimworld", "ann.roads"]);
     order.save(&app).unwrap();
     let written = std::fs::read_to_string(&file).unwrap();
@@ -354,7 +386,7 @@ fn taking_the_list_of_a_file_written_outside_leaves_nothing_to_save() {
 
     assert_ne!(app.stamps().mods_config, 0);
 
-    order.keep_file(&app, true);
+    order.keep_file(&app, true, app.list_on_disk());
 
     assert_eq!(app.session().current(), ["ludeon.rimworld", "other.mod"]);
     assert!(!app.session().is_dirty());
@@ -411,7 +443,8 @@ fn a_sort_of_a_list_in_order_moves_nothing_and_says_so() {
     order.preview_sort(&app);
     assert!(!order.previewing());
     assert!(!order.sort_note.is_empty());
-    assert_eq!(order.sort_count().map(|count| count.moves(&app)), Some(0));
+    let counted = order.sort_count().map(|count| count.count(&app));
+    assert_eq!(counted.map(|counted| order.counted(counted)), Some(0));
 }
 
 fn nothing_found() -> crate::workspace::Conflicts {
@@ -542,151 +575,6 @@ fn a_selection_is_carried_over_a_rescan_by_folder_and_a_mod_gone_leaves_it() {
     assert!(gone.ids.is_empty());
 }
 
-fn with_more_mods(tmp: &tempfile::TempDir) {
-    for (folder, id) in [("hats", "Ann.Hats"), ("bridges", "Ann.Bridges")] {
-        let about = tmp.path().join("game/Mods").join(folder).join("About");
-        std::fs::create_dir_all(&about).unwrap();
-        let xml =
-            format!("<ModMetaData><packageId>{id}</packageId><name>{id}</name></ModMetaData>");
-        std::fs::write(about.join("About.xml"), xml).unwrap();
-    }
-}
-
-fn ids_of(order: &LoadOrder, side: Side, keys: &[&str]) -> Vec<ModId> {
-    let list = order.list(side);
-    let id_of = |key: &&str| list.mods().iter().find(|m| m.id == *key)?.installed;
-    keys.iter().filter_map(id_of).collect()
-}
-
-fn keys(order: &LoadOrder, side: Side) -> Vec<String> {
-    order
-        .list(side)
-        .mods()
-        .iter()
-        .map(|m| m.id.clone())
-        .collect()
-}
-
-#[test]
-fn mods_dropped_in_together_land_side_by_side_where_dropped_in_one_step() {
-    let (tmp, app) = installed();
-    with_more_mods(&tmp);
-    let mut order = LoadOrder::read(&app, true, None);
-    let in_order: Vec<String> = keys(&order, Side::Inactive)
-        .into_iter()
-        .filter(|key| key != "ann.bridges")
-        .collect();
-    let held = ids_of(&order, Side::Inactive, &["ann.roads", "ann.hats"]);
-    order.take_all(&app, Side::Inactive, &held, Some(0));
-    let landed = keys(&order, Side::Active);
-    assert_eq!(
-        (&landed[..2], &landed[2][..]),
-        (&in_order[..], "ludeon.rimworld")
-    );
-    assert!(order.undo(&app));
-    assert_eq!(keys(&order, Side::Active), ["ludeon.rimworld"]);
-}
-
-#[test]
-fn mods_moved_together_inside_a_list_are_one_step() {
-    let (tmp, app) = installed();
-    with_more_mods(&tmp);
-    let mut order = LoadOrder::read(&app, true, None);
-    let all = order
-        .list(Side::Inactive)
-        .mods()
-        .iter()
-        .filter_map(|m| m.installed)
-        .collect::<Vec<_>>();
-    order.take_all(&app, Side::Inactive, &all, Some(1));
-    let before = keys(&order, Side::Active);
-    let last_two = ids_of(&order, Side::Active, &[&before[2], &before[3]]);
-    assert!(order.move_mods(&app, Side::Active, &last_two, 1));
-    let after = keys(&order, Side::Active);
-    assert_eq!(after, [&*before[0], &before[2], &before[3], &before[1]]);
-    assert!(order.undo(&app));
-    assert_eq!(keys(&order, Side::Active), before);
-}
-
-#[test]
-fn the_inverse_of_a_selection_is_the_rest_of_its_list() {
-    let (tmp, app) = installed();
-    with_more_mods(&tmp);
-    let order = LoadOrder::read(&app, true, None);
-    let inactive: Vec<ModId> = order
-        .list(Side::Inactive)
-        .mods()
-        .iter()
-        .filter_map(|m| m.installed)
-        .collect();
-    let roads = roads(&order, Side::Inactive);
-    let rest = order.inverted(Side::Inactive, Side::Inactive, &[roads]);
-    let mut chosen = rest.ids;
-    chosen.sort_unstable();
-    let mut others: Vec<ModId> = inactive.iter().copied().filter(|id| *id != roads).collect();
-    others.sort_unstable();
-    assert_eq!((chosen, rest.active), (others, false));
-    let core = ids_of(&order, Side::Active, &["ludeon.rimworld"]);
-    let whole = order.inverted(Side::Inactive, Side::Active, &core);
-    assert_eq!(whole.ids.len(), inactive.len());
-    assert!(
-        order
-            .inverted(Side::Active, Side::Active, &core)
-            .ids
-            .is_empty()
-    );
-}
-
-#[test]
-fn a_drag_takes_the_selection_along_only_when_it_starts_on_part_of_it() {
-    let (_tmp, app) = installed();
-    let order = LoadOrder::read(&app, true, None);
-    let roads = roads(&order, Side::Inactive);
-    let core = ids_of(&order, Side::Active, &["ludeon.rimworld"])[0];
-    let both = Holding::of(Some(roads), "Ann.Roads", &[core, roads]);
-    assert_eq!(both.ids, [core, roads]);
-    assert_eq!(both.name.to_string(), "2 mods");
-    let alone = Holding::of(Some(roads), "Ann.Roads", &[core]);
-    assert_eq!(
-        (alone.ids, alone.name.to_string()),
-        (vec![roads], "Ann.Roads".to_string())
-    );
-    assert!(Holding::of(None, "Gone", &[core, roads]).ids.is_empty());
-}
-
-#[cfg(unix)]
-#[test]
-fn mods_activated_together_each_load_after_what_they_follow() {
-    let (_tmp, app) = crate::ui::made_up::made_up();
-    let mut order = LoadOrder::read(&app, true, None);
-    let id_of = |order: &LoadOrder, side: Side, package: &str| {
-        let mods = order.list(side).mods();
-        mods.iter()
-            .find(|m| m.id == package)
-            .and_then(|m| m.installed)
-    };
-    let inactive: Vec<ModId> = order
-        .list(Side::Inactive)
-        .mods()
-        .iter()
-        .filter_map(|m| m.installed)
-        .collect();
-    assert!(id_of(&order, Side::Inactive, "fixture.mod042").is_some());
-    order.take_all(&app, Side::Inactive, &inactive, None);
-    let place = |package: &str| {
-        let id = id_of(&order, Side::Active, package).unwrap();
-        order.list(Side::Active).position_of(id).unwrap()
-    };
-    for n in (42..=98).step_by(7) {
-        let (then, first) = (
-            format!("fixture.mod{n:03}"),
-            format!("fixture.mod{:03}", n - 1),
-        );
-        assert!(place(&then) > place(&first), "{then} loads after {first}");
-    }
-    assert!(order.list(Side::Inactive).mods().is_empty());
-}
-
 #[cfg(unix)]
 #[test]
 fn a_packs_change_is_one_step_that_moves_no_mod_it_does_not_name() {
@@ -793,6 +681,59 @@ fn times_the_mods_tab_on_this_machines_install() {
     time("set_filter a", &mut || order.set_filter("a"));
     time("set_filter ''", &mut || order.set_filter(""));
     time("sync", &mut || order.sync(&app));
+    let read_files = |what: &str, order: &LoadOrder| {
+        let members = order.files_to_read(&app).unwrap_or_default();
+        let started = std::time::Instant::now();
+        app.read_active_files(members);
+        eprintln!("{what}: {:?}", started.elapsed());
+    };
+    read_files("files read, first", &order);
+    let added: Vec<ModId> = order
+        .rows(&app, Side::Inactive)
+        .iter()
+        .filter(|r| !r.is_header)
+        .filter_map(|r| r.mod_id)
+        .take(5)
+        .collect();
+    order.take_all(&app, Side::Inactive, &added, None);
+    read_files("files read, 5 mods added", &order);
+    time("sort count", &mut || {
+        let counted = order.sort_count().map(|count| count.count(&app));
+        let _ = counted.map(|counted| order.counted(counted));
+    });
+    let preview = |what: &str, order: &mut LoadOrder| {
+        let started = std::time::Instant::now();
+        order.preview_sort(&app);
+        eprintln!("{what}: {:?}", started.elapsed());
+        order.drop_sort(&app);
+    };
+    preview("sort preview after the count", &mut order);
+    preview("sort preview again", &mut order);
+    time("rescan", &mut || app.rescan());
+}
+
+#[test]
+fn tag_headings_can_be_hidden_and_the_tags_stay() {
+    let (_tmp, app) = installed();
+    let mut order = LoadOrder::read(&app, true, None);
+    let id = roads(&order, Side::Inactive);
+    app.set_note(id, "Travel, keep", "");
+    order.sync(&app);
+    let headings = |order: &LoadOrder| {
+        let rows = order.rows(&app, Side::Inactive);
+        rows.iter().filter(|row| row.is_sub).count()
+    };
+    assert_eq!(headings(&order), 1);
+    let read = LoadOrder::settings_read(&app);
+    app.keep_setting("tagHeadings", "off").unwrap();
+    assert_ne!(LoadOrder::settings_read(&app), read);
+    order.sync(&app);
+    assert_eq!(headings(&order), 0);
+    let roads = &order.list(Side::Inactive).mods()[0];
+    assert_eq!(roads.tags, ["Travel", "keep"]);
+    let category = roads.category;
+    assert_eq!(order.list(Side::Inactive).subs(category), ["Travel"]);
+    assert_eq!(order.details(&app, id).sub, "Travel");
 }
 
 #[test]
@@ -807,8 +748,56 @@ fn only_the_settings_the_lists_read_count_as_read() {
     let before = LoadOrder::settings_read(&app);
     app.keep_setting("autoUpdates", "on").unwrap();
     assert_eq!(LoadOrder::settings_read(&app), before);
+    app.keep_setting("replacementsIgnored", "111").unwrap();
+    assert_ne!(LoadOrder::settings_read(&app), before);
+    app.keep_setting("replacementsIgnored", "").unwrap();
+    assert_eq!(LoadOrder::settings_read(&app), before);
     let dimmed = app.settings().switch(Switch::DimLeftOut);
     app.keep_setting("dimLeftOut", if dimmed { "off" } else { "on" })
         .unwrap();
     assert_ne!(LoadOrder::settings_read(&app), before);
+}
+
+#[test]
+fn a_mod_the_games_list_has_twice_is_read_once_and_saved_once() {
+    let (tmp, app) = installed();
+    let file = tmp.path().join("config/Config/ModsConfig.xml");
+    let twice = "<ModsConfigData><activeMods><li>ludeon.rimworld</li><li>ann.roads</li><li>ann.roads</li></activeMods></ModsConfigData>";
+    std::fs::write(&file, twice).unwrap();
+    app.rescan();
+    let mut order = LoadOrder::read(&app, true, None);
+    assert_eq!(keys(&order, Side::Active), ["ludeon.rimworld", "ann.roads"]);
+    assert!(order.inactive.mods().is_empty());
+    assert!(order.troubles().iter().all(Vec::is_empty));
+    assert!(app.session().is_dirty());
+    order.save(&app).unwrap();
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(written.matches("ann.roads").count(), 1);
+    assert!(!app.session().is_dirty());
+}
+
+#[test]
+fn a_second_mod_of_an_active_package_id_stays_inactive() {
+    let (tmp, app) = installed();
+    let about = tmp.path().join("game/Mods/roads-again/About");
+    std::fs::create_dir_all(&about).unwrap();
+    let xml = "<ModMetaData><packageId>ann.roads</packageId><name>Roads again</name></ModMetaData>";
+    std::fs::write(about.join("About.xml"), xml).unwrap();
+    app.rescan();
+    let mut order = LoadOrder::read(&app, true, None);
+    let ids: Vec<ModId> = order
+        .inactive
+        .mods()
+        .iter()
+        .filter_map(|m| m.installed)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(order.kept_out(&ids).is_empty());
+    order.take_all(&app, Side::Inactive, &ids, None);
+    assert_eq!(app.session().current(), ["ludeon.rimworld", "ann.roads"]);
+    let left = order.inactive.mods()[0].installed.unwrap();
+    assert_eq!(order.kept_out(&[left]).len(), 1);
+    order.take(&app, Side::Inactive, 0, None);
+    assert_eq!(app.session().current(), ["ludeon.rimworld", "ann.roads"]);
+    assert_eq!(order.inactive.mods().len(), 1);
 }

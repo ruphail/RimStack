@@ -191,6 +191,8 @@ jobs:
 
   release-flatpak:
     needs: [flatpak, release]
+    # Said in full: otherwise a system left out, or failed, would skip this too.
+    if: ${{ !cancelled() && needs.flatpak.result == 'success' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

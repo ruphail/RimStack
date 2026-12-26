@@ -24,8 +24,8 @@ const READS: Changes = Changes::SETTINGS
     .or(Changes::LANGUAGE)
     .or(Changes::FOLDERS);
 
-/// Asked of the window: the setup ends, the community data fetched and RimSort's rules read
-/// when asked.
+/// Asked of the window: the setup ends, the community data fetched and RimSort's rules and
+/// tags read when asked.
 pub struct Started {
     pub with_data: bool,
     pub with_rimsort: bool,
@@ -108,7 +108,7 @@ impl FirstRun {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         let with_data = self.databases.iter().any(|d| d.on);
-        let with_rimsort = self.with_rimsort && self.report.rimsort_rules;
+        let with_rimsort = self.with_rimsort && self.report.rimsort;
         cx.emit(Started {
             with_data,
             with_rimsort,
@@ -117,7 +117,7 @@ impl FirstRun {
 
     fn steps() -> [Sentence; STEPS] {
         [
-            say!("Found"),
+            say!("Game setup"),
             say!("Community data"),
             say!("Sorting"),
             say!("Appearance"),
@@ -188,11 +188,11 @@ impl Render for FirstRun {
                 }))
         });
         let meanings = [
-            say!("Found automatically; changeable in Settings"),
-            say!("Fetched from GitHub on Start, and again only on request"),
-            say!("What Sort follows besides each mod's own rules"),
-            say!("Changeable in Settings at any time"),
-            say!("Nothing is written to the game before Save"),
+            say!("Check the detected folders. You can change them in Settings."),
+            say!("Start downloads the selected data from GitHub. Refresh it later in Settings."),
+            say!("Choose which rules to use when sorting."),
+            say!("Change these options later in Settings."),
+            say!("Changes only take effect when you click Save."),
         ];
         let last = self.step == STEPS - 1;
         let buttons =

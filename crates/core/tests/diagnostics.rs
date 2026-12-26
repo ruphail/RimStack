@@ -22,7 +22,8 @@ fn notes_problems_and_a_panic_on_another_thread_are_all_in_the_file() {
     .join();
     assert!(crashed.is_err());
 
-    let kept = std::fs::read_to_string(&file).unwrap();
+    // Paths in the backtrace separate with the running system's slash.
+    let kept = std::fs::read_to_string(&file).unwrap().replace('\\', "/");
     let lines: Vec<&str> = kept.lines().collect();
     assert!(lines[0].ends_with("Z note scan_ms=12"), "{kept}");
     assert!(lines[1].ends_with("Z problem notes.json: denied"), "{kept}");

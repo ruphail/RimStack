@@ -40,6 +40,11 @@ impl Section {
     pub fn after(self) -> Self {
         Self::at(self.index() + 1)
     }
+
+    /// Ctrl and this number show it.
+    pub fn key_number(self) -> usize {
+        self.index() + 1
+    }
 }
 
 /// What a section hears while it is hidden is kept, and told once it is shown again: a hidden

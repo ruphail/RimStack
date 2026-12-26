@@ -7,6 +7,8 @@ pub const NEVER: u16 = u16::MAX;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Graph {
     next: Vec<Vec<u32>>,
+    /// Each method with a field it reads, by the field's row.
+    pub reads: Vec<(usize, usize)>,
 }
 
 type Named<'a> = HashMap<(usize, &'a str, &'a [u8]), usize>;
@@ -49,7 +51,7 @@ impl Graph {
                 }
             }
         }
-        for (from, field) in reads {
+        for &(from, field) in &reads {
             for to in kept.get(&field).into_iter().flatten() {
                 if !next[from].contains(to) {
                     next[from].push(*to);
@@ -103,7 +105,7 @@ impl Graph {
                 }
             }
         }
-        Self { next }
+        Self { next, reads }
     }
 
     /// `NEVER` where no root leads.

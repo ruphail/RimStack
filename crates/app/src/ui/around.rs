@@ -21,6 +21,8 @@ pub struct Around {
     pub downloads_work: Vec<String>,
     pub community_busy: bool,
     pub textures_work: Option<String>,
+    /// The pixel under the pointer on the textures compared, and its colour.
+    pub pixel: Option<String>,
 }
 
 struct Held(Entity<Around>);

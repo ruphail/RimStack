@@ -21,7 +21,7 @@ pub struct Saves {
     busy: bool,
     stale: bool,
     reading: Lane,
-    /// With the RimSaves mod, the folder shown; empty for every one.
+    /// With a mod that keeps saves in folders, the one shown; empty for every one.
     folder: String,
     filter: Entity<TextField>,
     filter_text: String,

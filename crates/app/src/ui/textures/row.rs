@@ -2,7 +2,7 @@ use super::screen::Columns;
 use super::{Textures, megabytes};
 use crate::ui::button::{Btn, Chip};
 use crate::ui::theme::{self, Theme};
-use crate::ui::widgets::{TextSized, label, with_alpha};
+use crate::ui::widgets::{TextSized, label};
 use crate::words::{count, put};
 use gpui::{
     AnyElement, InteractiveElement, IntoElement, ParentElement, Pixels, Role,
@@ -61,7 +61,7 @@ pub(super) fn texture_row(
             + theme::GAP
     });
     let id = row.id;
-    let hover = with_alpha(c.hover, 0.04);
+    let hover = theme.hover_wash();
     let offers = converts && row.not_converted + row.out_of_date > 0 && !row.skipped;
     let (pick, convert) = (me.clone(), me);
     let right = |text: String, colour, size, width: Pixels| {

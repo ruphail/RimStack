@@ -24,14 +24,15 @@ pub enum Kind {
 impl Kind {
     pub fn strength(self) -> u8 {
         match self {
-            // A hint from files gives way to everything, even "at the bottom".
-            Kind::Inferred | Kind::Hint => 0,
-            Kind::CommunityBottom => 1,
-            Kind::Requires => 2,
-            Kind::LoadAfter | Kind::LoadBefore => 3,
-            Kind::ForceLoadAfter | Kind::ForceLoadBefore => 4,
-            Kind::CommunityAfter | Kind::CommunityBefore => 5,
-            Kind::Yours => 6,
+            // What is found in files gives way to everything said, even "at the bottom".
+            Kind::Hint => 0,
+            Kind::Inferred => 1,
+            Kind::CommunityBottom => 2,
+            Kind::Requires => 3,
+            Kind::LoadAfter | Kind::LoadBefore => 4,
+            Kind::ForceLoadAfter | Kind::ForceLoadBefore => 5,
+            Kind::CommunityAfter | Kind::CommunityBefore => 6,
+            Kind::Yours => 7,
         }
     }
 }
@@ -56,6 +57,14 @@ impl Rule {
             | Kind::Inferred
             | Kind::Hint => None,
         }
+    }
+
+    /// Whether it is said of the mod that loads first, not of the one that follows.
+    pub fn asked_by_first(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::LoadBefore | Kind::ForceLoadBefore | Kind::CommunityBefore
+        )
     }
 
     pub fn broken(&self) -> bool {

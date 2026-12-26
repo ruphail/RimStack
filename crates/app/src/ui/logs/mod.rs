@@ -19,6 +19,18 @@ pub enum View {
     Log,
 }
 
+impl View {
+    const ALL: [Self; 3] = [Self::Errors, Self::Mods, Self::Log];
+
+    pub fn at(at: usize) -> Self {
+        Self::ALL[at.min(Self::ALL.len() - 1)]
+    }
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
 const READS: Changes = Changes::LOAD_ORDER
     .or(Changes::LIBRARY)
     .or(Changes::LOGS)
@@ -98,7 +110,7 @@ impl Logs {
             previous: false,
             kept: None,
             recorded: None,
-            view: [View::Errors, View::Mods, View::Log][view.min(2)],
+            view: View::at(view),
             selected: 0,
             culprit: 0,
             marked: 0,
@@ -135,8 +147,8 @@ impl Logs {
         logs
     }
 
-    pub fn show_view(&mut self, view: usize, cx: &mut Context<Self>) {
-        self.view = [View::Errors, View::Mods, View::Log][view.min(2)];
+    pub fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
         cx.notify();
     }
 
@@ -222,7 +234,7 @@ impl Logs {
             .text
             .iter()
             .enumerate()
-            .filter(|(_, text)| filter.is_empty() || text.to_lowercase().contains(filter))
+            .filter(|(_, text)| filter.is_empty() || holds_folded(text, filter))
             .map(|(at, _)| at);
         self.lines = Rc::new(kept.collect());
         self.log_tops = None;
@@ -319,4 +331,18 @@ impl crate::ui::section::Shown for Logs {
             self.heard(missed, cx);
         }
     }
+}
+
+/// `text` holds `folded`, already lower case, in any case; without a copy of each line while
+/// `folded` is ASCII.
+fn holds_folded(text: &str, folded: &str) -> bool {
+    if !folded.is_ascii() {
+        return text.to_lowercase().contains(folded);
+    }
+    let wanted = folded.as_bytes();
+    wanted.is_empty()
+        || text
+            .as_bytes()
+            .windows(wanted.len())
+            .any(|window| window.eq_ignore_ascii_case(wanted))
 }

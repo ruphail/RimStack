@@ -1,17 +1,24 @@
 use super::App;
+use super::logs::day;
+use rayon::prelude::*;
+use rimstack_core::base::error::Kind;
+use rimstack_core::base::locks::Held;
 use rimstack_core::kept::launches;
+use rimstack_core::kept::settings::Switch;
+use rimstack_core::kept::updates;
 use rimstack_core::mods::library::ModId;
-use rimstack_core::sources::changes::{self, AtLaunch, Note};
+use rimstack_core::sources::changes::{self, Asked, AtLaunch, ChangeNotes, Note};
 use rimstack_core::sources::downloads::{self, Changed};
+use rimstack_core::sources::git::{self, History};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub const MOST_NOTES: usize = 4;
+const MOST_COMMITS: usize = 12;
 
 pub const MOST_ASKED: usize = 40;
-
-pub type ChangeNotes = BTreeMap<String, Vec<Note>>;
 
 #[derive(Default)]
 pub struct SinceLaunch {
@@ -57,14 +64,6 @@ pub struct SinceShown<'a> {
     pub workshop: usize,
 }
 
-fn day(seconds: u64) -> String {
-    use chrono::TimeZone;
-    let at = i64::try_from(seconds)
-        .ok()
-        .and_then(|s| chrono::Local.timestamp_opt(s, 0).single());
-    at.map_or(String::new(), |at| at.format("%Y-%m-%d").to_string())
-}
-
 /// Newest first; active before inactive within a day.
 pub fn since_shown<'a>(
     since: &'a SinceLaunch,
@@ -98,7 +97,12 @@ pub fn since_shown<'a>(
             row,
             said: match row.git {
                 true => &row.notes,
-                false => notes.get(&row.id).map_or(&[][..], Vec::as_slice),
+                false => notes
+                    .get(&row.id)
+                    .filter(|asked| asked.at >= row.now.unwrap_or(0))
+                    .map_or(&[][..], |asked| {
+                        changes::worth_showing(&asked.notes, row.was)
+                    }),
             },
             opens_day: at == 0 || rows[at - 1].1 != *on,
             day_count: per_day[on.as_str()],
@@ -114,12 +118,51 @@ pub fn since_shown<'a>(
     }
 }
 
-pub fn notes_asked(since: &SinceLaunch) -> Vec<(String, u64)> {
-    let workshop = since.items.iter().filter(|row| !row.git);
-    workshop.map(|row| (row.id.clone(), row.was)).collect()
+/// The ids of the Workshop mods whose notes are still to be fetched, active mods first.
+pub fn notes_wanted(since: &SinceLaunch, known: &ChangeNotes) -> Vec<String> {
+    let knows = |row: &Changed| {
+        let asked = known.get(&row.id);
+        asked.is_some_and(|asked| asked.knows(row.now.unwrap_or(0)))
+    };
+    let mut rows: Vec<&Changed> = since
+        .items
+        .iter()
+        .filter(|row| !row.git && !knows(row))
+        .collect();
+    rows.sort_by_key(|row| !row.active);
+    rows.into_iter().map(|row| row.id.clone()).collect()
 }
 
 impl App {
+    fn change_notes_file(&self) -> PathBuf {
+        self.data_dir().join("change-notes.json.gz")
+    }
+
+    /// Read from its file once: a slow wait the first time.
+    pub fn fetched_notes(&self) -> Arc<ChangeNotes> {
+        let read = || {
+            rimstack_core::base::waits::slow("the change notes fetched");
+            Arc::new(changes::read_notes(&self.change_notes_file()))
+        };
+        self.fetched_notes.held().get_or_insert_with(read).clone()
+    }
+
+    pub fn keep_fetched_notes(&self, id: String, asked: Asked) {
+        self.fetched_notes();
+        let mut held = self.fetched_notes.held();
+        let Some(notes) = held.as_mut() else {
+            return;
+        };
+        Arc::make_mut(notes).insert(id, asked);
+        super::write_behind(
+            &self.fetched_notes_writes,
+            &self.unwritten,
+            self.change_notes_file(),
+            notes.clone(),
+            |notes, file| changes::write_notes(notes, file),
+        );
+    }
+
     fn at_launch_file(&self) -> PathBuf {
         self.data_dir().join("at-launch.json")
     }
@@ -149,21 +192,25 @@ impl App {
         };
         let active = self.active_now(library);
         let mut rows = downloads::changed(&downloads::items(library, &active), &updated, now);
-        for (mod_id, m) in library.ids().filter(|(_, m)| m.git) {
+        let git_for_workshop = self.settings().switch(Switch::GitForWorkshop);
+        let checkouts: Vec<_> = library
+            .ids()
+            .filter(|(_, m)| updates::asks_git(m.source, m.git, git_for_workshop))
+            .collect();
+        rows.par_extend(checkouts.par_iter().filter_map(|&(mod_id, m)| {
             let commits = changes::git_notes(&m.path, time);
-            if let Some(newest) = commits.first() {
-                rows.push(Changed {
-                    git: true,
-                    id: m.path.to_string_lossy().into_owned(),
-                    mod_id,
-                    name: m.display_name().to_string(),
-                    active: active.contains(&mod_id),
-                    was: time,
-                    now: Some(newest.time),
-                    notes: commits.into_iter().take(MOST_NOTES).collect(),
-                });
-            }
-        }
+            let newest = commits.first()?.time;
+            Some(Changed {
+                git: true,
+                id: m.path.to_string_lossy().into_owned(),
+                mod_id,
+                name: m.display_name().to_string(),
+                active: active.contains(&mod_id),
+                was: time,
+                now: Some(newest),
+                notes: commits.into_iter().take(MOST_NOTES).collect(),
+            })
+        }));
         SinceLaunch {
             time,
             items: downloads::newest_first(rows),
@@ -174,19 +221,20 @@ impl App {
     pub fn repository_of(&self, id: ModId) -> String {
         let loaded = self.library();
         let found = loaded.as_ref().as_ref().ok().and_then(|(l, _)| l.get(id));
-        found
-            .and_then(|m| rimstack_core::sources::git::page(&m.path))
-            .unwrap_or_default()
+        found.and_then(|m| git::page(&m.path)).unwrap_or_default()
     }
 
-    pub fn commits_of(&self, id: ModId) -> Vec<Note> {
+    pub fn commits_of(&self, id: ModId) -> History {
         let loaded = self.library();
         let Some(m) = loaded.as_ref().as_ref().ok().and_then(|(l, _)| l.get(id)) else {
-            return Vec::new();
+            return History::default();
         };
-        let mut commits = changes::git_notes(&m.path, 0);
-        commits.truncate(MOST_NOTES);
-        commits
+        git::history(&m.path, MOST_COMMITS).unwrap_or_else(|problem| {
+            if problem.kind() != Kind::Refused {
+                rimstack_core::problem!("{}: {problem}", m.path.display());
+            }
+            History::default()
+        })
     }
 }
 
@@ -230,22 +278,50 @@ mod tests {
         let mut notes = ChangeNotes::new();
         notes.insert(
             "on".into(),
-            vec![Note {
-                time: 5,
-                text: "fixed".into(),
-            }],
+            Asked {
+                at: noon,
+                notes: vec![Note {
+                    time: 5,
+                    text: "fixed".into(),
+                }],
+            },
         );
+        let old = notes["on"].clone();
+        notes.insert("off".into(), old);
         let shown = since_shown(&since, Only::All, &notes);
         let order: Vec<&str> = shown.rows.iter().map(|r| r.row.id.as_str()).collect();
         assert_eq!(order, ["on", "off", "old"]);
         assert!(shown.rows[0].opens_day && !shown.rows[1].opens_day && shown.rows[2].opens_day);
         assert_eq!((shown.rows[0].day_count, shown.rows[2].day_count), (2, 1));
         assert_eq!(shown.rows[0].said.len(), 1);
+        assert!(shown.rows[1].said.is_empty(), "read before its update");
         assert!(shown.rows[0].same_day);
         assert_eq!((shown.count, shown.active, shown.workshop), (3, 2, 3));
         let off = since_shown(&since, Only::Inactive, &notes);
         assert_eq!(off.rows.len(), 1);
-        assert_eq!(notes_asked(&since).len(), 3);
+        assert_eq!(notes_wanted(&since, &notes), ["old", "off"]);
+        assert_eq!(
+            notes_wanted(&since, &ChangeNotes::new()),
+            ["old", "on", "off"]
+        );
+    }
+
+    #[test]
+    fn fetched_notes_are_there_the_next_time_rimstack_starts() {
+        let (tmp, app) = crate::workspace::tests::installed();
+        let asked = Asked {
+            at: 9,
+            notes: vec![Note {
+                time: 5,
+                text: "fixed".into(),
+            }],
+        };
+        app.keep_fetched_notes("7".into(), asked.clone());
+        assert_eq!(app.fetched_notes()["7"], asked);
+        app.settle_writes();
+        let file = app.change_notes_file();
+        assert!(file.starts_with(tmp.path()));
+        assert_eq!(changes::read_notes(&file)["7"], asked);
     }
 
     #[test]

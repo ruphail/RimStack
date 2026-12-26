@@ -74,7 +74,10 @@ fn a_search_shows_the_settings_it_names_from_every_part_and_the_arrows_go_from_p
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("down down up");
-    assert_eq!(settings.read_with(cx, |s, _| s.part), 1);
+    assert_eq!(
+        settings.read_with(cx, |s, _| s.part),
+        super::Part::Appearance
+    );
 }
 
 #[gpui::test]

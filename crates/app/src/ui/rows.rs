@@ -28,9 +28,14 @@ pub struct Scroll {
     pub held: Option<Pixels>,
     hovered: bool,
     reduce_motion: bool,
-    /// A row to bring into view once the list knows its height: its top and bottom, and
-    /// whether to put it in the middle rather than just inside.
-    asked: Option<(Pixels, Pixels, bool)>,
+    asked: Option<Asked>,
+}
+
+/// Where to scroll once the list knows its height: to a row, by its top and bottom, or a place.
+enum Asked {
+    Centre(Pixels, Pixels),
+    Contain(Pixels, Pixels),
+    RestAt(Pixels),
 }
 
 pub type Scrolling = Rc<RefCell<Scroll>>;
@@ -99,27 +104,51 @@ impl Scroll {
         (self.total, self.shown) = (total, shown);
         self.top = self.top.clamp(px(0.), self.most());
         self.goal = self.goal.clamp(px(0.), self.most());
-        if let Some((top, bottom, middle)) = self.asked.take() {
-            let to = match middle {
-                true => top - (shown - (bottom - top)) / 2.,
-                false if top < self.top => top,
-                false if bottom > self.top + shown => bottom - shown,
-                false => return,
+        if let Some(asked) = self.asked.take() {
+            let to = match asked {
+                Asked::Centre(top, bottom) => top - (shown - (bottom - top)) / 2.,
+                Asked::Contain(top, _) if top < self.top => top,
+                Asked::Contain(_, bottom) if bottom > self.top + shown => bottom - shown,
+                Asked::Contain(..) => return,
+                Asked::RestAt(top) => top,
             };
             self.set_top(to);
         }
     }
 
     pub fn centre(&mut self, top: Pixels, bottom: Pixels) {
-        self.asked = Some((top, bottom, true));
+        self.asked = Some(Asked::Centre(top, bottom));
     }
 
     pub fn contain(&mut self, top: Pixels, bottom: Pixels) {
-        self.asked = Some((top, bottom, false));
+        self.asked = Some(Asked::Contain(top, bottom));
+    }
+
+    pub fn rest_at(&mut self, top: Pixels) {
+        self.asked = Some(Asked::RestAt(top));
+    }
+
+    /// The rows placed anew: where the list is, is going and was asked to go, `moved` there.
+    pub(crate) fn remap(&mut self, moved: impl Fn(Pixels) -> Pixels) {
+        self.top = moved(self.top);
+        self.goal = moved(self.goal);
+        self.asked = self.asked.take().map(|asked| match asked {
+            Asked::Centre(top, bottom) => Asked::Centre(moved(top), moved(bottom)),
+            Asked::Contain(top, bottom) => Asked::Contain(moved(top), moved(bottom)),
+            Asked::RestAt(top) => Asked::RestAt(moved(top)),
+        });
     }
 }
 
+/// `at` among rows placed at `old`, the same rows now at `new`: as far into the same row.
+fn moved(old: &[Pixels], new: &[Pixels], at: Pixels) -> Pixels {
+    let row = old.partition_point(|top| *top <= at).saturating_sub(1);
+    let row = row.min(new.len() - 2);
+    new[row] + (at - old[row]).min(new[row + 1] - new[row])
+}
+
 type Draw = Box<dyn Fn(Range<usize>, Pixels, &mut Window, &mut Cx) -> Vec<AnyElement>>;
+type Refit = Box<dyn Fn(Pixels, &mut Window, &mut Cx) -> Option<Rc<[Pixels]>>>;
 
 /// `tops` holds each row's top and, last, the whole height.
 pub fn rows(
@@ -137,6 +166,7 @@ pub fn rows(
         line,
         view,
         draw: Box::new(draw),
+        refit: None,
     }
 }
 
@@ -147,12 +177,17 @@ pub struct Rows {
     line: Pixels,
     view: EntityId,
     draw: Draw,
+    refit: Option<Refit>,
 }
 
-impl IntoElement for Rows {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
+impl Rows {
+    /// Rows whose heights follow their width: `refit` is given it before they are placed, and
+    /// gives their tops anew when they change.
+    pub fn refit(
+        mut self,
+        refit: impl Fn(Pixels, &mut Window, &mut Cx) -> Option<Rc<[Pixels]>> + 'static,
+    ) -> Self {
+        self.refit = Some(Box::new(refit));
         self
     }
 }
@@ -195,6 +230,14 @@ impl Element for Rows {
         window: &mut Window,
         cx: &mut Cx,
     ) -> (Vec<AnyElement>, Hitbox) {
+        let refitted = self.refit.as_ref();
+        if let Some(tops) = refitted.and_then(|refit| refit(bounds.size.width, window, cx)) {
+            if tops.len() == self.tops.len() && tops.len() > 1 {
+                let (old, new) = (self.tops.clone(), tops.clone());
+                self.scroll.borrow_mut().remap(|at| moved(&old, &new, at));
+            }
+            self.tops = tops;
+        }
         let total = self.tops.last().copied().unwrap_or_default();
         let gliding = {
             let mut scroll = self.scroll.borrow_mut();

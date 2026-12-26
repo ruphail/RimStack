@@ -32,8 +32,9 @@ jobs:
         with:
           shared-key: fork-tests-program
           cache-on-failure: true
-      # Left out: in that window two labels touch with the fonts of this machine.
-      - run: cargo test --release -p rimstack-app --no-fail-fast -- --skip a_texture_comparison_fits
+      # The layout checks are measured in the font most Linux desktops have.
+      - run: sudo apt-get install -y -q --no-install-recommends fonts-noto-core
+      - run: cargo test --release -p rimstack-app --no-fail-fast
 
   core:
     name: the core
@@ -42,33 +43,13 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-          # These make up a Linux install, write paths with "/" or open a folder as a file:
-          # they never held on Windows.
+          # GitHub's Windows names its temporary folder in the short form, which two of these
+          # compare with the long one; and it follows the link the third says it does not.
           - os: windows-latest
             skip: >-
-              --skip a_file_symlink_to_a_folder_is_passed
-              --skip a_change_in_a_subfolder_changes_the_stamp
-              --skip an_icon_newer_than_its_theme_s_folder
-              --skip the_entry_points_at_the_program
-              --skip a_record_is_given_back_while_the_stamp_holds
-              --skip a_file_list_is_reused_until_a_folder_inside_changes
-              --skip binary_and_large_files_are_skipped
-              --skip typed_file_types_choose_the_files
-              --skip xml_only_leaves_out_named_folders
-              --skip a_mod_shipping_the_games_own_assemblies
-              --skip textures_are_found_at_the_root
-              --skip about_is_located_whatever_its_case
-              --skip the_game_comes_first_then_its_expansions
-              --skip a_copy_from_another_shop_is_found
-              --skip a_program_s_own_folders_follow_the_system
-              --skip a_library_flatpak_steam_lists_elsewhere
               --skip a_sandboxed_steam_s_game_keeps_its_settings
-              --skip a_game_set_by_hand_wins
-              --skip library_listing_the_app_beats_a_stale_copy
-              --skip native_install_is_found
-              --skip proton_settings_are_found
-              --skip steam_s_list_of_libraries_is_read
-              --skip notes_problems_and_a_panic_on_another_thread
+              --skip a_library_flatpak_steam_lists_elsewhere
+              --skip a_file_symlink_to_a_folder_is_passed
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

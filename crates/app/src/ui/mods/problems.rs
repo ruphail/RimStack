@@ -36,83 +36,121 @@ impl DetailsView {
             false => put(&say!("{} with errors, {} with warnings", errors, warnings)),
         };
         let version = overview.game_version.clone();
-        let groups = overview.trouble_groups.iter().enumerate().map(|(at, group)| {
-            let tone = if group.error { c.err } else { c.warn };
-            let mut body: Vec<AnyElement> = Vec::new();
-            if group.trusted > 1 {
-                let version = version.clone();
-                body.push(
-                    div().flex().child(Btn::new(("ignore-all", at), put(&say!("Ignore all {} for RimWorld {}", group.trusted, version.clone())))
-                        .tip(put(&say!("No warning about the game version while RimWorld stays on this version.")))
-                        .on_click({
-                            let mods = mods.clone();
-                            move |_, _, cx| {
-                                let version = version.clone();
-                                let _ = mods.update(cx, |mods, cx| mods.set_version_aside(version, cx));
-                            }
-                        }))
-                        .into_any_element(),
-                );
-            }
-            if group.shared {
-                body.push(
+        let groups = overview
+            .trouble_groups
+            .iter()
+            .enumerate()
+            .map(|(at, group)| {
+                let tone = if group.error { c.err } else { c.warn };
+                let mut body: Vec<AnyElement> = Vec::new();
+                if group.trusted > 1 {
+                    let version = version.clone();
+                    body.push(
+                        div()
+                            .flex()
+                            .child(
+                                Btn::new(
+                                    ("ignore-all", at),
+                                    put(&say!(
+                                        "Ignore all {} for RimWorld {}",
+                                        group.trusted,
+                                        version.clone()
+                                    )),
+                                )
+                                .tip(put(&say!("Hide version warnings until RimWorld updates.")))
+                                .on_click({
+                                    let mods = mods.clone();
+                                    move |_, _, cx| {
+                                        let version = version.clone();
+                                        let _ = mods.update(cx, |mods, cx| {
+                                            mods.set_version_aside(version, cx)
+                                        });
+                                    }
+                                }),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                if group.shared {
+                    body.push(
                     div()
-                        .spaced_text(theme, theme.body(), 1.25)
+                        .spaced_text(theme, theme.body(), theme::LEADING_TIGHT)
                         .text_color(c.ink2)
                         .child(put(&say!(
-                            "None of these lists RimWorld {} among its game versions. Many such mods still work.",
+                            "None of these mods list support for RimWorld {}. They may still work.",
                             version.clone()
                         )))
                         .into_any_element(),
                 );
-                body.extend(group.lines.iter().enumerate().map(|(line, said)| {
-                    let act = acting(mods.clone(), said);
-                    let (shown, ignored) = (act.clone(), act);
-                    div()
-                        .id(("shared-problem", at * 1000 + line))
-                        .group("shared-problem")
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .h(theme.control())
-                        .px(theme::GAP_SMALL)
-                        .rounded(theme::CORNER)
-                        .hover(|d| d.bg(crate::ui::widgets::with_alpha(c.hover, 0.05)))
-                        .cursor_pointer()
-                        .on_click(move |_, window, cx| shown(crate::ui::problem::Act::Show, window, cx))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .sized_text(theme, theme.body())
-                                .text_color(c.ink)
-                                .child(said.name.clone()),
+                    body.extend(group.lines.iter().enumerate().map(|(line, said)| {
+                        let act = acting(mods.clone(), said);
+                        let (shown, ignored) = (act.clone(), act);
+                        div()
+                            .id(("shared-problem", at * 1000 + line))
+                            .group("shared-problem")
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .h(theme.control())
+                            .px(theme::GAP_SMALL)
+                            .rounded(theme::CORNER)
+                            .hover(|d| d.bg(theme.hover_wash()))
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                shown(crate::ui::problem::Act::Show, window, cx)
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .sized_text(theme, theme.body())
+                                    .text_color(c.ink)
+                                    .child(said.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .invisible()
+                                    .group_hover("shared-problem", |s| s.visible())
+                                    .child(
+                                        Btn::new(
+                                            ("ignore-version", at * 1000 + line),
+                                            put(&say!("Ignore")),
+                                        )
+                                        .tip(put(&say!("Hide version warning for this mod")))
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                ignored(crate::ui::problem::Act::Fix, window, cx)
+                                            },
+                                        ),
+                                    ),
+                            )
+                            .into_any_element()
+                    }));
+                } else {
+                    body.extend(group.lines.iter().enumerate().map(|(line, said)| {
+                        problem(
+                            theme,
+                            at * 1000 + line,
+                            said,
+                            Some((width, window)),
+                            Some(acting(mods.clone(), said)),
                         )
-                        .child(
-                            div().invisible().group_hover("shared-problem", |s| s.visible()).child(
-                                Btn::new(("ignore-version", at * 1000 + line), put(&say!("Ignore")))
-                                    .tip(put(&say!("No warning about the game version for this mod")))
-                                    .on_click(move |_, window, cx| ignored(crate::ui::problem::Act::Fix, window, cx)),
-                            ),
-                        )
-                        .into_any_element()
-                }));
-            } else {
-                body.extend(group.lines.iter().enumerate().map(|(line, said)| {
-                    problem(theme, at * 1000 + line, said, Some((width, window)), Some(acting(mods.clone(), said)))
-                }));
-            }
-            Card::new(("problems", at), put(&Sentence::said(group.name, Vec::new())))
+                    }));
+                }
+                Card::new(
+                    ("problems", at),
+                    put(&Sentence::said(group.name, Vec::new())),
+                )
                 .tone(tone)
-                .note(group.lines.len().to_string())
+                .note(crate::words::count(group.lines.len()))
                 .spacing(theme::GAP)
                 .body(body)
                 .render(theme, None)
                 .into_any_element()
-        });
+            });
         let needed = overview.needed.len();
         Some(
             div()
@@ -142,9 +180,9 @@ impl DetailsView {
                 .when(needed > 0, |d| {
                     d.child(
                         div().flex().child(
-                            Btn::new("fix-all", put(&say_n!(needed, "Activate the {} needed mod", "Activate the {} needed mods")))
+                            Btn::new("fix-all", put(&say_n!(needed, "Activate {} required mod", "Activate {} required mods")))
                                 .primary()
-                                .tip(put(&say!("Activates every needed mod that is installed, each where its rules put it. One Undo takes them all back.")))
+                                .tip(put(&say!("Activate installed dependencies in load order. Undo reverses the whole change.")))
                                 .on_click(run(super::Mods::fix_all)),
                         ),
                     )
@@ -154,8 +192,8 @@ impl DetailsView {
                         div().flex().child(
                             Btn::new("find-broken-panel", put(&say!("Find the broken mod")))
                                 .icon("search")
-                                .tip(put(&say!("Deactivates half of the mods; you play and say whether it still breaks. This repeats until one mod is left. Your list is kept and comes back at the end.")))
-                                .on_click(run(|_, cx| crate::ui::navigate::go(crate::ui::navigate::Go::FindBroken, cx))),
+                                .tip(put(&say!("RimStack disables half the remaining mods each round. Test the game and report the result. Your list is restored at the end.")))
+                                .on_click(run(|_, cx| crate::ui::navigate::go(crate::ui::navigate::Go::FindBroken(Vec::new()), cx))),
                         ),
                     )
                 })

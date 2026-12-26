@@ -309,7 +309,7 @@ pub fn asked(
             id: id.clone(),
             title: said.map(|details| details.title.clone()),
             updated: said.map(|details| details.updated),
-            megabytes: said.map(|details| details.size as f64 / 1_048_576.0),
+            megabytes: said.map(|details| crate::base::sizes::megabytes(details.size)),
             installed: installed(id),
         }
     };

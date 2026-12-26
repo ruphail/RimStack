@@ -1,10 +1,11 @@
 use super::App;
 use rimstack_core::base::error::Error;
 use rimstack_core::kept::launches;
-use rimstack_core::rimworld::{modsconfig, paths::Source};
+use rimstack_core::rimworld::{
+    modsconfig,
+    paths::{APP_ID, Source},
+};
 use rimstack_core::said;
-
-const APP_ID: u32 = 294_100;
 
 const SAVE_BACKUPS: usize = 5;
 
@@ -43,7 +44,7 @@ impl App {
     }
 
     /// Slow: copies the newest save. Never run it on the window's thread.
-    pub fn back_up_for_launch(&self) {
+    pub fn back_up_save(&self) {
         if let Err(problem) = self.back_up_newest_save("save-backups", SAVE_BACKUPS) {
             rimstack_core::problem!("save not backed up: {problem}");
         }
@@ -61,7 +62,7 @@ impl App {
     /// Slow. A launch is recorded only once it is started; a failed start records nothing.
     pub fn launch(&self, record: bool) -> Result<Option<String>, Error> {
         if record {
-            self.back_up_for_launch();
+            self.back_up_save();
         }
         let started = self.start_game()?;
         if record {
@@ -87,7 +88,7 @@ impl App {
         let game = paths
             .game
             .as_ref()
-            .ok_or_else(|| Error::refused(said!("The game's folder is not known")))?;
+            .ok_or_else(|| Error::refused(said!("Game folder unknown")))?;
         rimstack_core::sources::maintenance::start_game(game, &arguments)?;
         Ok(None)
     }

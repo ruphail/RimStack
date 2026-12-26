@@ -24,7 +24,7 @@ mod sorting;
 mod summary;
 
 pub use details::{Details, Files, Overview, ProblemSaid, Textures};
-pub use menu::{Action, Ask, Clicked, Entry};
+pub use menu::{Action, Ask, Binning, Clicked, Entry};
 pub use orders::{OrderEntry, Orders};
 pub use rows::{Level, Origin, RowView, sort_slides};
 pub use sorting::{SortGroup, SortMove};
@@ -45,6 +45,8 @@ pub struct LoadOrder {
     version_ignored: Vec<bool>,
     checked_order: Vec<Option<ModId>>,
     outdated: [Vec<Option<String>>; 2],
+    /// For `flag::OUTDATED`: as `outdated`, with version warnings off too.
+    unfit: [Vec<bool>; 2],
     checked_inactive: Vec<Option<ModId>>,
     twins: [Vec<bool>; 2],
     slowest: Option<u32>,
@@ -84,10 +86,10 @@ fn arranged(app: &App, library: &Library) -> rimstack_core::mods::library::Arran
     let mut now = library.arrange(app.session().current());
     let measured = app.startup();
     for m in now.active.iter_mut() {
-        let took = measured.of(&rimstack_core::rimworld::id::split_steam(&m.id).0);
-        m.load_micros = took.map(|ms| (ms * 1000.0) as u32);
+        m.load_micros = measured.micros_of(&rimstack_core::rimworld::id::split_steam(&m.id).0);
     }
     let notes = app.notes().reading();
+    let tag_headings = app.settings().switch(Switch::TagHeadings);
     let steam_record = app.steam_record();
     let (times, sizes) = (&steam_record.times, &steam_record.sizes);
     for m in now.active.iter_mut().chain(now.inactive.iter_mut()) {
@@ -96,10 +98,12 @@ fn arranged(app: &App, library: &Library) -> rimstack_core::mods::library::Arran
             m.updated = times.get(&i.folder).copied();
             m.size = sizes.get(&i.folder).copied();
         }
-        let key = installed.and_then(|i| i.key());
+        let key = installed.map(|i| i.note_key());
         if let Some(note) = key.and_then(|k| notes.get(&k)) {
             m.tags = note.tags.clone();
-            m.sub = note.group().to_string();
+            if tag_headings {
+                m.sub = note.group().to_string();
+            }
             if let Some(chosen) = Category::from_kept(&note.category) {
                 m.category = chosen;
                 m.filed = chosen;
@@ -119,6 +123,7 @@ impl LoadOrder {
             version_ignored: Vec::new(),
             checked_order: Vec::new(),
             outdated: [Vec::new(), Vec::new()],
+            unfit: [Vec::new(), Vec::new()],
             checked_inactive: Vec::new(),
             twins: [Vec::new(), Vec::new()],
             slowest: None,
@@ -293,10 +298,13 @@ impl LoadOrder {
                 let mods = self.active.mods();
                 (self.troubles, self.version_ignored) = rules::troubles(app, library, mods, &trust);
                 self.outdated[0] = rules::outdated(library, mods, &trust);
+                self.unfit[0] = rules::unfit(library, mods, &trust, &self.outdated[0]);
                 self.checked_order = active;
             }
             if changed[1] {
-                self.outdated[1] = rules::outdated(library, self.inactive.mods(), &trust);
+                let mods = self.inactive.mods();
+                self.outdated[1] = rules::outdated(library, mods, &trust);
+                self.unfit[1] = rules::unfit(library, mods, &trust, &self.outdated[1]);
                 self.checked_inactive = inactive;
             }
         }
@@ -404,6 +412,7 @@ impl LoadOrder {
         let settings = app.settings();
         let switches = [
             Switch::DimLeftOut,
+            Switch::TagHeadings,
             Switch::CommunityRules,
             Switch::FileHints,
             Switch::VersionWarnings,
@@ -415,6 +424,12 @@ impl LoadOrder {
         for folder in ["game", "config", "workshop"] {
             read.push(settings.get(folder).unwrap_or_default().to_string());
         }
+        read.push(
+            settings
+                .get("replacementsIgnored")
+                .unwrap_or_default()
+                .to_string(),
+        );
         read
     }
 
@@ -439,12 +454,14 @@ impl LoadOrder {
 
     fn flags(&self, app: &App, library: &Library, side: Side) -> Vec<u16> {
         let in_conflict = self.in_conflict(app);
+        let replacements = app.replacements();
+        let replacements_ignored = app.replacements_ignored();
         let behind = app.behind().reading();
         let mut copies: HashMap<String, usize> = HashMap::new();
         for key in library.installed.iter().filter_map(|m| m.key()) {
             *copies.entry(key).or_default() += 1;
         }
-        let week_ago = super::now_secs().saturating_sub(7 * 24 * 3600);
+        let week_ago = super::now_secs().saturating_sub(rimstack_core::base::elapsed::WEEK);
         let newest_save = app.newest_save();
         let in_save = newest_save
             .as_ref()
@@ -468,6 +485,7 @@ impl LoadOrder {
             Side::Active => &self.troubles,
             Side::Inactive => &[],
         };
+        let unfit = &self.unfit[side_index(side)];
         let mods = self.list(side).mods().iter().enumerate();
         mods.map(|(at, m)| {
             let own = troubles.get(at).map(Vec::as_slice).unwrap_or_default();
@@ -497,6 +515,14 @@ impl LoadOrder {
                 ),
                 (copies.get(&key).is_some_and(|n| *n > 1), flag::DUPLICATE),
                 (
+                    installed.is_some_and(|i| {
+                        i.source == Source::Workshop
+                            && replacements.contains_key(&i.folder)
+                            && !replacements_ignored.contains(&i.folder)
+                    }),
+                    flag::REPLACED,
+                ),
+                (
                     installed.is_some_and(|i| seen.is_new(&i.path.to_string_lossy())),
                     flag::NEW,
                 ),
@@ -505,6 +531,7 @@ impl LoadOrder {
                     m.installed.is_some_and(|i| found.contains(&i)),
                     flag::IN_SEARCH,
                 ),
+                (unfit.get(at).copied().unwrap_or(false), flag::OUTDATED),
             ];
             marks
                 .iter()
@@ -525,6 +552,21 @@ impl LoadOrder {
             .collect()
     }
 
+    pub(crate) fn unsubscribing_mods(&self, app: &App) -> HashSet<ModId> {
+        let paths = app.unsubscribing_paths();
+        if paths.is_empty() {
+            return HashSet::new();
+        }
+        let loaded = self.reading(app);
+        let Ok((library, _)) = loaded.as_ref() else {
+            return HashSet::new();
+        };
+        library
+            .ids()
+            .filter_map(|(id, mod_)| paths.contains(&mod_.path).then_some(id))
+            .collect()
+    }
+
     pub fn fresh(&self, app: &App, side: Side) -> Vec<ModId> {
         let loaded = self.reading(app);
         let Ok((library, _)) = &*loaded else {
@@ -534,12 +576,13 @@ impl LoadOrder {
             return Vec::new();
         }
         let seen = app.seen().reading();
+        let pending = app.unsubscribing_paths();
         let mods = self.list(side).mods().iter();
         mods.filter_map(|m| m.installed)
             .filter(|&i| {
-                library
-                    .get(i)
-                    .is_some_and(|m| seen.is_new(&m.path.to_string_lossy()))
+                library.get(i).is_some_and(|m| {
+                    !pending.contains(&m.path) && seen.is_new(&m.path.to_string_lossy())
+                })
             })
             .collect()
     }
@@ -558,6 +601,7 @@ impl App {
         let _held = KEEPING
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        rimstack_core::base::waits::slow("when mods were activated");
         let file = self.activated_file();
         let saved: Vec<String> = saved.iter().filter(|id| !id.is_empty()).cloned().collect();
         let launched = launches::read(&self.launches_file());
@@ -579,10 +623,11 @@ impl App {
         changed |= activated::follow(&mut since, &saved, at);
         if changed {
             *self.activated_kept.held() = Some(since.clone());
+            let unwritten = self.unwritten().clone();
             self.activated_writes
                 .ask("activated.json written", since.clone(), move |since| {
                     if let Err(problem) = activated::write(&file, &since) {
-                        rimstack_core::problem!("when mods were activated was not kept: {problem}");
+                        unwritten.tell(&problem);
                     }
                 });
         }
@@ -601,7 +646,6 @@ impl App {
     /// Off the window's thread.
     pub fn read_active_files(&self, members: Vec<ModId>) {
         use rayon::prelude::*;
-        use rimstack_core::kept::mod_facts::ModFacts;
         use rimstack_core::mods::conflicts;
         let generation = self.conflicts_generation();
         let run = self.begin_facts_run();
@@ -629,17 +673,14 @@ impl App {
                 }
             })
             .collect();
-        let mut record = ModFacts::read(&self.facts_file(), &library.game_version);
+        let mut record = self.facts_record(&library.game_version);
         let (facts, read) = super::mod_facts::gather(&mut record, &jobs, &library.game_assemblies);
         self.count_mods_read(read);
         let provided: Vec<Vec<String>> = jobs
             .par_iter()
             .map(|job| conflicts::provided(&job.loaded))
             .collect();
-        let scanned = members
-            .iter()
-            .copied()
-            .zip(facts.iter().map(|f| f.scanned.clone()));
+        let scanned = members.iter().copied().zip(facts.iter().cloned());
         let found = super::Conflicts {
             overlaps: conflicts::overlaps(&provided),
             scanned: scanned.collect(),

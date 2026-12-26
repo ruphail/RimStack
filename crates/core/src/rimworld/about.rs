@@ -49,35 +49,67 @@ impl About {
     }
 }
 
-pub fn locate(mod_root: &Path) -> Option<PathBuf> {
-    let exact = mod_root.join("About").join("About.xml");
-    if exact.is_file() {
-        return Some(exact);
-    }
-    let dir = child_ignoring_case(mod_root, "about")?;
-    child_ignoring_case(&dir, "about.xml").filter(|p| p.is_file())
+/// A mod's `About/About.xml` and its preview, `About/Preview` as a PNG, JPEG, GIF or WebP,
+/// whatever their case; each folder is listed once.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Located {
+    pub about: Option<PathBuf>,
+    pub preview: Option<PathBuf>,
 }
 
-/// `About/Preview.png`, or a JPEG of that name.
-pub fn preview(mod_root: &Path) -> Option<PathBuf> {
-    let dir = child_ignoring_case(mod_root, "about")?;
-    ["preview.png", "preview.jpg", "preview.jpeg"]
+pub fn located(mod_root: &Path) -> Located {
+    let Some(dir) = entry_named(&listed(mod_root), "About").filter(|dir| dir.is_dir()) else {
+        return Located::default();
+    };
+    let inside = listed(&dir);
+    let file = |name: &str| entry_named(&inside, name).filter(|p| p.is_file());
+    Located {
+        about: file("About.xml"),
+        preview: [
+            "Preview.png",
+            "Preview.jpg",
+            "Preview.jpeg",
+            "Preview.gif",
+            "Preview.webp",
+        ]
         .iter()
-        .find_map(|name| child_ignoring_case(&dir, name).filter(|p| p.is_file()))
+        .find_map(|name| file(name)),
+    }
 }
 
-fn child_ignoring_case(dir: &Path, lower_name: &str) -> Option<PathBuf> {
+pub fn locate(mod_root: &Path) -> Option<PathBuf> {
+    located(mod_root).about
+}
+
+pub fn preview(mod_root: &Path) -> Option<PathBuf> {
+    located(mod_root).preview
+}
+
+fn listed(dir: &Path) -> Vec<std::fs::DirEntry> {
     std::fs::read_dir(dir)
-        .ok()?
+        .into_iter()
         .flatten()
-        .find(|e| e.file_name().to_string_lossy().to_lowercase() == lower_name)
-        .map(|e| e.path())
+        .flatten()
+        .collect()
+}
+
+/// The one named `name` exactly, else the first named so in another case.
+fn entry_named(entries: &[std::fs::DirEntry], name: &str) -> Option<PathBuf> {
+    let exact = entries.iter().find(|e| e.file_name() == name);
+    let named = || {
+        entries.iter().find(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
+    };
+    exact.or_else(named).map(std::fs::DirEntry::path)
 }
 
 pub fn parse(bytes: &[u8]) -> Result<About> {
-    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    let text = std::str::from_utf8(bytes).map_err(|_| Error::format(said!("not UTF-8")))?;
-    let doc = Document::parse(text).map_err(|e| Error::format(said!("malformed XML: {}", e)))?;
+    let text =
+        crate::base::xml_text::decoded(bytes).ok_or_else(|| Error::format(said!("not UTF-8")))?;
+    let doc = Document::parse(&text).map_err(|e| Error::format(said!("malformed XML: {}", e)))?;
 
     let mut about = About::default();
     // Direct children only: a dependency's <packageId> is not the mod's own.
@@ -211,6 +243,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_about_saved_as_utf16_by_notepad_is_read() {
+        let xml = r#"<?xml version="1.0" encoding="utf-16"?><ModMetaData><packageId>Ann.Hats</packageId></ModMetaData>"#;
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(parse(&bytes).unwrap().package_id, "Ann.Hats");
+    }
+
+    #[test]
     fn a_break_mistyped_with_a_slash_is_a_break() {
         assert_eq!(
             slashed_breaks("comes to fruition./n/nDisclimer: none."),
@@ -321,7 +361,7 @@ Second line.</description>
         );
         assert!(why(b"<ModMetaData><name>x</ModMetaData>").starts_with("malformed XML"));
         assert_eq!(why(b"<a>\xE9</a>"), "not UTF-8");
-        assert_eq!(why(&[0xFF, 0xFE, b'<', 0]), "not UTF-8");
+        assert!(why(&[0xFF, 0xFE, b'<', 0]).starts_with("malformed XML"));
         let unread = parse(b"").unwrap_err();
         assert_eq!(unread.kind(), crate::base::error::Kind::Format);
     }
@@ -332,7 +372,15 @@ Second line.</description>
         assert_eq!(locate(dir.path()), None);
         std::fs::create_dir(dir.path().join("about")).unwrap();
         std::fs::write(dir.path().join("about/ABOUT.XML"), "").unwrap();
-        assert_eq!(locate(dir.path()), Some(dir.path().join("about/ABOUT.XML")));
+        // On a case-insensitive file system `locate` answers with the spelling it tried first.
+        let found = locate(dir.path()).expect("the About.xml written is found");
+        assert!(found.is_file());
+        let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name(&found).eq_ignore_ascii_case("about.xml"), "{found:?}");
+        assert!(
+            name(found.parent().unwrap()).eq_ignore_ascii_case("about"),
+            "{found:?}"
+        );
     }
 
     #[test]
@@ -351,6 +399,10 @@ Second line.</description>
         let about = tmp.path().join("about");
         std::fs::create_dir(&about).unwrap();
         assert_eq!(preview(tmp.path()), None);
+        std::fs::write(about.join("preview.webp"), b"").unwrap();
+        assert_eq!(preview(tmp.path()), Some(about.join("preview.webp")));
+        std::fs::write(about.join("preview.gif"), b"").unwrap();
+        assert_eq!(preview(tmp.path()), Some(about.join("preview.gif")));
         std::fs::write(about.join("preview.jpg"), b"").unwrap();
         assert_eq!(preview(tmp.path()), Some(about.join("preview.jpg")));
         std::fs::write(about.join("PREVIEW.png"), b"").unwrap();

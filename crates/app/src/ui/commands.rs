@@ -2,7 +2,7 @@ use super::field::Field;
 use super::shell::Shell;
 use super::text_field::{Edited, Entered, Escape, TextField};
 use super::theme::{self, Theme};
-use super::widgets::{TextSized, label, with_alpha};
+use super::widgets::{TextSized, label};
 use crate::words::put;
 use gpui::{
     AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
@@ -188,7 +188,7 @@ impl Render for Commands {
                                 .px(theme::GAP_MEDIUM)
                                 .rounded(theme::CORNER)
                                 .when(current, |d| d.bg(c.chosen))
-                                .when(!current, |d| d.hover(|d| d.bg(with_alpha(c.hover, 0.05))))
+                                .when(!current, |d| d.hover(|d| d.bg(theme.hover_wash())))
                                 .cursor_pointer()
                                 .child(
                                     div()
@@ -257,7 +257,7 @@ impl Render for Commands {
                     id: "commands-field",
                     text: &self.field,
                     icon: "",
-                    placeholder: put(&say!("A mod, a command or a setting")),
+                    placeholder: put(&say!("Search mods, commands or settings")),
                     found: None,
                     keys: None,
                 }

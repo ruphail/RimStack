@@ -64,7 +64,7 @@ impl Place {
             Place::Active => say!("Active mods"),
             Place::Inactive => say!("Inactive mods"),
             Place::Installed => say!("All installed mods"),
-            Place::Selected => say!("The selected mod"),
+            Place::Selected => say!("Selected mod"),
             Place::Local => say!("Local mods"),
             Place::Workshop => say!("Workshop mods"),
             Place::Settings => say!("Mod settings"),
@@ -473,7 +473,7 @@ impl App {
             };
             let name = || match installed {
                 Some(m) => Sentence::Plain(m.display_name().to_string()),
-                None => say!("Settings of mods not installed"),
+                None => say!("Settings for uninstalled mods"),
             };
             ops.extend(state.results.add(found, shown, name));
         }

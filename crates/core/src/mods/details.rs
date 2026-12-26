@@ -59,8 +59,8 @@ fn said_by(rule: &Rule, at: usize) -> Sentence {
         (_, _, None) => say!("community rule"),
         (_, Kind::Requires, Some(by)) if by == at => say!("required"),
         (_, Kind::Requires, _) => say!("requires this mod"),
-        (_, _, Some(by)) if by == at => say!("this mod's rule"),
-        _ => say!("that mod's rule"),
+        (_, _, Some(by)) if by == at => say!("rule from this mod"),
+        _ => say!("rule from that mod"),
     }
 }
 
@@ -187,7 +187,7 @@ pub fn slowest(mods: &[Mod], most: usize) -> Vec<Slow> {
     let one = |&(m, micros): &(&Mod, u32)| Slow {
         mod_id: m.installed,
         name: m.name.clone(),
-        took: crate::rimworld::startup::seconds(f64::from(micros) / 1000.0),
+        took: crate::rimworld::startup::said_micros(micros),
         part: f64::from(micros) / f64::from(longest),
     };
     timed.iter().take(most).map(one).collect()

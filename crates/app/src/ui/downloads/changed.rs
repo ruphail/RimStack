@@ -5,16 +5,58 @@ use crate::ui::controls::Choice;
 use crate::ui::theme::{self, Theme};
 use crate::ui::widgets::{Btn, Chip, TextSized, btn_width, icon, label};
 use crate::words::{count, put};
-use crate::workspace::changed::{ChangedShown, Only, since_shown};
+use crate::workspace::changed::{ChangedShown, Only, notes_wanted, since_shown};
 use crate::workspace::logs::{clock, day, moment};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use rimstack_core::mods::library::ModId;
+use rimstack_core::sources::changes::Note;
 use rimstack_core::{say, say_n};
 
 const FIRST: usize = 5;
+
+/// A note with no time is a problem.
+pub(super) fn note_lines<'a>(
+    theme: &'a Theme,
+    notes: &'a [Note],
+) -> impl Iterator<Item = gpui::Div> + 'a {
+    let c = &theme.colours;
+    notes.iter().map(|note| {
+        let text = match note.text.is_empty() {
+            true => put(&say!("No note")),
+            false => note.text.clone(),
+        };
+        let colour = if note.time > 0 { c.ink2 } else { c.err };
+        div()
+            .flex()
+            .gap(theme::GAP)
+            .child(div().w(theme.sized(22.)).flex_none())
+            .child(
+                label(
+                    theme,
+                    theme.small(),
+                    c.ink3,
+                    if note.time > 0 {
+                        day(note.time)
+                    } else {
+                        String::new()
+                    },
+                )
+                .w(theme.sized(74.)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_clamp(12)
+                    .spaced_text(theme, theme.small(), theme::LEADING_TIGHT)
+                    .text_color(colour)
+                    .child(text),
+            )
+    })
+}
 
 impl Downloads {
     fn changed_row(
@@ -77,45 +119,13 @@ impl Downloads {
             .when(!row.git, |d| {
                 d.child(
                     Btn::new(("changed-notes", at), "")
-                        .spoken(put(&say!("Change notes of {}", row.name.clone())))
-                        .tip(put(&say!("The mod's change notes on the Workshop.")))
+                        .spoken(put(&say!("Change notes for {}", row.name.clone())))
+                        .tip(put(&say!("Workshop change notes")))
                         .icon("external-link")
-                        .on_click(move |_, _, cx| cx.open_url(&notes)),
+                        .on_click(move |_, _, cx| crate::ui::open_page(&notes, cx)),
                 )
             });
-        let said = shown.said.iter().map(|note| {
-            let text = match note.text.is_empty() {
-                true => put(&say!("No note written")),
-                false => note.text.clone(),
-            };
-            let colour = if note.time > 0 { c.ink2 } else { c.err };
-            div()
-                .flex()
-                .gap(theme::GAP)
-                .child(div().w(theme.sized(22.)).flex_none())
-                .child(
-                    label(
-                        theme,
-                        theme.small(),
-                        c.ink3,
-                        if note.time > 0 {
-                            day(note.time)
-                        } else {
-                            String::new()
-                        },
-                    )
-                    .w(theme.sized(74.)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .line_clamp(12)
-                        .spaced_text(theme, theme.small(), 1.25)
-                        .text_color(colour)
-                        .child(text),
-                )
-        });
+        let said = note_lines(theme, shown.said);
         div()
             .flex()
             .flex_col()
@@ -196,7 +206,7 @@ impl Downloads {
                 .id("changed-rows")
                 .track_focus(&self.changed_keys)
                 .role(gpui::Role::List)
-                .aria_label(put(&say!("Changed since the game last started")))
+                .aria_label(put(&say!("Changed mods")))
                 .flex()
                 .flex_col()
                 .gap(theme::GAP_LARGE)
@@ -253,28 +263,21 @@ impl Downloads {
             actions_width += btn_width(window, theme, &ask, true, false) + theme::GAP_SMALL;
             actions.push(
                 Btn::new("fetch-notes", ask)
-                    .tip(put(&say!("Reads each mod's change notes from its Workshop page. Only the Workshop ids are sent.")))
+                    .tip(put(&say!("Steam returns notes for 20 mods every 10 minutes. RimStack requests each batch automatically and sends only Workshop IDs.")))
                     .icon("download")
-                    .enabled(!self.notes_busy)
+                    .enabled(!self.notes_busy && !notes_wanted(&self.changed, &self.fetched).is_empty())
                     .on_click(cx.listener(|d, _, _, cx| d.fetch_since_notes(cx)))
                     .into_any_element(),
             );
         }
-        let note = put(&say!(
-            "{}, since {}",
-            count(since.count),
-            moment(since.time)
-        ));
+        let note = put(&say!("{} since {}", count(since.count), moment(since.time)));
         let fold = cx.listener(|d, _, _, cx| d.fold("downloads-changed", cx));
-        let card = Card::new(
-            "downloads-changed",
-            put(&say!("Changed since the game last started")),
-        )
-        .note(note)
-        .folds(self.is_folded("downloads-changed", false), fold)
-        .actions(actions, actions_width)
-        .spacing(theme::GAP_LARGE)
-        .body(body);
+        let card = Card::new("downloads-changed", put(&say!("Changed mods")))
+            .note(note)
+            .folds(self.is_folded("downloads-changed", false), fold)
+            .actions(actions, actions_width)
+            .spacing(theme::GAP_LARGE)
+            .body(body);
         Some(card.render(theme, Some((width, window))).into_any_element())
     }
 
@@ -305,7 +308,7 @@ impl Downloads {
             "enter" => crate::ui::navigate::go(crate::ui::navigate::Go::ShowMod(shown[at].0), cx),
             "n" => {
                 if let Some(id) = &shown[at].1 {
-                    cx.open_url(&crate::ui::change_notes(id));
+                    crate::ui::open_page(&crate::ui::change_notes(id), cx);
                 }
             }
             _ => return,
@@ -316,21 +319,21 @@ impl Downloads {
     pub fn ask_steam_label(&self) -> String {
         let Some(state) = self.notes_state.as_ref().filter(|_| self.notes_busy) else {
             return match self.notes_busy {
-                true => put(&say!("Asking Steam…")),
+                true => put(&say!("Contacting Steam…")),
                 false => put(&say!("Fetch change notes")),
             };
         };
         let waits = state.resume.saturating_sub(crate::workspace::now_secs());
         if waits > 0 {
-            put(&say!("Steam asks to wait, {} s", waits))
+            put(&say!("Resumes in {} min", waits.div_ceil(60)))
         } else if state.asked > 1 {
             put(&say!(
-                "Asking Steam, {} of {}",
+                "Checking Steam, {} of {}",
                 (state.done + 1).min(state.asked),
                 state.asked
             ))
         } else {
-            put(&say!("Asking Steam…"))
+            put(&say!("Contacting Steam…"))
         }
     }
 }

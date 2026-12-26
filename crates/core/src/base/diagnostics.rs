@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Past this the file is set aside as `<name>.old`, replacing the one before.
-const MOST_BYTES: u64 = 1024 * 1024;
+const MOST_BYTES: u64 = crate::base::sizes::MIB;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -29,10 +29,10 @@ impl Level {
 fn time_in_words(secs: u64) -> String {
     let at = i64::try_from(secs)
         .ok()
-        .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0));
+        .and_then(|secs| jiff::Timestamp::from_second(secs).ok());
     at.map_or_else(
         || secs.to_string(),
-        |at| at.format("%Y-%m-%d %H:%M:%SZ").to_string(),
+        |at| at.strftime("%Y-%m-%d %H:%M:%SZ").to_string(),
     )
 }
 

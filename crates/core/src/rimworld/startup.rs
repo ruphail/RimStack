@@ -36,6 +36,12 @@ pub fn read(config_dir: &Path) -> Measured {
     text.ok().and_then(|xml| parse(&xml)).unwrap_or_default()
 }
 
+pub const MICROS_IN_MS: u32 = 1000;
+
+pub fn said_micros(micros: u32) -> String {
+    seconds(f64::from(micros) / f64::from(MICROS_IN_MS))
+}
+
 pub fn seconds(ms: f64) -> String {
     match ms {
         ms if ms < 100.0 => format!("{ms:.0} ms"),
@@ -50,6 +56,13 @@ impl Measured {
         self.by_mod
             .get(&crate::rimworld::id::fold(package_id))
             .copied()
+    }
+}
+
+impl Measured {
+    pub fn micros_of(&self, package_id: &str) -> Option<u32> {
+        self.of(package_id)
+            .map(|ms| (ms * f64::from(MICROS_IN_MS)) as u32)
     }
 }
 

@@ -1,3 +1,5 @@
+use crate::base::path_text::has_extension;
+use crate::base::walk;
 use crate::rimworld::id;
 use roxmltree::Document;
 use std::path::{Component, Path, PathBuf};
@@ -87,9 +89,23 @@ pub fn every_folder(root: &Path, game_version: &str) -> Vec<PathBuf> {
     folders_where(root, game_version, &|_| true)
 }
 
+/// Those the game loads from one of a mod's folders: at any depth of its `Assemblies`.
+pub fn assemblies(folder: &Path) -> Vec<PathBuf> {
+    walk::subfolder(folder, "Assemblies")
+        .map(|dir| dlls(&dir))
+        .unwrap_or_default()
+}
+
+pub fn dlls(dir: &Path) -> Vec<PathBuf> {
+    let mut found = walk::files(dir);
+    found.retain(|file| has_extension(file, "dll"));
+    found
+}
+
 fn folders_where(root: &Path, game_version: &str, takes: &dyn Fn(&Entry) -> bool) -> Vec<PathBuf> {
-    let listed = std::fs::read_to_string(root.join("LoadFolders.xml"))
-        .ok()
+    // The game takes the file in any case, `loadFolders.xml` most often.
+    let listed = walk::named(root, "LoadFolders.xml")
+        .and_then(|file| crate::base::xml_text::read(&file))
         .and_then(|xml| declared(&xml, game_version));
     let mut wanted: Vec<PathBuf> = match listed {
         Some(entries) => entries
@@ -112,11 +128,14 @@ fn folders_where(root: &Path, game_version: &str, takes: &dyn Fn(&Entry) -> bool
     found
 }
 
+/// "1.6" as (1, 6); `None` for what is not a version.
+pub(crate) fn version_number(name: &str) -> Option<(u32, u32)> {
+    let (major, minor) = name.split_once('.')?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
 fn version_folder(root: &Path, game_version: &str) -> Option<PathBuf> {
-    let number = |name: &str| -> Option<(u32, u32)> {
-        let (major, minor) = name.split_once('.')?;
-        Some((major.parse().ok()?, minor.parse().ok()?))
-    };
+    let number = version_number;
     let game = number(game_version)?;
     let mut versions: Vec<((u32, u32), PathBuf)> = std::fs::read_dir(root)
         .ok()?
@@ -193,6 +212,14 @@ mod tests {
             names(&root, &folders(&root, "1.6", NONE)),
             ["", "New/Stuff"]
         );
+    }
+
+    #[test]
+    fn the_file_is_found_whatever_its_case() {
+        let (_t, root) = a_mod(&["New", "1.6"], None);
+        let xml = "<loadFolders><v1.6><li>New</li></v1.6></loadFolders>";
+        fs::write(root.join("loadFolders.xml"), xml).unwrap();
+        assert_eq!(names(&root, &folders(&root, "1.6", NONE)), ["New"]);
     }
 
     #[test]

@@ -5,6 +5,7 @@ use crate::ui::navigate::{self, Go};
 use crate::workspace::load_order::Side;
 use gpui::Context;
 use rimstack_core::mods::library::ModId;
+use rimstack_core::mods::list::Mod;
 use rimstack_core::say;
 use std::path::PathBuf;
 
@@ -87,7 +88,9 @@ impl Mods {
         }
     }
 
-    /// Answers the folders of `on` that are on neither side.
+    /// Answers the folders of `on` that are on neither side. A mod kept out by another of its
+    /// package id is told of, and nothing is saved where nothing else changed: the look that
+    /// follows a save would ask for the same mod again, and so on without end.
     fn take_pack_now(
         &mut self,
         off: Vec<PathBuf>,
@@ -100,10 +103,17 @@ impl Mods {
         let clean = !app.session().is_dirty();
         let order = &self.list.read(cx).order;
         let leaving = order.in_folders(&app, Side::Active, &off);
-        let joining = order.in_folders(&app, Side::Inactive, &on);
+        let mut joining = order.in_folders(&app, Side::Inactive, &on);
         let there = order.in_folders(&app, Side::Active, &on);
         let read = |folder: &PathBuf| joining.iter().chain(&there).any(|(_, f)| f == folder);
         let late: Vec<PathBuf> = on.into_iter().filter(|f| !read(f)).collect();
+        let stays = |active: &Mod| !leaving.iter().any(|(id, _)| active.installed == Some(*id));
+        let asked: Vec<ModId> = joining.iter().map(|f| f.0).collect();
+        let kept_out = order.kept_out(&asked).into_iter();
+        let kept_out = kept_out.filter(|(_, _, active)| stays(active));
+        let kept_out: Vec<ModId> = kept_out.map(|(id, _, _)| id).collect();
+        joining.retain(|(id, _)| !kept_out.contains(id));
+        self.say_kept_out(&kept_out, cx);
         if leaving.is_empty() && joining.is_empty() {
             return late;
         }

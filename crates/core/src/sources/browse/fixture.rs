@@ -89,7 +89,7 @@ fn made_up_sweep() -> Sweep {
             subscriptions: ((i as u64 * 7) % 11 + 1) * 1000,
             created: 1_700_000_000 + i as u64 * 1000,
             updated: 1_760_000_000 + ((i as u64 * 5) % 7) * 100_000,
-            app_id: 294_100,
+            app_id: crate::rimworld::paths::APP_ID,
             ..Record::default()
         };
         (e.id.parse().unwrap_or(0), record)
@@ -157,7 +157,7 @@ impl Browse for Fixture {
                 title: entry.title.clone(),
                 updated: 1_760_000_000 + number % 1000,
                 created: 1_700_000_000 + number % 1000,
-                size: 1_048_576 + number % 4096,
+                size: crate::base::sizes::MIB + number % 4096,
                 preview_url: String::new(),
                 description: format!(
                     "[b]{}[/b]\nA made-up item.\n[img]https://images.steamusercontent.com/ugc/{id}/A/[/img]\nAnd a second paragraph.",
@@ -168,7 +168,7 @@ impl Browse for Fixture {
                 favorited: 100 + number % 500,
                 banned: false,
                 creator: "76561198000000000".into(),
-                app_id: 294_100,
+                app_id: crate::rimworld::paths::APP_ID,
                 collection: false,
                 ..Details::default()
             })

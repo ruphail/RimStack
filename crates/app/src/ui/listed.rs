@@ -2,18 +2,18 @@
 //! Filled by Downloads each time it changes, never while drawn, and told only when it changed; a
 //! view reads it while drawn, and asks Downloads for anything through `navigate::go`.
 
-use crate::workspace::changed::ChangeNotes;
 use crate::workspace::download_list::ListShown;
 use gpui::{App as Cx, AppContext, Entity, Global};
+use rimstack_core::sources::changes::ChangeNotes;
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Default, Clone, PartialEq)]
 pub struct Listed {
     pub list: Rc<ListShown>,
     pub local_mods: String,
     pub steamcmd: bool,
-    /// By Workshop id.
-    pub notes: Rc<ChangeNotes>,
+    pub notes: Arc<ChangeNotes>,
     pub notes_busy: bool,
     pub notes_label: String,
 }

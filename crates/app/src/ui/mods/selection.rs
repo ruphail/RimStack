@@ -41,13 +41,17 @@ impl Mods {
 
     fn bulk_actions(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let list = self.list.read(cx);
-        if list.selection.len() < 2 || list.order.previewing() || self.comparing.is_some() {
+        if list.selection.len() < 2 || list.order.previewing() {
             return None;
         }
         let c = &theme.colours;
         let active = list.selected_active;
         let warned = list.order.version_warned(&list.selection).len();
+        let app = crate::ui::app(cx);
+        let subscribed = |&id: &ModId| app.workshop_id(id).is_some();
+        let workshop = !active && !self.demo && list.selection.iter().any(subscribed);
         let in_order = active && self.orders.active_key.is_empty();
+        let filing = cx.entity().downgrade();
         let ask = |naming: Naming| {
             cx.listener(
                 move |mods: &mut Self,
@@ -68,46 +72,90 @@ impl Mods {
                 .items_center()
                 .h(theme.header())
                 .bg(c.bar)
-                .child(div().absolute().top_0().left_0().right_0().h(px(1.)).bg(c.edge))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(1.))
+                        .bg(c.edge),
+                )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(theme::GAP_SMALL)
                         .child(
-                            label(theme, theme.body(), c.ink, put(&say!("{} selected", list.selection.len())))
-                                .font_weight(theme.semibold)
-                                .mr(px(6.)),
+                            label(
+                                theme,
+                                theme.body(),
+                                c.ink,
+                                put(&say!("{} selected", list.selection.len())),
+                            )
+                            .font_weight(theme.semibold)
+                            .mr(px(6.)),
                         )
                         .child(
-                            Btn::new("bulk-across", match active {
-                                true => put(&say!("Deactivate")),
-                                false => put(&say!("Activate")),
-                            })
+                            Btn::new(
+                                "bulk-across",
+                                match active {
+                                    true => put(&say!("Deactivate")),
+                                    false => put(&say!("Activate")),
+                                },
+                            )
                             .icon(if active { "minus" } else { "plus" })
                             .primary()
                             .on_click(cx.listener(|m, _, _, cx| m.move_selected(cx))),
                         )
                         .child(
+                            Btn::new("bulk-category", put(&say!("Category…")))
+                                .tip(put(&say!("Change category for selected mods")))
+                                .pops(move |above, window, cx| {
+                                    let at = gpui::point(above.left(), above.top());
+                                    let _ = filing.update(cx, |mods, cx| {
+                                        let ids = mods.chosen_ids(cx);
+                                        mods.category_choices(ids, at, window, cx)
+                                    });
+                                }),
+                        )
+                        .child(
                             Btn::new("bulk-tag", put(&say!("Tag…")))
                                 .icon("tag")
-                                .tip(put(&say!("Adds a tag to every selected mod")))
+                                .tip(put(&say!("Tag all selected mods")))
                                 .on_click(ask(Naming::Tag)),
                         )
                         .child(
                             Btn::new("bulk-group", put(&say!("Group…")))
-                                .tip(put(&say!("Makes a tag the first of every selected mod: inside a category they are kept side by side under it")))
+                                .tip(put(&say!(
+                                    "Set the first tag to group selected mods within each category."
+                                )))
                                 .on_click(ask(Naming::Group)),
                         )
+                        .when(workshop, |d| {
+                            d.child(
+                                Btn::new("bulk-unsubscribe", put(&say!("Unsubscribe…"))).on_click(
+                                    cx.listener(|m, _, window, cx| {
+                                        m.ask_unsubscribe_many(m.chosen_ids(cx), window, cx);
+                                    }),
+                                ),
+                            )
+                        })
                         .when(warned > 0, |d| {
                             d.child(
-                                Btn::new("bulk-trust", put(&say!("Ignore version warning  {}", warned)))
-                                    .icon("eye-off")
-                                    .tip(put(&say!("No warning about the game version for the selected mods that have one")))
-                                    .on_click(cx.listener(|m, _, _, cx| {
-                                        let ids = m.list.read(cx).order.version_warned(&m.chosen_ids(cx));
+                                Btn::new(
+                                    "bulk-trust",
+                                    put(&say!("Ignore version warning  {}", warned)),
+                                )
+                                .icon("eye-off")
+                                .tip(put(&say!("Hide version warnings for selected mods")))
+                                .on_click(cx.listener(
+                                    |m, _, _, cx| {
+                                        let ids =
+                                            m.list.read(cx).order.version_warned(&m.chosen_ids(cx));
                                         m.trust(ids, true, cx)
-                                    })),
+                                    },
+                                )),
                             )
                         })
                         .when(in_order, |d| {
@@ -115,25 +163,27 @@ impl Mods {
                                 .child(
                                     Btn::new("bulk-top", put(&say!("To top")))
                                         .icon("arrow-up")
-                                        .tip(put(&say!("To the top of their category")))
+                                        .tip(put(&say!("Move to the top of each category")))
                                         .on_click(cx.listener(|m, _, _, cx| m.to_edge(true, cx))),
                                 )
                                 .child(
                                     Btn::new("bulk-bottom", put(&say!("To bottom")))
                                         .icon("arrow-down")
-                                        .tip(put(&say!("To the bottom of their category")))
+                                        .tip(put(&say!("Move to the bottom of each category")))
                                         .on_click(cx.listener(|m, _, _, cx| m.to_edge(false, cx))),
                                 )
                         })
                         .child(div().w(theme::GAP_WIDE))
                         .child(
                             Btn::new("bulk-invert", put(&say!("Invert")))
-                                .tip(put(&say!("Selects the other mods the list shows instead (Ctrl + I)")))
-                                .on_click(cx.listener(move |m, _, _, cx| m.invert_selection(active, cx))),
+                                .tip(put(&say!("Invert selection for visible mods (Ctrl + I)")))
+                                .on_click(
+                                    cx.listener(move |m, _, _, cx| m.invert_selection(active, cx)),
+                                ),
                         )
                         .child(
                             Btn::new("bulk-clear", put(&say!("Clear selection")))
-                                .tip(put(&say!("Clear the selection (Esc)")))
+                                .tip(put(&say!("Clear selection (Esc)")))
                                 .on_click(cx.listener(|m, _, _, cx| m.select(None, true, cx))),
                         ),
                 )
@@ -178,7 +228,7 @@ impl DetailsView {
                 Level::None => None,
             };
             let room = width
-                - px(7.)
+                - theme.dot()
                 - theme::GAP * 3.
                 - if mark.is_some() {
                     theme.sized(12.)
@@ -195,7 +245,13 @@ impl DetailsView {
                 .items_center()
                 .gap(theme::GAP)
                 .h(theme.sized(24.))
-                .child(div().flex_none().size(px(7.)).rounded(px(3.5)).bg(colour))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(theme.dot())
+                        .rounded_full()
+                        .bg(colour),
+                )
                 .child(
                     div()
                         .flex_1()

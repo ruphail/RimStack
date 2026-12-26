@@ -18,7 +18,7 @@ pub struct Pattern(Regex);
 impl Pattern {
     pub fn new(text: &str, switches: Switches) -> Result<Self, Error> {
         if text.is_empty() {
-            return Err(Error::refused(said!("there is nothing to search for")));
+            return Err(Error::refused(said!("empty search")));
         }
         let body = match switches.regex {
             true => text.to_string(),

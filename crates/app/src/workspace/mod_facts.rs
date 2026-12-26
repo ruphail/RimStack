@@ -129,17 +129,30 @@ impl App {
             .library
             .as_ref()
             .is_some_and(|l| Arc::ptr_eq(l, library));
-        let mut by = if same {
-            (*slot.by).clone()
-        } else {
-            FactsBy::new()
-        };
+        if same {
+            Arc::make_mut(&mut slot.by).extend(found);
+            return true;
+        }
+        let mut by = FactsBy::new();
         by.extend(found);
         *slot = Read {
             library: Some(library.clone()),
             by: Arc::new(by),
         };
         true
+    }
+
+    /// Read from the file once, then kept as last written.
+    pub(super) fn facts_record(&self, game: &str) -> ModFacts<Facts> {
+        let mut kept = self.facts_kept().held();
+        match &*kept {
+            Some(record) if record.game() == game => record.clone(),
+            _ => {
+                let read = ModFacts::read(&self.facts_file(), game);
+                *kept = Some(read.clone());
+                read
+            }
+        }
     }
 
     pub(super) fn keep_record(
@@ -150,10 +163,11 @@ impl App {
     ) {
         static WRITING: Mutex<()> = Mutex::new(());
         let _writing = WRITING.held();
-        if !self.facts_run_current(run) {
-            return;
+        record.fill_from(self.facts_record(record.game()));
+        if self.facts_run_current(run) {
+            record.keep_only(installed);
         }
-        record.keep_only(installed);
+        *self.facts_kept().held() = Some(record.clone());
         if let Err(problem) = record.write(&self.facts_file()) {
             rimstack_core::problem!("what the mods' files hold was not kept: {problem}");
         }
@@ -251,6 +265,19 @@ mod tests {
     }
 
     fn later(dir: &std::path::Path) {
+        // Windows opens a folder only with FILE_FLAG_BACKUP_SEMANTICS, and
+        // sets its times only with write access.
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(0x0200_0000)
+                .open(dir)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
         let file = std::fs::File::open(dir).unwrap();
         let at = SystemTime::now() + Duration::from_secs(900);
         file.set_modified(at).unwrap();
@@ -302,8 +329,9 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         let format = format!("\"format\":{}", rimstack_core::kept::mod_facts::FORMAT);
         std::fs::write(&file, text.replacen(&format, "\"format\":0", 1)).unwrap();
-        start(&app);
-        assert_eq!(app.mods_read(), 4);
+        let again = crate::workspace::tests::reopened(&tmp);
+        start(&again);
+        assert_eq!(again.mods_read(), 2);
     }
 
     #[test]

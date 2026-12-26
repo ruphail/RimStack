@@ -1,7 +1,7 @@
 use super::App;
 use rimstack_core::base::error::Error;
 use rimstack_core::base::sentence::Sentence;
-use rimstack_core::rimworld::{rimsaves, saves};
+use rimstack_core::rimworld::{savemods, saves};
 use rimstack_core::{say, say_n};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -12,7 +12,8 @@ pub struct SavesReport {
     pub rows: Vec<saves::Row>,
     pub folders: Vec<String>,
     pub current_folder: Option<String>,
-    pub rimsaves: bool,
+    /// A mod keeps the saves in more than one folder: RimSaves, or UI Rethemed - Saves.
+    pub in_folders: bool,
     /// `None` if none does.
     pub all_from: Option<String>,
 }
@@ -106,7 +107,7 @@ pub fn shown<'a>(report: &'a SavesReport, folder: &str, filter: &str) -> SavesSh
                 )));
                 about.push(say_n!(compared.mods, "{} mod", "{} mods"));
             }
-            if report.rimsaves && folder.is_empty() {
+            if report.in_folders && folder.is_empty() {
                 about.push(Sentence::Plain(row.folder.clone()));
             }
             let dir = std::path::Path::new(&row.path).parent();
@@ -161,15 +162,16 @@ impl App {
                     });
                     saves::Row::of(
                         save,
-                        rimsaves::facts(&rimsaves::meta(&config, &save.name)),
-                        rimsaves::preview(&config, &save.name),
+                        savemods::facts(&savemods::meta(&config, &save.name)),
+                        savemods::preview(&config, &save.name),
+                        savemods::backups(&config, &save.name),
                         compared,
                     )
                 })
                 .collect(),
             _ => Vec::new(),
         };
-        let kept = config.as_deref().and_then(rimsaves::settings);
+        let kept = config.as_deref().and_then(savemods::settings);
         let mut folders = kept.as_ref().map_or(Vec::new(), |s| s.folders.clone());
         for row in &rows {
             if !folders.contains(&row.folder) {
@@ -185,7 +187,7 @@ impl App {
             .collect();
         SavesReport {
             all_from: saves::version_all_share(&versions),
-            rimsaves: kept.is_some(),
+            in_folders: folders.len() > 1,
             folders,
             current_folder: kept.map(|s| s.current),
             rows,
@@ -193,10 +195,7 @@ impl App {
     }
 
     pub fn back_up_newest_save(&self, into: &str, kept: usize) -> Result<(), Error> {
-        let Some(newest) = self
-            .saves_dir()
-            .and_then(|dir| saves::list(&dir).into_iter().next())
-        else {
+        let Some(newest) = self.saves_dir().and_then(|dir| saves::newest(&dir)) else {
             return Ok(());
         };
         let backups = self.data_dir().join(into);
@@ -238,7 +237,10 @@ mod tests {
         assert!(none["saves"].as_array().unwrap().is_empty());
         let some = crate::words::as_shown(&shown(&report, "", " COLO"));
         assert_eq!(some["saves"].as_array().unwrap().len(), 1);
-        assert_eq!(save["dir"], saves.to_string_lossy().as_ref());
+        assert_eq!(
+            save["dir"].as_str().unwrap().replace('\\', "/"),
+            saves.to_string_lossy().replace('\\', "/")
+        );
         assert_eq!(all["heading"], "1");
         let elsewhere = crate::words::as_shown(&shown(&report, "Other", ""));
         assert_eq!(elsewhere["saves"].as_array().unwrap().len(), 0);

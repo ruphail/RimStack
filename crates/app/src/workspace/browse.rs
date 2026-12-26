@@ -5,24 +5,36 @@ mod sorts;
 use super::{App, now_secs, written};
 use rimstack_core::base::error::Error;
 use rimstack_core::base::locks::Held;
-use rimstack_core::mods::library::Library;
+use rimstack_core::mods::library::{Installed, Library, ModId};
 use rimstack_core::rimworld::paths::Source;
 use rimstack_core::rimworld::workshop::{self, Details};
 use rimstack_core::rimworld::workshopindex::{self, Entry, Index};
-use rimstack_core::rimworld::workshopsearch::Query;
+use rimstack_core::rimworld::workshopsearch::{Order, Query};
 use rimstack_core::rimworld::workshopsweep::{self, Sweep};
 pub use rimstack_core::sources::browse::Sort;
-use rimstack_core::sources::browse::{Browse, Cache, Canned, Fixture, Request};
+use rimstack_core::sources::browse::{
+    Browse, Cache, Canned, Failure, Fixture, Pages, Request, Site,
+};
 use rimstack_core::sources::previews;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-pub use shown::{Marks, Part, Results, Row, Shown};
+pub use shown::{Marks, Offer, Part, Removal, Results, Row, Shown};
 pub use sidebar::{Chip, Facet, Picked, Sidebar};
 pub use sorts::{SortOffer, chosen, effective, offers, sort_of};
+
+#[cfg(not(test))]
+pub(super) fn site_pages() -> Arc<dyn Pages> {
+    Arc::new(rimstack_core::sources::browse::Online)
+}
+
+#[cfg(test)]
+pub(super) fn site_pages() -> Arc<dyn Pages> {
+    Arc::new(tests::Offline)
+}
 
 pub type Each<'a> = dyn Fn(&str, Option<PathBuf>, Vec<bool>) -> bool + Sync + 'a;
 
@@ -36,7 +48,6 @@ pub enum Related {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Defaults {
-    pub ready: bool,
     pub key_mode: bool,
     pub sorts: Vec<Sort>,
 }
@@ -88,7 +99,7 @@ fn is_workshop_folder(folder: &str) -> bool {
     !folder.is_empty() && folder.chars().all(|c| c.is_ascii_digit())
 }
 
-fn installed_in(library: &Library) -> impl Iterator<Item = String> + '_ {
+fn installed_in(library: &Library) -> impl Iterator<Item = (ModId, &Installed)> {
     // SteamCMD puts a mod in the game's own folder under its Workshop id.
     let ours = |source: Source, folder: &str| match source {
         Source::Workshop => true,
@@ -97,16 +108,46 @@ fn installed_in(library: &Library) -> impl Iterator<Item = String> + '_ {
     };
     library
         .loadable()
-        .map(|(_, m)| m)
-        .filter(move |m| ours(m.source, &m.folder))
-        .map(|m| m.folder.clone())
+        .filter(move |(_, m)| ours(m.source, &m.folder))
 }
+
+/// By Workshop id; the subscription where a copy of it is in the game's Mods folder too.
+/// `linked`: the mods of that folder that are links into Steam's, subscriptions as well.
+fn held_in(
+    library: &Library,
+    linked: &HashMap<ModId, String>,
+) -> HashMap<String, Option<shown::Held>> {
+    let mut copies: HashMap<String, Vec<ModId>> = HashMap::new();
+    for (id, m) in library.loadable() {
+        if let Some(key) = m.key() {
+            copies.entry(key).or_default().push(id);
+        }
+    }
+    let mut held = HashMap::new();
+    for (mod_id, m) in installed_in(library) {
+        let subscribed = m.source == Source::Workshop || linked.contains_key(&mod_id);
+        if subscribed || !held.contains_key(&m.folder) {
+            let copies = m.key().and_then(|key| copies.get(&key).cloned());
+            let found = copies.map(|copies| shown::Held {
+                mod_id,
+                subscribed,
+                copies,
+            });
+            held.insert(m.folder.clone(), found);
+        }
+    }
+    held
+}
+
+const PAGE: usize = 30;
+/// Small enough that the made-up Workshop's few mods fill several pages.
+const FIXTURE_PAGE: usize = 3;
 
 impl App {
     pub fn browse_page(&self) -> usize {
         match self.fixture {
-            true => 3,
-            false => 30,
+            true => FIXTURE_PAGE,
+            false => PAGE,
         }
     }
 
@@ -121,16 +162,42 @@ impl App {
         }
     }
 
+    fn index_files(&self) -> (PathBuf, PathBuf) {
+        (
+            workshopindex::file_in(&self.data_dir),
+            workshopsweep::file_in(&self.data_dir),
+        )
+    }
+
     pub fn workshop_index(&self) -> Arc<Index> {
-        let file = workshopindex::file_in(&self.data_dir);
-        let swept = workshopsweep::file_in(&self.data_dir);
+        let (file, swept) = self.index_files();
         let key = (written(file.clone()), written(swept.clone()));
         self.workshop_index
             .get(key, || Index::read(&file).with_sweep(&Sweep::read(&swept)))
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_site(self, site_pages: Arc<dyn Pages>) -> Self {
+        Self {
+            site_pages,
+            site: Default::default(),
+            ..self
+        }
+    }
+
     pub fn browse_source(&self) -> Arc<dyn Browse> {
-        self.keyed_source().unwrap_or_else(|| self.kept_source())
+        self.keyed_source().unwrap_or_else(|| self.site_source())
+    }
+
+    fn site_source(&self) -> Arc<dyn Browse> {
+        if self.fixture {
+            return self.kept_source();
+        }
+        let (file, swept) = self.index_files();
+        self.site.get((written(file), written(swept)), || {
+            let index = self.database_there().then(|| self.workshop_index());
+            Site::new(self.site_pages.clone(), index)
+        })
     }
 
     fn kept_source(&self) -> Arc<dyn Browse> {
@@ -155,7 +222,6 @@ impl App {
         let opened = self.fixture || self.browse_open.load(Ordering::Relaxed);
         let key_mode = self.key_mode();
         Defaults {
-            ready: self.fixture || key_mode || self.database_there(),
             key_mode,
             sorts: match opened || key_mode {
                 true => self.browse_source().sorts(),
@@ -167,14 +233,20 @@ impl App {
     pub fn installed_workshop(&self) -> HashSet<String> {
         let mut ids: HashSet<String> = self.steam_record().times.keys().cloned().collect();
         if let Ok((library, _)) = self.library().as_ref().as_ref() {
-            ids.extend(installed_in(library));
+            ids.extend(installed_in(library).map(|(_, m)| m.folder.clone()));
         }
         ids
     }
 
     pub(crate) fn marks(&self) -> Marks {
+        let recorded = self.steam_record();
+        let recorded = recorded.times.keys().map(|id| (id.clone(), None));
+        let mut installed: HashMap<_, _> = recorded.collect();
+        if let Ok((library, _)) = self.library().as_ref().as_ref() {
+            installed.extend(held_in(library, &self.linked_into_steam(library)));
+        }
         Marks {
-            installed: self.installed_workshop(),
+            installed,
             listed: self.listed_ids().into_iter().collect(),
         }
     }
@@ -206,20 +278,40 @@ impl App {
         offset: usize,
         count: usize,
     ) -> Result<Results, Error> {
-        let keyed = self.keyed_source();
-        let source = keyed.clone().unwrap_or_else(|| self.kept_source());
+        let Some(keyed) = self.keyed_source() else {
+            return self.search_without_key(asked, offset, count);
+        };
         self.steam_unasked();
-        let problem = match self.search_in(&*source, asked, offset, count) {
+        let problem = match self.search_in(&*keyed, asked, offset, count) {
             Err(problem) => problem,
             found => return found,
         };
-        let Some(failure) = keyed.and(self.steam_failure()) else {
+        let Some(failure) = self.steam_failure() else {
             return Err(problem);
         };
         rimstack_core::problem!("{problem}");
         let notice = self.steam_refusal_told(failure);
-        let mut results = self.search_in(&*self.kept_source(), asked, offset, count)?;
+        let mut results = match failure {
+            Failure::Status(401 | 403) => self.search_without_key(asked, offset, count)?,
+            _ => self.search_in(&*self.kept_source(), asked, offset, count)?,
+        };
         results.notice = Some(notice);
+        Ok(results)
+    }
+
+    fn search_without_key(
+        &self,
+        asked: &Asked,
+        offset: usize,
+        count: usize,
+    ) -> Result<Results, Error> {
+        let problem = match self.search_in(&*self.site_source(), asked, offset, count) {
+            Err(problem) if self.database_there() => problem,
+            found => return found,
+        };
+        rimstack_core::problem!("{problem}");
+        let mut results = self.search_in(&*self.kept_source(), asked, offset, count)?;
+        results.notice = Some(super::key::unreachable());
         Ok(results)
     }
 
@@ -231,9 +323,13 @@ impl App {
         count: usize,
     ) -> Result<Results, Error> {
         let owned = asked.picked.hide_unowned.then(|| self.owned_dlc());
+        let installed = asked
+            .picked
+            .hide_installed
+            .then(|| self.installed_workshop().into_iter().collect());
         let request = Request {
             query: Query::parse(&asked.text),
-            filters: asked.picked.filters(owned),
+            filters: asked.picked.filters(owned, installed),
             sort: asked.sort,
             collections: asked.collections,
             offset,
@@ -261,7 +357,14 @@ impl App {
         })
     }
 
-    pub fn browse_related(&self, id: &str, which: Related) -> Result<Results, Error> {
+    /// What was picked in the filters narrows an author's mods alone: a mod's requirements, what
+    /// needs it and a collection are given whole.
+    pub fn browse_related(
+        &self,
+        id: &str,
+        which: Related,
+        picked: &Picked,
+    ) -> Result<Results, Error> {
         let source = self.browse_source();
         let ids = match which {
             Related::Requires => source.requires(id)?,
@@ -269,14 +372,50 @@ impl App {
             Related::SameAuthor => source.same_author(id)?,
             Related::Collection => source.collection_items(&[id.to_string()])?,
         };
+        let (ids, sidebar) = match which {
+            Related::SameAuthor => {
+                let (ids, sidebar) = self.narrowed(&*source, ids, picked);
+                (ids, Some(sidebar))
+            }
+            _ => (ids, None),
+        };
         let rows = self.rows_of(&*source, &ids);
         Ok(Results {
             total: rows.len(),
             more: false,
             rows,
             notice: None,
-            sidebar: None,
+            sidebar,
         })
+    }
+
+    /// Those of `ids` the filters keep, in their order, and the filters counted over `ids`.
+    fn narrowed(
+        &self,
+        source: &dyn Browse,
+        ids: Vec<String>,
+        picked: &Picked,
+    ) -> (Vec<String>, Sidebar) {
+        let filters = picked.filters(
+            picked.hide_unowned.then(|| self.owned_dlc()),
+            picked
+                .hide_installed
+                .then(|| self.installed_workshop().into_iter().collect()),
+        );
+        let among = Index::new(ids.iter().filter_map(|id| source.entry(id)).collect());
+        let everything = Query::default();
+        let kept = among.search(&everything, &filters, Order::Newest, 0, ids.len());
+        let sidebar = Sidebar::of(
+            Some(&among.counts(&everything, &filters)),
+            &source.catalog(),
+            picked,
+            self.paths().game_version.as_deref(),
+            false,
+            kept.total,
+        );
+        let kept: HashSet<String> = kept.ids.into_iter().collect();
+        let ids = ids.into_iter().filter(|id| kept.contains(id)).collect();
+        (ids, sidebar)
     }
 
     /// Slow on the first ask of an id, when Steam is asked; no lock is held meanwhile.
@@ -315,17 +454,9 @@ impl App {
             Ok(details) => (details, None),
             Err(problem) => (None, Some(problem.sentence().clone())),
         };
-        let entry = source.entry(id).or_else(|| {
-            details.as_ref().map(|d| Entry {
-                id: d.id.clone(),
-                title: d.title.clone(),
-                author: None,
-                package_id: None,
-                tags: Vec::new(),
-                requires: Vec::new(),
-                dlc: Vec::new(),
-            })
-        })?;
+        let entry = source
+            .entry(id)
+            .or_else(|| details.as_ref().map(|d| Entry::of(d)))?;
         if let Some(details) = details.as_ref().filter(|d| d.size > 0) {
             self.list_size_known(id, details.size);
         }

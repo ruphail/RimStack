@@ -142,10 +142,11 @@ impl Workshop {
             Toggle::new(id, on, title)
                 .silent()
                 .on_flip(crate::ui::act(cx, move |w: &mut Self, on: bool, _, cx| {
-                    w.ask(|asked| set(&mut asked.picked, on), cx)
+                    w.filter(|picked| set(picked, on), cx)
                 }))
         };
-        let hide_words = put(&say!("Hide mods that need an expansion I don't own"));
+        let hide_words = put(&say!("Hide mods that need missing DLC"));
+        let hide_installed_words = put(&say!("Hide mods you have"));
         let content = div()
             .flex()
             .flex_col()
@@ -154,9 +155,18 @@ impl Workshop {
             .pr(theme::GAP_CARD + crate::ui::page::room(theme))
             .child(caps(theme, &put(&say!("Categories"))))
             .children(facets.types.iter().map(|f| self.facet(theme, f, false, cx)))
-            .children(facets.versions.iter().map(|f| self.facet(theme, f, false, cx)))
+            .children(
+                facets
+                    .versions
+                    .iter()
+                    .map(|f| self.facet(theme, f, false, cx)),
+            )
             .when(!facets.dlc.is_empty(), |d| {
-                d.child(div().pt(theme::GAP).child(caps(theme, &put(&say!("Required DLC")))))
+                d.child(
+                    div()
+                        .pt(theme::GAP)
+                        .child(caps(theme, &put(&say!("Required DLC")))),
+                )
             })
             .children(facets.dlc.iter().map(|f| self.facet(theme, f, true, cx)))
             .child(
@@ -164,9 +174,12 @@ impl Workshop {
                     .flex()
                     .items_center()
                     .gap(theme::GAP)
-                    .child(switch("hide-unowned", facets.hide_unowned, hide_words.clone(), |p, on| {
-                        p.hide_unowned = on
-                    }))
+                    .child(switch(
+                        "hide-unowned",
+                        facets.hide_unowned,
+                        hide_words.clone(),
+                        |p, on| p.hide_unowned = on,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -174,6 +187,26 @@ impl Workshop {
                             .sized_text(theme, theme.small())
                             .text_color(c.ink2)
                             .child(hide_words),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme::GAP)
+                    .child(switch(
+                        "hide-installed",
+                        facets.hide_installed,
+                        hide_installed_words.clone(),
+                        |p, on| p.hide_installed = on,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .sized_text(theme, theme.small())
+                            .text_color(c.ink2)
+                            .child(hide_installed_words),
                     ),
             )
             .child(
@@ -204,9 +237,7 @@ impl Workshop {
                                 div()
                                     .sized_text(theme, theme.caption())
                                     .text_color(c.ink3)
-                                    .child(put(&say!(
-                                        "Items Steam has banned or removed are left out unless this is on."
-                                    ))),
+                                    .child(put(&say!("Include banned and removed items."))),
                             ),
                     ),
             );

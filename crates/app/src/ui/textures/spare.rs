@@ -27,7 +27,7 @@ impl Textures {
                 sizes::of_bytes(found.bytes()).inside()
             )),
         };
-        let heading = put(&say!("Workshop mods: DDS files that repeat their PNG"));
+        let heading = put(&say!("Workshop DDS files that duplicate PNGs"));
         div()
             .flex()
             .flex_col()
@@ -56,7 +56,7 @@ impl Textures {
                     )
                     .when(found.files() > 0, |d| {
                         d.child(
-                            Btn::new("delete-spare", put(&say!("Delete them…")))
+                            Btn::new("delete-spare", put(&say!("Delete DDS files…")))
                                 .danger()
                                 .enabled(!self.busy)
                                 .on_click(

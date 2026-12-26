@@ -24,7 +24,7 @@ fn moving_a_divider_leaves_the_load_order_model_and_what_follows_it_alone() {
     cx.update(|cx| {
         mods.update(cx, |mods, cx| {
             let was = mods.layout.inactive_width;
-            mods.nudge_grip(Grip::Inactive, &right, cx);
+            mods.nudge_grip(Grip::Inactive, &right, gpui::px(1440.), cx);
             assert_ne!(mods.layout.inactive_width, was);
             let area = gpui::Bounds::new(
                 gpui::point(gpui::px(0.), gpui::px(0.)),

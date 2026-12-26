@@ -1,6 +1,6 @@
 use super::Downloads;
-use super::pane::SideDivider;
 use crate::ui::card::Card;
+use crate::ui::divider::SideDivider;
 use crate::ui::field::Field;
 use crate::ui::page::{page, room};
 use crate::ui::problem::problem;
@@ -26,13 +26,13 @@ impl Downloads {
             text: &self.pasted,
             icon: "link",
             placeholder: put(&say!(
-                "Paste Workshop links, collection links, mod ids or Git links"
+                "Paste a mod ID, Workshop link, collection link or Git URL"
             )),
             found: None,
             keys: None,
         };
         let look = match self.queue_busy {
-            true => put(&say!("Asking Steam…")),
+            true => put(&say!("Contacting Steam…")),
             false => put(&say!("Look up")),
         };
         div()
@@ -47,7 +47,7 @@ impl Downloads {
             .child(
                 Btn::new("look-up", look)
                     .tip(put(&say!(
-                        "Looks up what is pasted beside it: paste a link or an id first."
+                        "Paste a link or ID in the field, then look it up."
                     )))
                     .primary_if(typed)
                     .enabled(!self.queue_busy && typed)
@@ -61,7 +61,7 @@ impl Downloads {
             return None;
         }
         let said = put(&say!(
-            "Steam is asked about the installed Workshop mods and the mods SteamCMD put in the game's Mods folder (only their Workshop ids are sent) and Git about each checkout, as often as chosen. Steam then downloads the newer versions, SteamCMD downloads again the mods RimStack downloaded with it, and each checkout with no local changes is updated, except while the game runs."
+            "Update Workshop, SteamCMD and Git mods on schedule. Steam only receives Workshop IDs. Git skips mods with local changes and waits for the game to close."
         ));
         Some(
             div()
@@ -87,7 +87,7 @@ impl Downloads {
                                         .sized_text(theme, theme.body())
                                         .font_weight(theme.semibold)
                                         .text_color(c.ink)
-                                        .child(put(&say!("Keep mods up to date by themselves?"))),
+                                        .child(put(&say!("Update mods automatically?"))),
                                 )
                                 .child(
                                     div()
@@ -124,11 +124,11 @@ impl Downloads {
             .gap(theme::GAP)
             .when(self.report.auto_updates, |d| {
                 let every = put(&self.report.update_every_said);
-                d.child(Chip::new(every).tone(c.ok).icon("refresh-cw").tip(put(&say!("Settings, Updates: Update by themselves"))))
+                d.child(Chip::new(every).tone(c.ok).icon("refresh-cw").tip(put(&say!("Update automatically in Settings under Updates"))))
             })
             .when(self.steam_waits, |d| {
                 d.child(
-                    Chip::new(put(&say!("Steam is not running: the updates wait for it")))
+                    Chip::new(put(&say!("Updates will start when Steam opens")))
                         .tone(c.warn)
                         .icon("clock"),
                 )
@@ -138,18 +138,18 @@ impl Downloads {
                 )
             })
             .when(self.updates_busy, |d| {
-                d.child(Chip::new(put(&say!("Asking Steam…"))))
+                d.child(Chip::new(put(&say!("Contacting Steam…"))))
             })
             .when(!self.updates_busy && shown.problem.is_some(), |d| {
                 d.child(
-                    Chip::new(put(&say!("Steam not reached")))
+                    Chip::new(put(&say!("Steam unavailable")))
                         .tone(c.err)
                         .icon("circle-alert"),
                 )
             })
             .when(quiet && shown.checked.is_some() && shown.count == 0, |d| {
                 d.child(
-                    Chip::new(put(&say!("All Workshop mods are current")))
+                    Chip::new(put(&say!("All Workshop mods are up to date")))
                         .tone(c.ok)
                         .icon("check"),
                 )
@@ -176,8 +176,8 @@ impl Downloads {
             .child(
                 Btn::new("check-now", put(&say!("Check now")))
                     .tip(match self.report.git_for_workshop {
-                        true => put(&say!("Asks Steam for the current version of each installed Workshop mod and of each SteamCMD download in the game's Mods folder (only their Workshop ids are sent), and Git for new commits on each checkout in the game's Mods folder and in the Workshop folder.")),
-                        false => put(&say!("Asks Steam for the current version of each installed Workshop mod and of each SteamCMD download in the game's Mods folder (only their Workshop ids are sent), and Git for new commits on each checkout in the game's Mods folder.")),
+                        true => put(&say!("Checks Workshop and SteamCMD mods on Steam and Git repositories in the Mods and Workshop folders. Steam only receives Workshop IDs.")),
+                        false => put(&say!("Checks Workshop and SteamCMD mods on Steam and Git repositories in the Mods folder. Steam only receives Workshop IDs.")),
                     })
                     .icon("refresh-cw")
                     .primary_if(shown.checked.is_none())
@@ -259,9 +259,9 @@ impl Downloads {
             .child(
                 Btn::new((key.0, key.1 * 2 + 1), "")
                     .spoken(put(&say!("What changed in {}", row.name.clone())))
-                    .tip(put(&say!("The mod's change notes on the Workshop.")))
+                    .tip(put(&say!("Workshop change notes")))
                     .icon("external-link")
-                    .on_click(move |_, _, cx| cx.open_url(&notes)),
+                    .on_click(move |_, _, cx| crate::ui::open_page(&notes, cx)),
             )
             .into_any_element()
     }
@@ -283,7 +283,7 @@ impl Downloads {
         } else {
             put(&say!("Update"))
         };
-        div()
+        let line = div()
             .flex()
             .items_center()
             .gap(theme::GAP_LARGE)
@@ -295,12 +295,15 @@ impl Downloads {
                 shown.row.name.clone(),
             ))
             .child(Chip::new(put(&shown.said)).tone(tone).max_width(width / 2.))
+            .when(shown.row.behind.is_some_and(|n| n > 0), |d| {
+                d.child(self.commits_button((key.0, key.1 * 3 + 2), shown.row, cx))
+            })
             .when(shown.updatable, |d| {
                 d.child(
-                    Btn::new((key.0, key.1 * 2), update)
+                    Btn::new((key.0, key.1 * 3), update)
                         .spoken(put(&say!("Update {}", shown.row.name.clone())))
                         .tip(put(&say!(
-                            "Updates to the newest commit; stops if the folder has local changes."
+                            "Updates to the latest commit unless there are local changes."
                         )))
                         .enabled(self.tasks.updating.is_none())
                         .primary_if(shown.due && !updating)
@@ -310,12 +313,18 @@ impl Downloads {
                 )
             })
             .child(
-                Btn::new((key.0, key.1 * 2 + 1), put(&say!("Show")))
+                Btn::new((key.0, key.1 * 3 + 1), put(&say!("Show")))
                     .spoken(put(&say!("Show {}", shown.row.name.clone())))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         crate::ui::navigate::go(crate::ui::navigate::Go::ShowMod(mod_id), cx)
                     })),
-            )
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme::GAP_TINY)
+            .child(line)
+            .children(self.commits_shown(theme, shown.row))
             .into_any_element()
     }
 
@@ -351,7 +360,7 @@ impl Downloads {
                     .map(|(at, row)| self.checkout_row(theme, ("failed", at), width, row, cx)),
             );
             let fold = cx.listener(|d, _, _, cx| d.fold("downloads-needs", cx));
-            let card = Card::new("needs-you", put(&say!("Needs you")))
+            let card = Card::new("needs-you", put(&say!("Needs attention")))
                 .tone(c.warn)
                 .note(count(needs))
                 .folds(self.is_folded("downloads-needs", false), fold)
@@ -365,7 +374,7 @@ impl Downloads {
         let behind = shown.count + shown.checkouts_due.len();
         if self.updates_busy || behind > 0 {
             let note = match self.updates_busy {
-                true => put(&say!("Asking Steam…")),
+                true => put(&say!("Contacting Steam…")),
                 false => put(&say!("{} for active mods", shown.active.len())),
             };
             let mut actions: (Vec<AnyElement>, Pixels) = (Vec::new(), Pixels::ZERO);
@@ -374,9 +383,16 @@ impl Downloads {
                 let update = put(&say!("Update in Steam"));
                 actions.1 += btn_width(window, theme, &update, true, false);
                 let action = Btn::new("update-in-steam", update)
-                    .tip(put(&say!("Steam must be running. It downloads the newer version of each now; otherwise it does so the next time it starts.")))
+                    .tip(put(&say!(
+                        "Steam downloads updates now if open, or the next time it starts."
+                    )))
                     .icon("download")
-                    .primary_if(shown.active.iter().any(|row| row.row.origin == Origin::Steam))
+                    .primary_if(
+                        shown
+                            .active
+                            .iter()
+                            .any(|row| row.row.origin == Origin::Steam),
+                    )
                     .enabled(!self.tasks.running)
                     .on_click(cx.listener(|downloads, _, _, cx| downloads.update_in_steam(cx)));
                 actions.0.push(action.into_any_element());
@@ -385,7 +401,7 @@ impl Downloads {
                 let update = put(&say!("Update with SteamCMD"));
                 actions.1 += btn_width(window, theme, &update, true, false);
                 let action = Btn::new("update-with-steamcmd", update)
-                    .tip(put(&say!("For the mods SteamCMD put in the game's Mods folder: each is downloaded again and replaces its folder.")))
+                    .tip(put(&say!("SteamCMD replaces each selected mod in the Mods folder with a fresh download.")))
                     .icon("download")
                     .primary_if(!by_steam && !shown.active.is_empty())
                     .enabled(self.steamcmd && !self.tasks.running)
@@ -422,7 +438,7 @@ impl Downloads {
                             theme,
                             theme.small(),
                             c.ink3,
-                            shown.inactive.len().to_string(),
+                            crate::words::count(shown.inactive.len()),
                         ))
                         .into_any_element(),
                 );
@@ -507,22 +523,38 @@ impl Downloads {
             "{} mods have a replacement"
         ));
         let again = put(&say!("{} ignored", ignored));
-        let actions = match ignored > 0 {
-            true => (
-                vec![
-                    Chip::new(again.clone())
-                        .icon("eye-off")
-                        .tip(put(&say!("Suggest them again")))
-                        .on_click(
-                            "suggest-again",
-                            cx.listener(|d, _, _, cx| d.ignore_replacement(None, cx)),
-                        )
-                        .into_any_element(),
-                ],
-                chip_width(window, theme, &again, true),
-            ),
-            false => (Vec::new(), Pixels::ZERO),
-        };
+        let show_all = put(&say!("Show in the mod list"));
+        let mut buttons = Vec::new();
+        let mut shown = Pixels::ZERO;
+        if !self.replacements.is_empty() {
+            shown += chip_width(window, theme, &show_all, true) + theme::GAP;
+            buttons.push(
+                Chip::new(show_all)
+                    .icon("list")
+                    .tip(put(&say!("Show only mods with replacements")))
+                    .on_click(
+                        "show-replaced",
+                        cx.listener(|_, _, _, cx| {
+                            crate::ui::navigate::go(crate::ui::navigate::Go::ReplacedInMods, cx)
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if ignored > 0 {
+            shown += chip_width(window, theme, &again, true);
+            buttons.push(
+                Chip::new(again.clone())
+                    .icon("eye-off")
+                    .tip(put(&say!("Show replacement suggestions again")))
+                    .on_click(
+                        "suggest-again",
+                        cx.listener(|d, _, _, cx| d.ignore_replacement(None, cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let actions = (buttons, shown);
         let rows = self.replacements.iter().enumerate().map(|(at, old)| {
             let mod_id = old.mod_id;
             let page = crate::ui::workshop_page(&old.new_id);
@@ -567,22 +599,37 @@ impl Downloads {
                         ),
                 )
                 .when(!old.have_new, |d| {
+                    let new_id = old.new_id.clone();
                     d.child(
-                        Btn::new(("replacement", at), put(&say!("Replacement"))).tip(put(&say!("Workshop page of the replacement")))
+                        Btn::new(("replacement-subscribe", at), put(&say!("Subscribe")))
+                            .spoken(put(&say!("Subscribe to {}", old.new_name.clone())))
+                            .tip(put(&say!("Subscribe to the replacement in Steam")))
+                            .primary()
+                            .on_click(
+                                cx.listener(move |d, _, _, cx| d.subscribe(new_id.clone(), cx)),
+                            ),
+                    )
+                })
+                .when(!old.have_new, |d| {
+                    d.child(
+                        Btn::new(("replacement", at), put(&say!("Replacement")))
+                            .tip(put(&say!("Workshop page for replacement")))
                             .icon("external-link")
-                            .on_click(move |_, _, cx| cx.open_url(&page)),
+                            .on_click(move |_, _, cx| crate::ui::open_page(&page, cx)),
                     )
                 })
                 .child(
                     Btn::new(("show-old", at), put(&say!("Show old mod")))
                         .spoken(put(&say!("Show {}", old.name.clone())))
-                        .tip(put(&say!("The installed mod the list would replace")))
-                        .on_click(cx.listener(move |_, _, _, cx| crate::ui::navigate::go(crate::ui::navigate::Go::ShowMod(mod_id), cx))),
+                        .tip(put(&say!("Installed mod to replace")))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            crate::ui::navigate::go(crate::ui::navigate::Go::ShowMod(mod_id), cx)
+                        })),
                 )
                 .child(
                     Btn::new(("ignore-replacement", at), put(&say!("Ignore")))
                         .spoken(put(&say!("Ignore the replacement of {}", old.name.clone())))
-                        .tip(put(&say!("No replacement is suggested for this mod again")))
+                        .tip(put(&say!("Stop suggesting replacements for this mod")))
                         .icon("eye-off")
                         .on_click(
                             cx.listener(move |d, _, _, cx| d.ignore_replacement(Some(mod_id), cx)),
@@ -591,7 +638,9 @@ impl Downloads {
                 .child(
                     Btn::new(("unsubscribe", at), put(&say!("Unsubscribe…")))
                         .spoken(put(&say!("Unsubscribe from {}", old.name.clone())))
-                        .tip(put(&say!("Removes the replaced mod: Steam unsubscribes from it and deletes its folder")))
+                        .tip(put(&say!(
+                            "Steam unsubscribes from the replaced mod and deletes its folder"
+                        )))
                         .danger()
                         .on_click({
                             let name = old.name.clone();
@@ -716,7 +765,8 @@ impl Render for Downloads {
                 .on_drag_move::<SideDivider>(cx.listener(
                     |d, event: &DragMoveEvent<SideDivider>, _, cx| {
                         let at = event.event.position.x;
-                        d.set_side(event.bounds.right() - at - theme::HANDLE / 2., cx);
+                        d.side
+                            .set(event.bounds.right() - at - theme::HANDLE / 2., cx);
                     },
                 ))
                 .on_drop(cx.listener(|_, _: &SideDivider, _, _| {})),

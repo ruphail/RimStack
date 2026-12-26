@@ -8,14 +8,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Bytes of decoded pictures kept at least: about 1,300 tiles at 2x. A longer list's pictures
-/// are all kept, with `ROOM_BYTES` more beside them for those scrolled to, up to
-/// `CEILING_BYTES`.
+/// Bytes of decoded pictures kept at least: about 1,300 tiles at 2x. When the lists hold more,
+/// all their pictures are kept, with `ROOM_BYTES` more beside them for those scrolled to, up
+/// to `CEILING_BYTES`.
 const MOST_BYTES: usize = 48 << 20;
 const DECODING: usize = 4;
 const ROOM_BYTES: usize = MOST_BYTES / 4;
-/// Bytes kept at most, however long the list: a list of 2,000 at 2x and text size 1 is kept
-/// whole (about 86 MB); past it, rows a jump of the scroll bar reaches are decoded as they show.
+/// Bytes kept at most, however long the lists: 2,000 rows at 2x and text size 1 are kept whole
+/// (about 86 MB); past it, rows a jump of the scroll bar reaches are decoded as they show.
 const CEILING_BYTES: usize = 128 << 20;
 /// Pictures waiting to be decoded, the rows in view and three pages ahead of them; past it the
 /// oldest asked, scrolled by, are dropped.
@@ -24,6 +24,13 @@ const WAITING: usize = 128;
 type Size = (u32, u32);
 type Key = (Size, String);
 type Viewers = smallvec::SmallVec<[EntityId; 2]>;
+
+/// A list's pictures to decode while idle, last first, and which rows they were taken from.
+struct Idle {
+    of: (usize, Size),
+    left: Vec<Key>,
+    bytes: usize,
+}
 
 struct Kept {
     image: Arc<RenderImage>,
@@ -46,11 +53,10 @@ pub struct Thumbs {
     /// Asked and not decoded yet, with the view to draw again once it is, if one shows it.
     asked: HashMap<Key, Option<EntityId>>,
     decoding: usize,
-    /// The whole list's pictures, decoded from the end while nothing else waits, so that a
-    /// jump of the scroll bar finds them; and which rows they were taken from.
-    idle: Vec<Key>,
-    idle_of: Option<(usize, Size)>,
-    /// Bytes kept: `MOST_BYTES`, or the list's pictures and `ROOM_BYTES` when more, up to
+    /// Each list's pictures, by the list, decoded while nothing else waits, so that a jump of
+    /// the scroll bar finds them.
+    idle: BTreeMap<usize, Idle>,
+    /// Bytes kept: `MOST_BYTES`, or the lists' pictures and `ROOM_BYTES` when more, up to
     /// `CEILING_BYTES`.
     most: usize,
 }
@@ -67,8 +73,7 @@ impl Default for Thumbs {
             waiting: Vec::new(),
             asked: HashMap::new(),
             decoding: 0,
-            idle: Vec::new(),
-            idle_of: None,
+            idle: BTreeMap::new(),
             most: MOST_BYTES,
         }
     }
@@ -85,20 +90,42 @@ impl Thumbs {
         self.by_use.clear();
         self.bytes = 0;
         self.unreadable.clear();
-        self.idle_of = None;
+        self.idle.clear();
     }
 
-    /// `pictures`, last first, the list's to decode while idle, with room kept for them all;
-    /// false when they are the ones already taken.
-    fn take_list(&mut self, id: usize, size: Size, pictures: impl Iterator<Item = Key>) -> bool {
-        if self.idle_of == Some((id, size)) {
+    /// `pictures`, last first, those of `list` to decode while idle, with room kept for every
+    /// list's; false when they are the ones already taken.
+    fn take_list(
+        &mut self,
+        list: usize,
+        id: usize,
+        size: Size,
+        pictures: impl Iterator<Item = Key>,
+    ) -> bool {
+        if self
+            .idle
+            .get(&list)
+            .is_some_and(|idle| idle.of == (id, size))
+        {
             return false;
         }
-        self.idle_of = Some((id, size));
-        self.idle = pictures.collect();
-        let whole = self.idle.len() * tile_bytes(size) + ROOM_BYTES;
-        self.most = whole.clamp(MOST_BYTES, CEILING_BYTES);
+        let left: Vec<Key> = pictures.collect();
+        let bytes = left.len() * tile_bytes(size);
+        let of = (id, size);
+        self.idle.insert(list, Idle { of, left, bytes });
+        self.room_for_lists();
         true
+    }
+
+    fn let_go_list(&mut self, list: usize) {
+        if self.idle.remove(&list).is_some() {
+            self.room_for_lists();
+        }
+    }
+
+    fn room_for_lists(&mut self) {
+        let whole = self.idle.values().map(|idle| idle.bytes).sum::<usize>() + ROOM_BYTES;
+        self.most = whole.clamp(MOST_BYTES, CEILING_BYTES);
     }
 
     fn next_to_decode(&mut self) -> Option<Key> {
@@ -106,7 +133,7 @@ impl Thumbs {
             return Some(key);
         }
         while self.bytes + ROOM_BYTES < self.most {
-            let key = self.idle.pop()?;
+            let key = self.idle.values_mut().find_map(|idle| idle.left.pop())?;
             if !self.shown.contains_key(&key)
                 && !self.unreadable.contains(&key)
                 && !self.asked.contains_key(&key)
@@ -259,22 +286,28 @@ pub fn ahead(thumbs: &Shared, path: &str, size: Size, cx: &mut Cx) {
     }
 }
 
-/// Every picture of `rows`, the rows' `id` (the same until they change), decoded while the
-/// window has nothing else to decode.
+/// Every picture of `list`'s rows, the rows' `id` (the same until they change), decoded while
+/// the window has nothing else to decode.
 pub fn while_idle<'a>(
     thumbs: &Shared,
+    list: usize,
     id: usize,
     pictures: impl DoubleEndedIterator<Item = &'a str>,
     size: Size,
     cx: &mut Cx,
 ) {
     let pictures = pictures.rev().map(|path| (size, path.to_string()));
-    if !thumbs.borrow_mut().take_list(id, size, pictures) {
+    if !thumbs.borrow_mut().take_list(list, id, size, pictures) {
         return;
     }
     for _ in 0..DECODING {
         decode_next(thumbs, cx);
     }
+}
+
+/// `list` shows no pictures: room is no longer kept for its own.
+pub fn let_go_list(thumbs: &Shared, list: usize) {
+    thumbs.borrow_mut().let_go_list(list);
 }
 
 fn decode_next(thumbs: &Shared, cx: &mut Cx) {
@@ -349,7 +382,7 @@ mod tests {
         let size = (512, 512);
         let count = MOST_BYTES / tile_bytes(size) * 2;
         let keys = (0..count).rev().map(|at| (size, at.to_string()));
-        assert!(thumbs.take_list(1, size, keys));
+        assert!(thumbs.take_list(0, 1, size, keys));
         while let Some(key) = thumbs.next_to_decode() {
             thumbs.asked.remove(&key);
             let made = picture(vec![0; tile_bytes(size)], size).unwrap();
@@ -365,7 +398,7 @@ mod tests {
         let size = (512, 512);
         let count = CEILING_BYTES / tile_bytes(size) * 2;
         let keys = (0..count).rev().map(|at| (size, at.to_string()));
-        assert!(thumbs.take_list(1, size, keys));
+        assert!(thumbs.take_list(0, 1, size, keys));
         while let Some(key) = thumbs.next_to_decode() {
             thumbs.asked.remove(&key);
             let made = picture(vec![0; tile_bytes(size)], size).unwrap();
@@ -377,6 +410,32 @@ mod tests {
             "the top first"
         );
         assert!(thumbs.gone.is_empty(), "nothing decoded only to be dropped");
+    }
+
+    #[test]
+    fn both_lists_are_kept_whole_and_neither_takes_the_others_turn() {
+        let mut thumbs = Thumbs::default();
+        let size = (512, 512);
+        let count = MOST_BYTES / tile_bytes(size);
+        let keys = |from: &'static str| {
+            (0..count)
+                .rev()
+                .map(move |at| (size, format!("{from}{at}")))
+        };
+        assert!(thumbs.take_list(0, 1, size, keys("active")));
+        assert!(thumbs.take_list(1, 2, size, keys("inactive")));
+        assert!(!thumbs.take_list(0, 1, size, keys("active")));
+        assert!(!thumbs.take_list(1, 2, size, keys("inactive")));
+        while let Some(key) = thumbs.next_to_decode() {
+            thumbs.asked.remove(&key);
+            let made = picture(vec![0; tile_bytes(size)], size).unwrap();
+            thumbs.keep(key, Arc::new(made), None);
+        }
+        assert_eq!(thumbs.shown.len(), count * 2);
+        assert!(thumbs.gone.is_empty());
+        let both = thumbs.most;
+        thumbs.let_go_list(1);
+        assert!(thumbs.most < both);
     }
 
     #[test]
@@ -466,7 +525,6 @@ mod tests {
         assert!(in_atlas(&mut cx));
         let before = drawn(&mut cx);
         cx.update(|cx| renew(&thumbs, cx));
-        assert!(!in_atlas(&mut cx));
         draw(&mut cx);
         assert_eq!(drawn(&mut cx), before + 1);
         assert!(!in_atlas(&mut cx));

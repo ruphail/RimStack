@@ -40,6 +40,7 @@ impl Shell {
         let c = theme.colours;
         let height = theme.strip() - px(2.);
         let tasks = self.tasks(cx);
+        let pixel = super::around::around(cx).read(cx).pixel.clone();
         let lists = self.lists.clone();
         let tray = (!tasks.is_empty() || self.tray_open || self.tray_fading).then(|| {
             let said = match tasks.len() {
@@ -55,7 +56,7 @@ impl Shell {
                 .gap(theme::GAP_SMALL)
                 .cursor_pointer()
                 .role(gpui::Role::Button)
-                .aria_label(put(&say!("Background work")))
+                .aria_label(put(&say!("Background tasks")))
                 .child(self.spinner.clone())
                 .child(label(&theme, theme.small(), c.ink, said))
                 .on_click(cx.listener(|shell, _, _, cx| match shell.tray_open {
@@ -75,7 +76,7 @@ impl Shell {
             Btn::new("get-release", put(&say!("Get {}", version)))
                 .icon("external-link")
                 .height(height)
-                .tip(put(&say!("A newer version is published; opens its page")))
+                .tip(put(&say!("Open the latest release")))
                 .on_click(move |_, _, cx| cx.open_url(&page))
         });
         div()
@@ -96,20 +97,21 @@ impl Shell {
                     .flex_none()
                     .items_center()
                     .gap(theme::GAP_LARGE)
+                    .children(pixel.map(|said| label(&theme, theme.small(), c.ink2, said)))
                     .children(tray)
                     .children(release)
                     .child(
-                        Btn::new("support", "")
+                        Btn::new("support", put(&say!("Support")))
                             .icon("heart")
                             .icon_tone(c.err)
                             .height(height)
-                            .tip(put(&say!("Support RimStack")))
+                            .tip(put(&say!("Donations and Discord")))
                             .pops(|over, window, cx| {
                                 super::menu::open_above(over, super::support::menu(), window, cx)
                             }),
                     )
                     .child(
-                        Btn::new("keys", put(&say!("? Keys")))
+                        Btn::new("keys", put(&say!("? Shortcuts")))
                             .height(height)
                             .spoken(put(&say!("Keyboard shortcuts (F1)")))
                             .tip(put(&say!("Keyboard shortcuts (F1)")))
@@ -122,7 +124,7 @@ impl Shell {
                             Btn::new("history", put(&say!("History")))
                                 .icon("history")
                                 .height(height)
-                                .tip(put(&say!("What RimStack changed, and how to take it back")))
+                                .tip(put(&say!("Changes and how to undo them")))
                                 .pops(move |below, window, cx| {
                                     lists.update(cx, |lists, cx| {
                                         lists.toggle(Which::History, below, window, cx)
@@ -158,7 +160,7 @@ impl Shell {
                     d.child(
                         Btn::new(("tray-cancel", at), put(&say!("Cancel")))
                             .tip(put(&say!(
-                                "Stops after the current mod; what is already done is kept"
+                                "Stop after the current mod. Completed changes stay in place."
                             )))
                             .on_click(move |_, _, _| stop()),
                     )
@@ -183,7 +185,7 @@ impl Shell {
                 d.on_mouse_down_out(cx.listener(|shell, _, _, cx| shell.close_tray(cx)))
             })
             .child(
-                label(theme, theme.title(), c.ink, put(&say!("Background work")))
+                label(theme, theme.title(), c.ink, put(&say!("Background tasks")))
                     .font_weight(theme.semibold),
             )
             .when(tasks.is_empty(), |d| {
@@ -191,7 +193,7 @@ impl Shell {
                     theme,
                     theme.body(),
                     c.ink2,
-                    put(&say!("Nothing running")),
+                    put(&say!("No tasks running")),
                 ))
             })
             .children(rows);

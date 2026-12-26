@@ -48,7 +48,7 @@ impl Wire for Http {
             ureq::Error::StatusCode(code) => Failure::Status(code),
             _ => Failure::Unreachable,
         })?;
-        crate::base::web::read_text(&mut response, 64 * 1024 * 1024)
+        crate::base::web::read_text(&mut response, crate::base::web::MOST_STEAM_ANSWER)
             .map_err(|_| Failure::Unreachable)
     }
 }

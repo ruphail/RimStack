@@ -63,7 +63,7 @@ fn names(theme: &Theme, title: String, lead: String, named: &[Named]) -> Vec<Any
 fn text(theme: &Theme, colour: gpui::Hsla, said: String) -> AnyElement {
     div()
         .w_full()
-        .spaced_text(theme, theme.body(), 1.3)
+        .spaced_text(theme, theme.body(), theme::LEADING)
         .text_color(colour)
         .child(said)
         .into_any_element()
@@ -81,7 +81,7 @@ impl DetailsView {
         let active = self.shown.selected_active;
         let mut shown = vec![group_title(theme, put(&say!("Position")))];
         let position = match (active, details.category) {
-            (false, _) => put(&say!("Not active")),
+            (false, _) => put(&say!("Inactive")),
             (true, Some(category)) => put(&say!(
                 "{} of {}, in {}",
                 self.shown.position,
@@ -104,7 +104,7 @@ impl DetailsView {
             &details.requires,
         ));
         if active {
-            shown.push(group_title(theme, put(&say!("Own rules"))));
+            shown.push(group_title(theme, put(&say!("Custom rules"))));
             for (at, rule) in details.your_rules.iter().enumerate() {
                 let (first, then) = (rule.first, rule.then);
                 shown.push(
@@ -143,10 +143,10 @@ impl DetailsView {
                 shown.push(
                     div()
                         .pb(theme::GAP_SMALL)
-                        .spaced_text(theme, theme.body(), 1.3)
+                        .spaced_text(theme, theme.body(), theme::LEADING)
                         .text_color(c.moved)
                         .child(put(&say!(
-                            "Click the mod this one loads {} (Esc cancels)",
+                            "This mod will load {} the mod you click. Press Esc to cancel.",
                             how.inside()
                         )))
                         .into_any_element(),
@@ -209,10 +209,7 @@ impl DetailsView {
             for found in &details.detected {
                 let why = match found.code {
                     true => put(&found.why),
-                    false => put(&say!(
-                        "{}  (a hint; the game does not need this order)",
-                        found.why.inside()
-                    )),
+                    false => put(&say!("{} (suggested order, optional)", found.why.inside())),
                 };
                 shown.push(
                     div()
@@ -372,10 +369,7 @@ impl DetailsView {
                 );
             }
         }
-        shown.push(group_title(
-            theme,
-            put(&say!("Folders the game loads from")),
-        ));
+        shown.push(group_title(theme, put(&say!("Folders RimWorld loads"))));
         let folders: Vec<String> = details.load_folders.iter().map(put).collect();
         let folders = match folders.is_empty() {
             true => put(&say!("None")),
@@ -383,7 +377,7 @@ impl DetailsView {
         };
         shown.push(
             div()
-                .spaced_text(theme, theme.body(), 1.3)
+                .spaced_text(theme, theme.body(), theme::LEADING)
                 .text_color(c.ink)
                 .child(breakable(&folders))
                 .into_any_element(),
@@ -392,7 +386,7 @@ impl DetailsView {
         shown.push(
             div()
                 .pt(theme::GAP_SMALL)
-                .spaced_text(theme, theme.small(), 1.3)
+                .spaced_text(theme, theme.small(), theme::LEADING)
                 .text_color(c.ink2)
                 .child(put(&say!("For RimWorld {} and the active mods", version)))
                 .into_any_element(),
@@ -405,8 +399,8 @@ impl DetailsView {
                 c.ink,
                 put(&say_n!(
                     hidden,
-                    "{} texture set aside: renamed with .rimstack-hidden, so the game skips it.",
-                    "{} textures set aside: renamed with .rimstack-hidden, so the game skips them."
+                    "Set aside {} texture. The .rimstack-hidden suffix tells RimWorld to skip it.",
+                    "Set aside {} textures. The .rimstack-hidden suffix tells RimWorld to skip them."
                 )),
             ));
             shown.push(
@@ -414,7 +408,7 @@ impl DetailsView {
                     .flex()
                     .pt(theme::GAP_SMALL)
                     .child(
-                        Btn::new("unhide-mod", put(&say!("Bring back all")))
+                        Btn::new("unhide-mod", put(&say!("Restore all")))
                             .icon("eye-off")
                             .on_click(self.on_mods(|mods, cx| mods.unhide_chosen(cx))),
                     )
@@ -434,7 +428,7 @@ impl DetailsView {
             (read.0.count, read.1.assemblies.clone(), read.0.dds_made)
         });
         let contents: Vec<(Sentence, String)> = [
-            (say!("Kinds of content"), put(&details.contains)),
+            (say!("Content types"), put(&details.contains)),
             (say!("Assemblies"), assemblies),
             (
                 say!("Textures"),
@@ -445,7 +439,7 @@ impl DetailsView {
                 },
             ),
             (
-                say!("DDS made by RimStack"),
+                say!("DDS files created by RimStack"),
                 if dds > 0 {
                     dds.to_string()
                 } else {

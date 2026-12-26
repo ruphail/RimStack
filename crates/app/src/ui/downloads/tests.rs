@@ -204,9 +204,18 @@ fn drawn(
 ) -> Vec<Seen> {
     let (_tmp, mut cx, shell, downloads) = opened(text_scale, window);
     if let Some(side) = side {
-        cx.update(|cx| downloads.update(cx, |d, cx| d.set_side(side, cx)));
+        cx.update(|cx| downloads.update(cx, |d, cx| d.side.set(side, cx)));
         cx.run_until_parked();
     }
+    drawn_again(&mut cx, shell, &downloads)
+}
+
+#[cfg(target_os = "linux")]
+fn drawn_again(
+    cx: &mut HeadlessAppContext,
+    shell: WindowHandle<Shell>,
+    downloads: &Entity<Downloads>,
+) -> Vec<Seen> {
     watch::start();
     cx.update(|cx| downloads.update(cx, |_, cx| cx.notify()));
     cx.update_window(shell.into(), |_, window, cx| {
@@ -877,6 +886,54 @@ fn downloads_fits_the_first_window_with_its_side_pane_at_its_least() {
 }
 
 #[cfg(target_os = "linux")]
+fn show_commits(cx: &mut HeadlessAppContext, downloads: &Entity<Downloads>) -> ModId {
+    let id = cx.update(|cx| {
+        downloads.update(cx, |d, cx| {
+            let id = d.first_behind().unwrap();
+            d.toggle_commits(id, cx);
+            id
+        })
+    });
+    let started = Instant::now();
+    while !cx.update(|cx| downloads.read(cx).commits.contains_key(&id)) {
+        assert!(started.elapsed() < Duration::from_secs(20), "no commits");
+        crate::ui::made_up::step(cx);
+    }
+    id
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_git_mod_behind_opens_the_commits_its_update_brings() {
+    let (_tmp, mut cx, _shell, downloads) =
+        opened(1.0, &|_| size(crate::ui::WINDOW.0, crate::ui::WINDOW.1));
+    let id = show_commits(&mut cx, &downloads);
+    let texts: Vec<String> = cx.update(|cx| {
+        let notes = &downloads.read(cx).commits[&id];
+        notes.iter().map(|note| note.text.clone()).collect()
+    });
+    assert_eq!(texts.len(), 3, "{texts:?}");
+    assert_eq!(texts[0], "Fix an error on loading an old save");
+    cx.update(|cx| downloads.update(cx, |d, cx| d.toggle_commits(id, cx)));
+    assert!(cx.update(|cx| downloads.read(cx).commits.is_empty()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn downloads_fits_the_smallest_window_with_commits_shown() {
+    check_scene(
+        "Downloads, commits shown, smallest window",
+        30,
+        &|theme| size(theme.sized(1000.), theme.sized(560.)),
+        |text_scale, window| {
+            let (_tmp, mut cx, shell, downloads) = opened(text_scale, window);
+            show_commits(&mut cx, &downloads);
+            drawn_again(&mut cx, shell, &downloads)
+        },
+    );
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn the_side_pane_moves_by_its_keys_and_keeps_its_width() {
     let (_tmp, mut cx, shell, downloads) =
@@ -890,16 +947,17 @@ fn the_side_pane_moves_by_its_keys_and_keeps_its_width() {
     let shown = cx
         .update_window(shell.into(), |_, window, cx| {
             downloads.update(cx, |d, cx| {
-                d.nudge_side(&left, window, cx);
+                let shown = d.side_shown(&theme, window).unwrap();
+                d.side.nudge(&left, shown, cx);
                 d.side_shown(&theme, window)
             })
         })
         .unwrap();
-    let wider = super::pane::first_side(&theme) + theme.sized(24.);
+    let wider = crate::ui::divider::SidePane::first(&theme) + theme.sized(24.);
     assert_eq!(shown, Some(wider), "Left widens the pane on the right");
     cx.advance_clock(crate::ui::divider::SETTLED * 2);
     cx.run_until_parked();
-    let kept = cx.update(|cx| crate::ui::app(cx).downloads_side());
+    let kept = cx.update(|cx| crate::ui::app(cx).side_pane("Downloads"));
     assert_eq!(kept, Some(f32::from(wider).round()));
 }
 

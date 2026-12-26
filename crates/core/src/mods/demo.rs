@@ -28,14 +28,16 @@ const AUTHORS: [&str; 7] = [
     "Taranchuk",
 ];
 
-const ENDS: [(Category, usize); 7] = [
+const ENDS: [(Category, usize); 9] = [
     (Category::Loaders, 1),
     (Category::Game, 2),
     (Category::Libraries, 10),
     (Category::Content, 70),
     (Category::Patches, 85),
-    (Category::Textures, 95),
-    (Category::Interface, 100),
+    (Category::Textures, 93),
+    (Category::Sound, 95),
+    (Category::Interface, 97),
+    (Category::Translations, 100),
 ];
 
 pub fn generate(count: usize) -> Vec<Mod> {

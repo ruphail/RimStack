@@ -67,15 +67,25 @@ fn logging_frame(line: &str) -> bool {
     frame.starts_with("at Brutal.Logging.") || frame.starts_with("at Verse.Log.")
 }
 
+/// XML Extensions logs a failed patch as `[Mod - Start of stack trace]`, then the failure on the
+/// next line.
+fn patch_report(said: &str) -> Option<&str> {
+    said.trim_end()
+        .strip_suffix(" - Start of stack trace]")
+        .filter(|named| named.starts_with('['))
+}
+
 fn errors_stamped(text: &str) -> Vec<ErrorGroup> {
     let mut groups: Vec<ErrorGroup> = Vec::new();
     let mut by_kind: HashMap<String, usize> = HashMap::new();
     let mut open: Option<usize> = None;
-    for (number, line) in text.lines().enumerate() {
+    let mut lines = text.lines().enumerate().peekable();
+    while let Some((number, line)) = lines.next() {
         let Some(entry) = stamped(line) else {
             if let Some(at) = open.filter(|at| groups[*at].count == 1)
                 && !line.is_empty()
                 && !logging_frame(line)
+                && line != "[End of stack trace]"
             {
                 groups[at].trace.push(line.trim_end().to_string());
             }
@@ -90,6 +100,11 @@ fn errors_stamped(text: &str) -> Vec<ErrorGroup> {
                 Some((category, rest)) if category.starts_with('[') => rest,
                 _ => message,
             };
+            let failure = patch_report(said).and_then(|named| {
+                let (_, next) = lines.next_if(|(_, next)| stamped(next).is_none())?;
+                Some(format!("{named}] {next}"))
+            });
+            let said = failure.as_deref().unwrap_or(said);
             let at = *by_kind.entry(kind(said)).or_insert(groups.len());
             match groups.get_mut(at) {
                 Some(group) => group.count += 1,
@@ -106,8 +121,16 @@ fn errors_stamped(text: &str) -> Vec<ErrorGroup> {
     groups
 }
 
+/// A 1.7 log stamps its entries from the first lines on.
+const STAMPED_WITHIN: usize = 40;
+const VERSION_WITHIN: usize = 400;
+/// A shorter name is found inside too many words.
+const LEAST_NAME: usize = 5;
+
 fn is_stamped(text: &str) -> bool {
-    text.lines().take(40).any(|line| stamped(line).is_some())
+    text.lines()
+        .take(STAMPED_WITHIN)
+        .any(|line| stamped(line).is_some())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,7 +251,7 @@ pub fn mods_in<T: Copy + PartialEq>(group: &ErrorGroup, assemblies: &HashMap<Str
 /// The game's version as it writes it near the top of its log:
 /// `RimWorld 1.6.4871 rev600`.
 pub fn game_version(text: &str) -> Option<String> {
-    let lines = text.lines().take(400);
+    let lines = text.lines().take(VERSION_WITHIN);
     // A 1.7 log has the time, the level and "[Verse]" before it.
     let said = |line| {
         stamped(line)
@@ -240,21 +263,54 @@ pub fn game_version(text: &str) -> Option<String> {
     Some(version.trim_end().to_string())
 }
 
-/// Names under five letters are ignored.
-pub fn mentioned<T: Copy>(line: &str, names: &[(String, T)]) -> Option<T> {
-    let line = line.to_lowercase();
-    let whole = |name: &str| {
-        line.match_indices(name).any(|(at, _)| {
-            let before = line[..at].chars().next_back();
-            let after = line[at + name.len()..].chars().next();
-            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
-        })
-    };
+/// The mod an error begins with, as the game writes it before a patch that failed: `[Name] `.
+/// The longest name wins, as a name may hold brackets of its own.
+pub fn begins_with<'a>(head: &str, names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let said = head.strip_prefix('[')?;
     names
-        .iter()
-        .filter(|(name, _)| name.chars().count() >= 5 && whole(&name.to_lowercase()))
-        .max_by_key(|(name, _)| name.len())
-        .map(|(_, owner)| *owner)
+        .filter(|name| !name.is_empty())
+        .filter(|name| {
+            said.strip_prefix(*name)
+                .is_some_and(|rest| rest.starts_with("] "))
+        })
+        .max_by_key(|name| name.len())
+}
+
+/// Names to look for in a log's lines, lower-cased once; names shorter than `LEAST_NAME` are
+/// left out.
+pub struct Mentions<T> {
+    names: Vec<(String, T)>,
+}
+
+impl<T: Copy> Mentions<T> {
+    pub fn of(names: &[(String, T)]) -> Self {
+        let long = names
+            .iter()
+            .filter(|(name, _)| name.chars().count() >= LEAST_NAME);
+        Self {
+            names: long
+                .map(|(name, owner)| (name.to_lowercase(), *owner))
+                .collect(),
+        }
+    }
+
+    /// The longest name `line` holds as a whole word.
+    pub fn in_line(&self, line: &str) -> Option<T> {
+        let line = line.to_lowercase();
+        let whole = |name: &str| {
+            line.match_indices(name).any(|(at, _)| {
+                let before = line[..at].chars().next_back();
+                let after = line[at + name.len()..].chars().next();
+                !before.is_some_and(char::is_alphanumeric)
+                    && !after.is_some_and(char::is_alphanumeric)
+            })
+        };
+        self.names
+            .iter()
+            .filter(|(name, _)| whole(name))
+            .max_by_key(|(name, _)| name.len())
+            .map(|(_, owner)| *owner)
+    }
 }
 
 /// Newest first. Up to 1.6 the logs are in the settings folder, from 1.7 in `Logs`.
@@ -284,7 +340,7 @@ pub fn keep(log: &Path, dir: &Path, limit: usize) -> std::io::Result<()> {
     let copy = dir.join(format!("{stamp}.log"));
     if limit > 0 && !copy.exists() {
         std::fs::create_dir_all(dir)?;
-        std::fs::copy(log, &copy)?;
+        crate::base::atomic_file::copy(log, &copy)?;
     }
     let kept = kept(dir);
     for (_, old) in kept.iter().rev().skip(limit) {
@@ -585,7 +641,8 @@ Loaded 5 things
             ("Core".to_string(), 3),
             ("HAR".to_string(), 4),
         ];
-        let by = |line: &str| mentioned(line, &names);
+        let names = Mentions::of(&names);
+        let by = |line: &str| names.in_line(line);
         let line =
             "Mod Dynamic Animation Offsets dependency (c0ffee.rimworld.animations) needs a url";
         assert_eq!(by(line), Some(2));
@@ -650,5 +707,33 @@ Loaded 5 things
         ];
         assert_eq!(runs(&groups), [0, 1, 1, 1, 4, 5, 6]);
         assert!(runs(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_patch_report_of_xml_extensions_is_headed_by_the_failure_on_its_second_line() {
+        let text = "\
+2026-12-12 02:10:01.281 ERROR [Verse] [Roads: More - Start of stack trace]
+Verse.PatchOperationRemove(xpath=\"Defs/A\"): Failed to find a node with the given xpath
+[End of stack trace]
+Source file: /mods/1/Patches/a.xml
+
+    at Verse.Log.Error(String text) [0x7A]
+2026-12-12 02:10:01.300 ERROR [Verse] [Roads: More] Patch operation Verse.PatchOperationRemove(Defs/A) failed
+";
+        let found = super::errors(text);
+        let heads: Vec<&str> = found.iter().map(|group| group.head.as_str()).collect();
+        assert_eq!(
+            heads,
+            [
+                "[Roads: More] Verse.PatchOperationRemove(xpath=\"Defs/A\"): Failed to find a node with the given xpath",
+                "[Roads: More] Patch operation Verse.PatchOperationRemove(Defs/A) failed",
+            ]
+        );
+        assert_eq!(found[0].trace, ["Source file: /mods/1/Patches/a.xml"]);
+        assert_eq!(found[0].line, 1);
+        let named = |head| super::begins_with(head, ["Roads", "Roads: More"].into_iter());
+        assert_eq!(named(heads[1]), Some("Roads: More"));
+        assert_eq!(named("[Roads] fell"), Some("Roads"));
+        assert_eq!(named("Roads: More fell"), None);
     }
 }

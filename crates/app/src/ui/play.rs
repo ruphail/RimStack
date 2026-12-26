@@ -7,7 +7,7 @@ use super::widgets::{TextSized, label};
 use crate::words::put;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, div,
-    prelude::FluentBuilder, px,
+    prelude::FluentBuilder,
 };
 use rimstack_core::{say, say_n};
 
@@ -36,13 +36,13 @@ impl Shell {
             Told::ResetByGame(ids) => {
                 let said = say_n!(
                     ids.len(),
-                    "The game emptied its list of mods, as it does on a new version. The last launch from RimStack had {} mod.",
-                    "The game emptied its list of mods, as it does on a new version. The last launch from RimStack had {} mods."
+                    "RimWorld cleared the mod list. The last launch from RimStack used {} mod.",
+                    "RimWorld cleared the mod list. The last launch from RimStack used {} mods."
                 );
                 let (ids, mods) = (ids.clone(), self.sections.mods.downgrade());
                 notices::offer(
                     put(&said),
-                    put(&say!("Use that list")),
+                    put(&say!("Restore last list")),
                     move |_, cx| {
                         let ids = ids.clone();
                         let _ = mods.update(cx, |mods, cx| mods.use_list(ids, cx));
@@ -60,14 +60,14 @@ impl Shell {
                     .count(crate::workspace::load_order::Side::Active);
                 let said = say_n!(
                     ids.len(),
-                    "ModsConfig.xml was written outside RimStack and now lists {} mod; the list here has {}.",
-                    "ModsConfig.xml was written outside RimStack and now lists {} mods; the list here has {}.",
+                    "ModsConfig.xml changed outside RimStack. It now lists {} mod. Your list has {}.",
+                    "ModsConfig.xml changed outside RimStack. It now lists {} mods. Your list has {}.",
                     here
                 );
                 let mods = self.sections.mods.downgrade();
                 notices::offer(
                     put(&said),
-                    put(&say!("Use the file's")),
+                    put(&say!("Use file version")),
                     move |_, cx| {
                         let _ = mods.update(cx, |mods, cx| mods.keep_file(true, cx));
                     },
@@ -99,7 +99,7 @@ impl Shell {
                         .flex_none()
                         .items_center()
                         .h(theme.line(theme.body()))
-                        .child(div().size(px(7.)).rounded(px(3.5)).bg(c.warn)),
+                        .child(div().size(theme.dot()).rounded_full().bg(c.warn)),
                 )
                 .child(
                     div()
@@ -156,7 +156,7 @@ impl Shell {
                     Btn::new("sort-first", put(&say!("Sort first")))
                         .icon("arrow-up-down")
                         .fill()
-                        .tip(put(&say!("Shows the order the rules ask for, to keep or discard. Nothing is written before Save.")))
+                        .tip(put(&say!("Preview the new load order. Click Apply to reorder mods, then Save to update RimWorld.")))
                         .on_click(cx.listener(|shell, _, _, cx| {
                             shell.before_play = false;
                             shell.go(crate::ui::section::Section::Mods, cx);
@@ -166,7 +166,7 @@ impl Shell {
             })
             .when(errors, |d| {
                 d.child(
-                    Btn::new("show-problems", put(&say!("Show the problems")))
+                    Btn::new("show-problems", put(&say!("Show problems")))
                         .fill()
                         .on_click(cx.listener(|shell, _, _, cx| {
                             shell.before_play = false;
@@ -180,7 +180,7 @@ impl Shell {
                     Btn::new("find-broken-play", put(&say!("Find the broken mod")))
                         .icon("search")
                         .fill()
-                        .on_click(cx.listener(|shell, _, _, cx| shell.start_hunt(cx))),
+                        .on_click(cx.listener(|shell, _, _, cx| shell.start_hunt(Vec::new(), cx))),
                 )
             })
             .child(

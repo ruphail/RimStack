@@ -5,7 +5,7 @@ use crate::reports::{
     Summary,
 };
 use rimstack_core::base::error::Error;
-use rimstack_core::base::locks::Shared;
+use rimstack_core::base::locks::{Held, Shared};
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::base::translate::{LOCALE, detected};
 use rimstack_core::kept::owntheme;
@@ -16,6 +16,7 @@ use rimstack_core::sources::replacements;
 use rimstack_core::{said, say, say_n};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const GLANCED: usize = 3;
 
@@ -29,7 +30,7 @@ pub fn judge_folder(name: &str, typed: &str) -> FolderVerdict {
     };
     let typed = typed.trim();
     let judged = if typed.is_empty() {
-        Ok(say!("The folder found automatically is used"))
+        Ok(say!("Using the detected folder"))
     } else {
         judge(Os::running(), kind, std::path::Path::new(typed))
     };
@@ -100,6 +101,7 @@ pub fn effects(name: &str) -> Changes {
             "language" => Changes::LANGUAGE,
             "gitForWorkshop" => Changes::UPDATES,
             "showMature" => Changes::SOURCE,
+            "tagHeadings" => Changes::NOTES,
             "logsKept" => Changes::LOGS,
             "communityRules" | "fileHints" | "versionWarnings" | "versionAsideFor" => {
                 Changes::PROBLEMS
@@ -116,10 +118,6 @@ impl App {
 
     pub fn theme_file(&self) -> PathBuf {
         self.settings_file().with_file_name("theme.json")
-    }
-
-    fn rimsort_rules_file(&self) -> PathBuf {
-        self.rimsort_dir().join("dbs").join("userRules.json")
     }
 
     pub fn keep_setting(&self, name: &str, value: &str) -> Result<(), Error> {
@@ -163,6 +161,7 @@ impl App {
             version_aside_for: owned("versionAsideFor"),
             file_hints: settings.switch(Switch::FileHints),
             dim_left_out: settings.switch(Switch::DimLeftOut),
+            tag_headings: settings.switch(Switch::TagHeadings),
             git_for_workshop: settings.switch(Switch::GitForWorkshop),
             auto_updates: settings.switch(Switch::AutoUpdates),
             auto_updates_asked: settings.get(Switch::AutoUpdates.name()).is_some(),
@@ -188,7 +187,7 @@ impl App {
                 .map(String::from)
                 .collect(),
             setup_done: settings.get("setupDone").is_some(),
-            rimsort_rules: self.rimsort_rules_file().is_file(),
+            rimsort: self.rimsort_found(),
             official: self
                 .install()
                 .official()
@@ -205,7 +204,6 @@ impl App {
                 .join("steamcmd")
                 .to_string_lossy()
                 .into_owned(),
-            steamcmd_refused: rimstack_core::sources::redownload::refusal(),
             settings_file: self.settings_file().to_string_lossy().into_owned(),
             diagnostics_file: self.diagnostics_file().to_string_lossy().into_owned(),
             version: build_label(),
@@ -228,7 +226,7 @@ impl App {
             .count();
         let kept = config
             .as_deref()
-            .and_then(rimstack_core::rimworld::rimsaves::settings);
+            .and_then(rimstack_core::rimworld::savemods::settings);
         let last = rimstack_core::kept::launches::read(&self.launches_file()).pop();
         let ignored = self.replacements_ignored();
         let replacements = match &*self.library() {
@@ -246,12 +244,12 @@ impl App {
         let community = (*self.community()).as_ref().map_or(0, |c| c.len());
         let saved = match folders {
             0 | 1 => Sentence::Number(saves as i64),
-            _ => say!("{} in {} RimSaves folders", saves, folders),
+            _ => say!("{} in {} folders", saves, folders),
         };
         let counts = [
             (say!("Saves"), saved),
             (say!("Snapshots"), Sentence::Number(snapshots as i64)),
-            (say!("Own rules"), Sentence::Number(rules as i64)),
+            (say!("Custom rules"), Sentence::Number(rules as i64)),
             (
                 say!("Community rules"),
                 match community {
@@ -359,7 +357,7 @@ impl App {
         let name = name.trim();
         if name.is_empty() || name.contains(['/', '\\']) {
             return Err(Error::refused(said!(
-                "A language needs a name without slashes"
+                "Remove slashes from the language name"
             )));
         }
         let dir = self.languages_dir();
@@ -374,8 +372,8 @@ impl App {
     }
 
     pub fn own_colours(&self, theme: &str) -> Map<String, Value> {
-        let text = std::fs::read_to_string(self.theme_file()).unwrap_or_default();
-        let file = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+        let kept = self.own_theme.held().clone();
+        let file = kept.unwrap_or_else(|| self.read_own_theme());
         let known = self.settings().get("ownColoursFor").map(String::from);
         let flat_for = match known {
             Some(known) => known,
@@ -390,6 +388,15 @@ impl App {
         owntheme::colours_for(&file, theme, &flat_for)
     }
 
+    /// Kept for `own_colours`, which a change of appearance asks on the window's thread.
+    pub fn read_own_theme(&self) -> Arc<Value> {
+        rimstack_core::base::waits::slow("own colours");
+        let text = std::fs::read_to_string(self.theme_file()).unwrap_or_default();
+        let file = Arc::new(serde_json::from_str::<Value>(&text).unwrap_or(Value::Null));
+        *self.own_theme.held() = Some(file.clone());
+        file
+    }
+
     pub fn start_own_theme(&self, theme: &str, colours: &Value) -> Result<PathBuf, Error> {
         let file = self.theme_file();
         let now = std::fs::read_to_string(&file)
@@ -399,8 +406,10 @@ impl App {
             None => Some(json!({ theme: colours })),
             Some(now) => owntheme::with_theme(&now, theme, colours),
         };
-        if let Some(pretty) = wanted.and_then(|w| serde_json::to_string_pretty(&w).ok()) {
+        let pretty = wanted.and_then(|w| Some((serde_json::to_string_pretty(&w).ok()?, w)));
+        if let Some((pretty, wanted)) = pretty {
             rimstack_core::base::atomic_file::write(&file, pretty)?;
+            *self.own_theme.held() = Some(Arc::new(wanted));
             self.publish(Changes::THEME);
         }
         Ok(file)
@@ -413,41 +422,42 @@ impl App {
             (
                 "rules",
                 "Community Rules Database",
-                Sentence::named("Load-order rules, for Sort"),
+                Sentence::named("Adds load order rules"),
                 community::file_in(data),
             ),
             (
                 "worksOn",
                 "No Version Warning",
-                Sentence::named("Mods that work on this game version without saying so"),
+                Sentence::named("Identifies compatible mods with missing version info"),
                 community::works_on_file(data, &version),
             ),
             (
                 "replacements",
                 "Use This Instead",
-                Sentence::named("Maintained replacements for abandoned mods"),
+                Sentence::named("Suggests replacements for abandoned mods"),
                 replacements::file_in(data),
             ),
             (
                 "names",
                 "Steam Workshop Database",
-                Sentence::named("Names of mods that are not installed"),
+                Sentence::named("Looks up names of missing mods"),
                 workshopdb::file_in(data),
             ),
         ];
         all.into_iter()
             .map(|(id, name, used_for, file)| {
-                let updated = rimstack_core::base::watch::changed_at(&file) / 1000;
+                let updated = rimstack_core::base::fetched::checked_at(&file) / 1000;
                 let on = self.database_on(id);
                 let waiting = on && updated == 0;
                 Database {
                     id,
                     name,
                     used_for: if waiting {
-                        say!("Used once downloaded: {}", used_for.inside())
+                        say!("{} (pending download)", used_for.inside())
                     } else {
                         used_for
                     },
+                    file,
                     updated,
                     on,
                     waiting,
@@ -477,9 +487,44 @@ impl App {
     }
 
     pub fn download_databases(&self) -> Result<(), Error> {
+        let failed = self.fetch_databases(&|id| match id {
+            "names" => self.names_wanted(),
+            _ => self.database_on(id),
+        });
+        *self
+            .community_problem
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = failed.first().map(|why| why.sentence().clone());
+        self.publish(Changes::COMMUNITY | Changes::PROBLEMS);
+        failed.into_iter().next().map_or(Ok(()), Err)
+    }
+
+    /// Those in use not checked for a day; one never downloaded waits to be asked for.
+    fn databases_due(&self, now: u64) -> Vec<Database> {
+        const DAY: u64 = 24 * 60 * 60;
+        let mut all = self.databases();
+        all.retain(|d| d.on && d.updated > 0 && now.saturating_sub(d.updated) >= DAY);
+        all
+    }
+
+    /// Blocks on the network. A failure is only noted: the copies there stay in use, and the
+    /// next start tries again.
+    pub fn refresh_databases(&self) {
+        if self.fixture {
+            return;
+        }
+        let mut changed = self.databases_due(super::now_secs());
+        changed.retain(|d| !rimstack_core::base::fetched::still_current(&d.file));
+        let failed = self.fetch_databases(&|id| changed.iter().any(|d| d.id == id));
+        if failed.len() < changed.len() {
+            self.publish(Changes::COMMUNITY | Changes::PROBLEMS);
+        }
+    }
+
+    fn fetch_databases(&self, wanted: &dyn Fn(&str) -> bool) -> Vec<Error> {
         let data = self.data_dir();
         let mut failed: Vec<Error> = Vec::new();
-        if self.database_on("rules") {
+        if wanted("rules") {
             let file = community::file_in(data);
             match community::download(&file) {
                 Ok(fresh) => self.community.put(super::written(file), Some(fresh)),
@@ -488,33 +533,28 @@ impl App {
         }
         let paths = self.paths();
         let version = paths.game_version.as_deref();
-        if let Some(version) = version.filter(|_| self.database_on("worksOn")) {
+        if let Some(version) = version.filter(|_| wanted("worksOn")) {
             let file = community::works_on_file(data, version);
             match community::download_works_on(version, &file) {
                 Ok(fresh) => self.works_on.put(super::written(file), fresh),
                 Err(why) => failed.push(why),
             }
         }
-        if self.database_on("replacements") {
+        if wanted("replacements") {
             failed.extend(replacements::download(&replacements::file_in(data)).err());
             let _ = self.replacements();
         }
-        if self.names_wanted() {
+        if wanted("names") {
             let file = workshopdb::file_in(data);
             match workshopdb::download(&file) {
                 Ok(fresh) => self.workshop_names.put(super::written(file), fresh),
                 Err(why) => failed.push(why),
             }
         }
-        *self
-            .community_problem
-            .write()
-            .unwrap_or_else(|p| p.into_inner()) = failed.first().map(|why| why.sentence().clone());
-        self.publish(Changes::COMMUNITY | Changes::PROBLEMS);
         for why in &failed {
             rimstack_core::problem!("{why}");
         }
-        failed.into_iter().next().map_or(Ok(()), Err)
+        failed
     }
 
     /// Why the community data last failed to download, until one succeeds.
@@ -533,34 +573,10 @@ impl App {
         self.keep_setting("versionAsideFor", aside_for)
     }
 
-    pub fn import_rimsort_rules(&self) -> Sentence {
-        let path = self.rimsort_rules_file();
-        let read = std::fs::read_to_string(&path).map_err(|e| Error::file(&path, e));
-        let pairs = match read.and_then(|text| Ok(community::parse(&text)?.pairs())) {
-            Ok(pairs) => pairs,
-            Err(problem) => return problem.sentence().clone(),
-        };
-        let mut yours = self.user_rules().writing();
-        let added = yours.import(&pairs);
-        let kept = yours.clone();
-        drop(yours);
-        self.write_user_rules(kept);
-        if pairs.is_empty() {
-            return say!("RimSort has no rules of your own.");
-        }
-        self.publish(Changes::RULES | Changes::PROBLEMS);
-        say_n!(
-            pairs.len(),
-            "RimSort's {} rule: {} new, now yours here.",
-            "RimSort's {} rules: {} new, now yours here.",
-            added
-        )
-    }
-
     pub fn set_mod_settings_aside(&self) -> Sentence {
         let paths = self.paths();
         let Some(config) = paths.config.as_ref() else {
-            return say!("The game's settings folder is not known");
+            return say!("Settings folder unknown");
         };
         let aside = rimstack_core::sources::maintenance::free_folder(
             &self

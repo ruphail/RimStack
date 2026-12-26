@@ -15,7 +15,7 @@ impl Downloads {
     pub(crate) fn tasks_said(&self) -> Vec<String> {
         let mut said = Vec::new();
         if self.updates_busy {
-            said.push(put(&say!("Asking Steam for updates…")));
+            said.push(put(&say!("Checking Steam for updates…")));
         }
         if self.tasks.running && !self.tasks.note.is_empty() {
             said.push(self.tasks.note.clone());
@@ -62,7 +62,7 @@ impl Downloads {
                             asked.title.clone().unwrap_or_default()
                         )))
                         .icon("external-link")
-                        .on_click(move |_, _, cx| cx.open_url(&page)),
+                        .on_click(move |_, _, cx| crate::ui::open_page(&page, cx)),
                 )
             })
             .into_any_element()
@@ -106,6 +106,29 @@ impl Downloads {
                 )
                 .into_any_element()
         }));
+        let mods: Vec<String> = queue
+            .installed
+            .iter()
+            .chain(&queue.items)
+            .filter(|asked| asked.title.is_some())
+            .map(|asked| asked.id.clone())
+            .collect();
+        if !mods.is_empty() {
+            let activate = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                crate::ui::navigate::go(crate::ui::navigate::Go::Activate(mods.clone()), cx)
+            };
+            body.push(
+                div()
+                    .flex()
+                    .child(
+                        Btn::new("activate-looked-up", put(&say!("Activate these mods")))
+                            .icon("check")
+                            .tip(put(&say!("Activates installed mods now and the rest after download. You can undo this.")))
+                            .on_click(activate),
+                    )
+                    .into_any_element(),
+            );
+        }
         body.extend(
             queue
                 .repositories
@@ -143,7 +166,7 @@ impl Downloads {
                             d.child(
                                 Btn::new(("clone", at), clone)
                                     .tip(match self.report.git.is_some() {
-                                        true => put(&say!("git clone into the game's own Mods folder; Check for updates then asks its repository")),
+                                        true => put(&say!("Clone into the Mods folder. Check for updates uses Git for this mod.")),
                                         false => put(&say!("Git is not installed")),
                                     })
                                     .icon("download")
@@ -250,16 +273,8 @@ impl Downloads {
                 div()
                     .sized_text(theme, theme.small())
                     .text_color(c.ink3)
-                    .child(put(&say!("Fetches a mod without subscribing."))),
+                    .child(put(&say!("Download mods without subscribing to them."))),
             )
-            .when_some(self.report.steamcmd_refused.as_ref(), |card, refused| {
-                card.child(
-                    div()
-                        .sized_text(theme, theme.small())
-                        .text_color(c.ink3)
-                        .child(put(refused)),
-                )
-            })
             .when(action.install_steamcmd, |card| {
                 card.child(
                     div().flex().child(

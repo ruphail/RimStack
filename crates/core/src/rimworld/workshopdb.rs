@@ -45,7 +45,6 @@ struct Tag {
     tag: Option<String>,
 }
 
-const BASE_GAME: &str = "294100";
 const STORE_APP: &str = "store.steampowered.com/app/";
 
 fn indexed(workshop_id: &str, entry: &Entry) -> Option<workshopindex::Entry> {
@@ -76,11 +75,13 @@ fn indexed(workshop_id: &str, entry: &Entry) -> Option<workshopindex::Entry> {
 
 pub fn parse(json: impl std::io::Read) -> Result<(Names, Index), Error> {
     let all: Database = serde_json::from_reader(json)
-        .map_err(|e| Error::format(said!("the database is not as expected: {}", e)))?;
+        .map_err(|e| Error::format(said!("unexpected database format ({})", e)))?;
     let apps = all
         .database
         .iter()
-        .filter(|(id, entry)| entry.appid == Some(true) && id.as_str() != BASE_GAME)
+        .filter(|(id, entry)| {
+            entry.appid == Some(true) && id.parse() != Ok(crate::rimworld::paths::APP_ID)
+        })
         .filter_map(|(id, entry)| Some((id.clone(), entry.name.clone()?)))
         .collect();
     let index = Index::new(
@@ -136,13 +137,14 @@ pub fn read(path: &Path) -> Names {
 }
 
 pub fn download(to: &Path) -> Result<Names, Error> {
-    let agent = crate::base::web::agent(300);
+    let agent = crate::base::web::agent(crate::base::web::LARGE_FILE);
     let mut response = agent.get(URL).call().map_err(crate::base::web::failed)?;
     let (names, index) = parse(response.body_mut().with_config().limit(200 << 20).reader())?;
     store(&names, to)?;
     if let Some(dir) = to.parent() {
         index.store(&workshopindex::file_in(dir))?;
     }
+    crate::base::fetched::remember(&response, URL, to);
     Ok(names)
 }
 

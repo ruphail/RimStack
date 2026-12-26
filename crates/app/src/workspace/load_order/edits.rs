@@ -1,9 +1,13 @@
 use super::{LoadOrder, Side, rules};
 use crate::App;
 use rimstack_core::base::error::Error;
+use rimstack_core::base::sentence::Sentence;
+use rimstack_core::kept::activated;
 use rimstack_core::mods::library::ModId;
 use rimstack_core::mods::list::{Category, Mod, Row, edge_of_run};
 use rimstack_core::mods::rules::Rule;
+use rimstack_core::rimworld::id::fold;
+use rimstack_core::say_n;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -18,9 +22,32 @@ impl LoadOrder {
         self.settle(app);
     }
 
-    /// `None` for `to`: where its category and rules put it.
+    /// The active mod written as `id` in the game's list, which holds ids alone: another mod of
+    /// that id activated would only write it twice.
+    fn written_as(&self, id: &str) -> Option<&Mod> {
+        let id = fold(id);
+        let mut active = self.active.mods().iter();
+        active.find(|m| !id.is_empty() && fold(&m.id) == id)
+    }
+
+    /// Of inactive mods, those kept from being activated, each with the active mod of its id.
+    pub fn kept_out(&self, ids: &[ModId]) -> Vec<(ModId, &Mod, &Mod)> {
+        let inactive = |id| Some(&self.inactive.mods()[self.inactive.position_of(id)?]);
+        let ids = ids.iter();
+        ids.filter_map(|&id| {
+            let m = inactive(id)?;
+            Some((id, m, self.written_as(&m.id)?))
+        })
+        .collect()
+    }
+
+    /// `None` for `to`: where its category and rules put it. A mod `kept_out` stays.
     pub fn take(&mut self, app: &App, from: Side, index: usize, to: Option<usize>) {
         self.end_preview();
+        let taken = self.list(from).mods().get(index);
+        if from == Side::Inactive && taken.is_some_and(|m| self.written_as(&m.id).is_some()) {
+            return;
+        }
         let Some(m) = self.list_mut(from).remove(index) else {
             return;
         };
@@ -30,8 +57,40 @@ impl LoadOrder {
         self.settle(app);
     }
 
+    /// Of Workshop ids, the mods installed and not active, and the ids not installed.
+    pub fn to_activate(&self, app: &App, ids: &[String]) -> (Vec<ModId>, Vec<String>) {
+        let loaded = self.reading(app);
+        let Ok((library, _)) = &*loaded else {
+            return (Vec::new(), ids.to_vec());
+        };
+        let linked = app.linked_into_steam(library);
+        let mut installed = library.workshop_mods();
+        for (&id, workshop) in linked.iter() {
+            installed.entry(workshop.as_str()).or_insert(id);
+        }
+        let key = |id: ModId| library.get(id).and_then(|m| m.key());
+        let mods = self.active.mods().iter();
+        let active: HashSet<String> = mods.filter_map(|m| key(m.installed?)).collect();
+        let here = ids
+            .iter()
+            .filter_map(|id| installed.get(id.as_str()).copied());
+        let absent = ids
+            .iter()
+            .filter(|id| !installed.contains_key(id.as_str()))
+            .cloned();
+        (
+            here.filter(|&id| key(id).is_some_and(|key| !active.contains(&key)))
+                .collect(),
+            absent.collect(),
+        )
+    }
+
     fn put(&mut self, app: &App, into: Side, mut m: Mod, to: Option<usize>) {
         if into == Side::Inactive {
+            let still_active = |id| self.active.position_of(id).is_some();
+            if m.installed.is_some_and(still_active) {
+                return;
+            }
             m.category = m.filed;
             m.held_by.clear();
         }
@@ -74,6 +133,10 @@ impl LoadOrder {
             let Some(at) = self.list(from).position_of(id) else {
                 continue;
             };
+            let written = &self.list(from).mods()[at].id;
+            if from == Side::Inactive && self.written_as(written).is_some() {
+                continue;
+            }
             let Some(m) = self.list_mut(from).remove(at) else {
                 continue;
             };
@@ -110,7 +173,7 @@ impl LoadOrder {
 
     /// One change that one undo takes back: `off` leave the load order and `on` join it, each
     /// where its category and rules put it, as a mod activated by hand is placed. Nothing else
-    /// moves.
+    /// moves. One whose package id a mod that stays has is left out, as `take` leaves it.
     pub fn exchange(&mut self, app: &App, off: &[ModId], on: &[ModId]) {
         self.end_preview();
         self.batching = true;
@@ -131,6 +194,9 @@ impl LoadOrder {
             let Some(at) = self.inactive.position_of(id) else {
                 continue;
             };
+            if self.written_as(&self.inactive.mods()[at].id).is_some() {
+                continue;
+            }
             if let Some(m) = self.inactive.remove(at) {
                 self.active.insert_in_category(m);
                 placed.push(id);
@@ -216,9 +282,85 @@ impl LoadOrder {
         self.settle(app);
     }
 
+    /// Files the mods under the category (none: RimStack's own choice), each active one moved to
+    /// it where the list is in categories. What to tell of those a rule keeps in an earlier one.
+    pub fn file_under(&mut self, app: &App, ids: &[ModId], label: &str) -> Option<Sentence> {
+        let category_of = |order: &Self, id: ModId| {
+            let at = order.active.position_of(id)?;
+            Some(order.active.mods()[at].category)
+        };
+        let before: Vec<_> = ids.iter().map(|&id| (id, category_of(self, id))).collect();
+        app.set_category(ids, label);
+        self.sync(app);
+        if self.active.is_grouped() {
+            let mut moved: Vec<(usize, ModId)> = before
+                .into_iter()
+                .filter(|(id, was)| was.is_some() && category_of(self, *id) != *was)
+                .filter_map(|(id, _)| Some((self.active.position_of(id)?, id)))
+                .collect();
+            moved.sort_unstable_by_key(|(at, _)| *at);
+            let moved: Vec<ModId> = moved.into_iter().map(|(_, id)| id).collect();
+            self.active.hold();
+            for &id in &moved {
+                if let Some(m) = self
+                    .active
+                    .position_of(id)
+                    .and_then(|at| self.active.remove(at))
+                {
+                    self.active.insert_in_category(m);
+                }
+            }
+            self.settle_all(app, &moved);
+            self.active.let_go();
+            self.settle(app);
+        }
+        let mods = self.active.mods();
+        let held: Vec<&Mod> = mods
+            .iter()
+            .filter(|m| !m.held_by.is_empty() && m.installed.is_some_and(|id| ids.contains(&id)))
+            .collect();
+        match held.as_slice() {
+            [] => None,
+            [one] => Some(one.held_said()),
+            many => Some(say_n!(
+                many.len(),
+                "Load rules place {} mod outside its category.",
+                "Load rules place {} mods outside their categories."
+            )),
+        }
+    }
+
     pub fn toggle_category(&mut self, app: &App, side: Side, category: Category) {
         self.list_mut(side).toggle(category);
         self.settle(app);
+    }
+
+    /// `GroupedList::unfolded_row`, of a mod by its package id where it is not installed.
+    pub fn unfolded_row(
+        &mut self,
+        app: &App,
+        side: Side,
+        mod_id: Option<ModId>,
+        package: &str,
+    ) -> Option<usize> {
+        let mods = self.list(side).mods();
+        let index = match mod_id {
+            Some(_) => mods.iter().position(|m| m.installed == mod_id)?,
+            None => mods
+                .iter()
+                .position(|m| m.installed.is_none() && m.id == package)?,
+        };
+        let row = self.list_mut(side).unfolded_row(index);
+        self.settle(app);
+        row
+    }
+
+    pub fn lists(&self, side: Side, mod_id: Option<ModId>, package: &str) -> bool {
+        let mods = self.list(side).mods();
+        mods.iter().any(|m| match mod_id {
+            Some(_) => m.installed == mod_id,
+            None => m.installed.is_none() && m.id == package,
+        })
     }
 
     pub fn keep_folds_of(&mut self, earlier: &LoadOrder) {
@@ -281,7 +423,8 @@ impl LoadOrder {
     pub fn save(&mut self, app: &App) -> Result<(), Error> {
         let saving = self.to_save(app)?;
         app.write_list(&saving.file, &saving.written, &saving.expected)?;
-        self.saved(app, saving.list);
+        let activated = app.dated(&saving.list, crate::workspace::now_secs());
+        self.saved(app, saving.list, activated);
         Ok(())
     }
 
@@ -293,9 +436,7 @@ impl LoadOrder {
         }
         self.keep_sort(app);
         let file = app.paths().mods_config().ok_or_else(|| {
-            Error::refused(rimstack_core::said!(
-                "RimWorld's settings folder was not found."
-            ))
+            Error::refused(rimstack_core::said!("RimWorld settings folder not found."))
         })?;
         let list = app.session().current().to_vec();
         // An id is empty for a folder that is not a readable mod.
@@ -310,33 +451,52 @@ impl LoadOrder {
     }
 
     /// The file's list becomes the one last read, so the next save is not refused.
-    pub fn keep_file(&mut self, app: &App, take: bool) {
-        let Some(on_disk) = app.mods_config_list() else {
+    pub fn keep_file(&mut self, app: &App, take: bool, on_disk: Option<OnDisk>) {
+        let Some(OnDisk { list, activated }) = on_disk else {
             return;
         };
-        app.session().mark_saved_as(on_disk.clone());
-        self.follow_saved(app, &on_disk, app.list_written_at());
+        app.session().mark_saved_as(list.clone());
+        if let Some(activated) = activated {
+            self.activated = activated;
+        }
         if take {
-            app.session().record(on_disk);
+            app.session().record(list);
         }
         app.forget_list_on_disk();
         self.sync(app);
     }
 
-    pub fn saved(&mut self, app: &App, list: Vec<String>) {
-        self.follow_saved(app, &list, crate::workspace::now_secs());
+    /// `activated`: `App::dated` for `list`, asked once it was written.
+    pub fn saved(&mut self, app: &App, list: Vec<String>, activated: Option<activated::Since>) {
+        if let Some(activated) = activated {
+            self.activated = activated;
+        }
         app.session().mark_saved_as(list);
         let mut mods = self.active.mods().to_vec();
         super::date(&mut mods, &self.activated);
         self.active.set_mods(mods);
         self.settle(app);
     }
+}
 
-    fn follow_saved(&mut self, app: &App, saved: &[String], at: u64) {
-        let loaded = self.reading(app);
-        if let Ok((library, _)) = &*loaded {
-            self.activated = app.activated_since(library, saved, at);
-        }
+/// The list in ModsConfig.xml and when its mods were activated, read off the window's thread.
+pub struct OnDisk {
+    list: Vec<String>,
+    activated: Option<activated::Since>,
+}
+
+impl App {
+    pub fn list_on_disk(&self) -> Option<OnDisk> {
+        let list = self.mods_config_list()?;
+        let activated = self.dated(&list, self.list_written_at());
+        Some(OnDisk { list, activated })
+    }
+
+    /// When each mod of `saved` was activated, once the mods are read; reads files.
+    pub fn dated(&self, saved: &[String], at: u64) -> Option<activated::Since> {
+        let loaded = self.library();
+        let (library, _) = loaded.as_ref().as_ref().ok()?;
+        Some(self.activated_since(library, saved, at))
     }
 }
 

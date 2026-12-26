@@ -26,7 +26,7 @@ impl App {
         let dir = self.snapshots_dir();
         let at = format!(
             "{kind} {}",
-            chrono::Local::now().format("%Y-%m-%d %H.%M.%S")
+            jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H.%M.%S")
         );
         let numbered = (2..).map(|n| format!("{at} {n}"));
         let name = {
@@ -63,9 +63,10 @@ impl App {
             revert,
         };
         let (file, bus) = (self.journal_file(), self.bus.clone());
+        let unwritten = self.unwritten().clone();
         self.in_order(move || match journal::add(&file, entry) {
             Ok(()) => bus.publish(Changes::LISTS),
-            Err(problem) => rimstack_core::problem!("{problem}"),
+            Err(problem) => unwritten.tell(&problem),
         });
     }
 

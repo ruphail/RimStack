@@ -64,6 +64,58 @@ fn typing_in_the_filter_narrows_both_lists_and_clearing_it_shows_all(
     assert_eq!(back, all);
 }
 
+#[gpui::test]
+fn the_filters_offered_stay_under_the_bar_and_scroll(cx: &mut gpui::TestAppContext) {
+    use crate::ui::widgets::watch::{self, Seen};
+    use gpui::{MouseMoveEvent, ScrollDelta, ScrollEvent, point, px, size};
+    let _root = demo(cx);
+    let (mods, cx) = cx.add_window_view(|_, cx| Mods::new(true, cx));
+    let least = cx.update(|_, cx| {
+        let theme = cx.global::<crate::ui::theme::Theme>();
+        size(theme.sized(1000.), theme.sized(560.))
+    });
+    cx.simulate_resize(least);
+    let drawn = |cx: &mut gpui::VisualTestContext| {
+        watch::start();
+        mods.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        watch::take()
+    };
+    let at = |seen: &[Seen], text: &str| {
+        seen.iter()
+            .rfind(|one| one.text == text)
+            .map(|one| one.bounds)
+    };
+    let bar = at(&drawn(cx), "Ctrl + F").expect("the filter is shown");
+    cx.update(|window, cx| {
+        let focus = mods.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    cx.simulate_keystrokes("ctrl-f");
+    let opened = drawn(cx);
+    let first = at(&opened, "is:error").expect("the filters are offered");
+    let hint = at(&opened, "Use ! to exclude, as in !tag:hud").expect("the hint is in view");
+    assert!(first.top() > bar.bottom(), "{first:?} over {bar:?}");
+    assert!(hint.bottom() < least.height, "{hint:?} in {least:?}");
+    assert!(at(&opened, "author:").is_none(), "all of them fit");
+    let over = first.center();
+    cx.simulate_event(MouseMoveEvent {
+        position: over,
+        ..MouseMoveEvent::default()
+    });
+    cx.simulate_event(ScrollEvent {
+        position: over,
+        delta: ScrollDelta::Pixels(point(px(0.), -least.height * 2.)),
+        ..ScrollEvent::default()
+    });
+    let scrolled = drawn(cx);
+    let last = at(&scrolled, "author:").expect("the last filter is scrolled to");
+    assert!(last.bottom() <= hint.top(), "{last:?} under {hint:?}");
+    cx.simulate_click(last.center(), gpui::Modifiers::none());
+    let typed = mods.read_with(cx, |mods, cx| mods.filter_text(cx));
+    assert_eq!(typed, "author:");
+}
+
 fn first_heading(cx: &mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels> {
     use crate::ui::theme::{self, Theme};
     let theme = cx.update(|_, cx| cx.global::<Theme>().clone());

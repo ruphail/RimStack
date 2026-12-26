@@ -15,6 +15,8 @@ pub struct Note {
     pub category: String,
     /// Problems not to warn about, by `Trouble::key`.
     pub ignored: Vec<String>,
+    /// The commit its Git checkout is kept at; empty where it follows its updates.
+    pub frozen: String,
 }
 
 impl Note {
@@ -81,6 +83,11 @@ impl Notes {
                     .get("ignored")
                     .and_then(Value::as_array)
                     .map_or(Vec::new(), |t| t.iter().filter_map(tag).collect()),
+                frozen: v
+                    .get("frozen")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
             };
             // An older file's `sub` is read as the first tag.
             if let Some(sub) = v.get("sub").and_then(Value::as_str) {
@@ -111,6 +118,9 @@ impl Notes {
                 if !n.ignored.is_empty() {
                     entry["ignored"] = json!(n.ignored);
                 }
+                if !n.frozen.is_empty() {
+                    entry["frozen"] = json!(n.frozen);
+                }
                 (k.clone(), entry)
             })
             .collect();
@@ -127,7 +137,10 @@ impl Notes {
     pub fn set(&mut self, package_id: &str, note: Note) {
         let key = id::fold(package_id);
         let says_nothing = note.tags.is_empty() && note.text.trim().is_empty();
-        let keeps = note.version_ok || !note.category.is_empty() || !note.ignored.is_empty();
+        let keeps = note.version_ok
+            || !note.category.is_empty()
+            || !note.ignored.is_empty()
+            || !note.frozen.is_empty();
         if says_nothing && !keeps {
             self.by_id.remove(&key);
         } else {

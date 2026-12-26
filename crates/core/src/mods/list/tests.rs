@@ -534,7 +534,9 @@ fn a_category_is_found_again_by_its_label() {
     }
     assert_eq!(Category::from_kept("Performance"), Some(Category::Tweaks));
     assert_eq!(Category::from_kept(""), None);
-    assert_eq!(Category::from_label("Performance"), Some(Category::Tweaks));
+    for older in ["Performance", "Performance & tweaks", "Gameplay & tweaks"] {
+        assert_eq!(Category::from_label(older), Some(Category::Tweaks));
+    }
     assert_eq!(Category::from_label(""), None);
 }
 

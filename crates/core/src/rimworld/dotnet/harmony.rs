@@ -2,7 +2,7 @@ use super::{
     Assembly, CUSTOM_ATTRIBUTE, MEMBER_REF, METHOD_DEF, TYPE_DEF, TYPE_REF, compressed, il, u32_at,
 };
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Does {
     pub prefix: bool,
     pub postfix: bool,
@@ -161,18 +161,21 @@ impl<'a> Assembly<'a> {
         found
     }
 
-    fn attribute(&self, row: usize) -> Option<(&'a str, usize)> {
+    /// Its name, and its constructor's signature.
+    fn attribute(&self, row: usize) -> Option<(&'a str, &'a [u8])> {
         let (table, constructor) = self.coded(CUSTOM_ATTRIBUTE, row, 1)?;
-        if table != MEMBER_REF {
-            return None;
+        if table == METHOD_DEF {
+            let owner = self.owner_of(5, constructor)? + 1;
+            let signature = self.blob(METHOD_DEF, constructor, 4)?;
+            return Some((self.name(TYPE_DEF, owner, 1)?, signature));
         }
         let (owner_table, owner) = self.coded(MEMBER_REF, constructor, 0)?;
         (owner_table == TYPE_REF).then_some(())?;
-        Some((self.name(TYPE_REF, owner, 1)?, constructor))
+        let signature = self.blob(MEMBER_REF, constructor, 2)?;
+        Some((self.name(TYPE_REF, owner, 1)?, signature))
     }
 
-    fn patch_target(&self, row: usize, constructor: usize) -> Option<Named> {
-        let signature = self.blob(MEMBER_REF, constructor, 2)?;
+    fn patch_target(&self, row: usize, signature: &[u8]) -> Option<Named> {
         let (count, used) = compressed(signature.get(1..)?)?;
         // After the calling convention and the count: the return type
         // (void, one byte), then each parameter's type.
@@ -219,7 +222,7 @@ impl<'a> Assembly<'a> {
         let mut on_method: Vec<(usize, Named)> = Vec::new();
         let mut marked: Vec<(usize, &str)> = Vec::new();
         for row in 1..=self.rows[CUSTOM_ATTRIBUTE] {
-            let Some((name, constructor)) = self.attribute(row) else {
+            let Some((name, signature)) = self.attribute(row) else {
                 continue;
             };
             let Some((table, parent)) = self.coded(CUSTOM_ATTRIBUTE, row, 0) else {
@@ -228,7 +231,7 @@ impl<'a> Assembly<'a> {
             match (name, table) {
                 // Also a mod's stand-in with the same arguments, such as `RocketPatch`.
                 (patch, TYPE_DEF | METHOD_DEF) if patch.ends_with("Patch") => {
-                    let named = self.patch_target(row, constructor).unwrap_or_default();
+                    let named = self.patch_target(row, signature).unwrap_or_default();
                     let list = if table == TYPE_DEF {
                         &mut on_type
                     } else {
@@ -341,6 +344,38 @@ mod tests {
                 },
             }]
         );
+    }
+
+    /// `class MyPatch : Attribute`, and `[MyPatch(typeof(Verse.Pawn), "Tick")] class P { Prefix }`
+    #[test]
+    fn a_stand_in_for_harmony_s_attribute_may_be_the_mod_s_own() {
+        let mut b = Builder::new();
+        let system_type = b.type_ref("System", "Type");
+        let class = (system_type << 2 | 1) as u8;
+        b.type_def("My", "Before", 0);
+        b.method("Other", &[0x00, 0, 0x01]);
+        b.type_def("My", "MyPatch", 0);
+        let constructor = b.method(".ctor", &[0x20, 2, 0x01, 0x12, class, 0x0e]);
+        let p = b.type_def("My", "Pawn_Tick_Patch", 0);
+        b.method("Prefix", &[0x00, 0, 0x02]);
+        let value = [
+            vec![1, 0],
+            ser("Verse.Pawn, Assembly-CSharp"),
+            ser("Tick"),
+            vec![0, 0],
+        ]
+        .concat();
+        let value = b.blob(&value);
+        b.row(CUSTOM_ATTRIBUTE, &[p << 5 | 3, constructor << 3 | 2, value]);
+        let dll = b.finish();
+        let patches = Assembly::read(&dll).unwrap().patches();
+        assert_eq!(patches.len(), 1);
+        let p = &patches[0];
+        assert_eq!(
+            (p.target.as_str(), p.method.as_str()),
+            ("Verse.Pawn", "Tick")
+        );
+        assert!(p.does.prefix);
     }
 
     /// `[HarmonyPatch(typeof(ThingOwner<Thing>), "Count", MethodType.Getter)]`

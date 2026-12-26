@@ -15,6 +15,9 @@ use gpui::{
 use rimstack_core::rimworld::saves::Verdict;
 use rimstack_core::{say, say_n};
 
+/// As many as "Show five" says.
+const FIRST: usize = 5;
+
 impl Saves {
     pub(super) fn side(
         &self,
@@ -41,7 +44,7 @@ impl Saves {
         let content = save.map(|save| {
             let row = save.row;
             let compared = row.compared.as_ref();
-            let info = match self.report.rimsaves {
+            let info = match self.report.in_folders {
                 true => put(&say!(
                     "In {}, {}, {} MB",
                     row.folder.clone(),
@@ -64,7 +67,7 @@ impl Saves {
                 id: "save-list-name",
                 text: &self.list_name,
                 icon: "",
-                placeholder: put(&say!("Save its list as…")),
+                placeholder: put(&say!("Mod list name…")),
                 found: None,
                 keys: None,
             };
@@ -72,7 +75,7 @@ impl Saves {
                 if open {
                     put(&say!("Show five"))
                 } else {
-                    put(&say!("{} more", n - 5))
+                    put(&say!("{} more", n - FIRST))
                 }
             };
             div()
@@ -120,7 +123,7 @@ impl Saves {
                         .when(save.usable, |d| {
                             let ids = ids.clone().unwrap_or_default();
                             d.child(
-                                Btn::new("use-save-list", put(&say!("Use this save's mod list")))
+                                Btn::new("use-save-list", put(&say!("Use this mod list")))
                                     .icon("list")
                                     .primary_if(breaks)
                                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -184,7 +187,7 @@ impl Saves {
                                     .child(field.render(theme, window, cx)),
                             )
                             .child(
-                                Btn::new("keep-save-list", put(&say!("Keep")))
+                                Btn::new("keep-save-list", put(&say!("Save list")))
                                     .enabled(typed)
                                     .on_click(cx.listener(|saves, _, _, cx| saves.keep_list(cx))),
                             ),
@@ -199,19 +202,16 @@ impl Saves {
                 })
                 .when(ids.is_some(), |d| {
                     let same = row.verdict == Verdict::Same;
-                    d.child(group(put(&say!("Differences from the current list"))))
+                    d.child(group(put(&say!("Changes since this save"))))
                         .when(missing.is_empty() && !same, |d| {
-                            d.child(body(
-                                c.ink2,
-                                put(&say!("Nothing the save needs is missing.")),
-                            ))
+                            d.child(body(c.ink2, put(&say!("No missing mods"))))
                         })
                         .when(same, |d| {
                             d.child(
                                 div()
-                                    .spaced_text(theme, theme.body(), 1.3)
+                                    .spaced_text(theme, theme.body(), theme::LEADING)
                                     .text_color(c.ink)
-                                    .child(put(&say!("Same mods, same order as the load order"))),
+                                    .child(put(&say!("Same mods and load order"))),
                             )
                         })
                 })
@@ -219,7 +219,7 @@ impl Saves {
                     let version = compared.map(|c| c.game_version.clone()).unwrap_or_default();
                     d.child(group(put(&say!("Other game version")))).child(
                         div()
-                            .spaced_text(theme, theme.body(), 1.3)
+                            .spaced_text(theme, theme.body(), theme::LEADING)
                             .text_color(c.warn)
                             .child(put(&say!(
                                 "Saved with RimWorld {}, not the installed version",
@@ -231,7 +231,7 @@ impl Saves {
                     let shown = if self.all_missing {
                         missing.len()
                     } else {
-                        missing.len().min(5)
+                        missing.len().min(FIRST)
                     };
                     d.child(
                         div()
@@ -281,7 +281,7 @@ impl Saves {
                                 },
                             ))
                     }))
-                    .when(missing.len() > 5, |d| {
+                    .when(missing.len() > FIRST, |d| {
                         d.child(
                             div().flex().child(
                                 Btn::new("all-missing", more(missing.len(), self.all_missing))
@@ -297,7 +297,7 @@ impl Saves {
                     let shown = if self.all_added {
                         added.len()
                     } else {
-                        added.len().min(5)
+                        added.len().min(FIRST)
                     };
                     d.child(
                         div()
@@ -306,8 +306,8 @@ impl Saves {
                             .text_color(c.ink2)
                             .child(put(&say_n!(
                                 added.len(),
-                                "{} mod added since",
-                                "{} mods added since"
+                                "{} mod added since this save",
+                                "{} mods added since this save"
                             ))),
                     )
                     .children(added.iter().take(shown).map(|name| {
@@ -329,7 +329,7 @@ impl Saves {
                                     .child(name.clone()),
                             )
                     }))
-                    .when(added.len() > 5, |d| {
+                    .when(added.len() > FIRST, |d| {
                         d.child(div().flex().child(
                             Btn::new("all-added", more(added.len(), self.all_added)).on_click(
                                 cx.listener(|saves, _, _, cx| {
@@ -344,21 +344,41 @@ impl Saves {
                     d.child(
                         div()
                             .pt(theme::GAP_TINY)
-                            .spaced_text(theme, theme.body(), 1.3)
+                            .spaced_text(theme, theme.body(), theme::LEADING)
                             .text_color(c.ink)
                             .child(put(&say!("Shared mods are in a different order now"))),
                     )
+                })
+                .when_some(row.backups.clone(), |d, backups| {
+                    let folder = backups.folder;
+                    d.child(group(put(&say!("Earlier versions of this save"))))
+                        .children(
+                            backups
+                                .saved
+                                .into_iter()
+                                .map(|saved| body(c.ink, saved).min_h(theme.sized(22.))),
+                        )
+                        .child(div().h(theme::GAP_SMALL))
+                        .child(
+                            div().flex().child(
+                                Btn::new("open-save-versions", put(&say!("Open their folder")))
+                                    .icon("folder-open")
+                                    .on_click(move |_, _, cx| {
+                                        cx.open_with_system(std::path::Path::new(&folder))
+                                    }),
+                            ),
+                        )
                 })
                 .child(group(put(&say!("Backups"))))
                 .child(body(
                     c.ink,
                     put(&say!(
-                        "The newest save is copied before each launch; the last 5 are kept"
+                        "Back up the latest save before launch. Keep five copies."
                     )),
                 ))
                 .child(div().h(theme::GAP_SMALL))
                 .child(div().flex().child(
-                    Btn::new("open-backups", put(&say!("Open the backups folder"))).on_click(
+                    Btn::new("open-backups", put(&say!("Open backups folder"))).on_click(
                         |_, _, cx| {
                             let folder = crate::ui::app(cx).data_dir().join("save-backups");
                             cx.open_with_system(&folder);

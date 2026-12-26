@@ -9,6 +9,7 @@ const TYPES: [&str; 3] = ["Mod", "Translation", "Scenario"];
 const TAG: &str = "tag:";
 const DLC: &str = "dlc:";
 const OWNED: &str = "owned";
+const INSTALLED: &str = "installed";
 const INCOMPATIBLE: &str = "incompatible";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -18,6 +19,7 @@ pub struct Picked {
     pub include_dlc: Vec<String>,
     pub exclude_dlc: Vec<String>,
     pub hide_unowned: bool,
+    pub hide_installed: bool,
     pub show_incompatible: bool,
 }
 
@@ -46,7 +48,7 @@ impl Picked {
         }
     }
 
-    /// A chip's or a row's id: `tag:Mod`, `dlc:1826140`, `owned` or `incompatible`.
+    /// A chip's or a row's id: `tag:Mod`, `dlc:1826140`, `owned`, `installed` or `incompatible`.
     pub fn clear(&mut self, id: &str) {
         if let Some(tag) = id.strip_prefix(TAG) {
             self.include_tags.retain(|v| !v.eq_ignore_ascii_case(tag));
@@ -56,18 +58,25 @@ impl Picked {
             self.exclude_dlc.retain(|v| v != app);
         } else if id == OWNED {
             self.hide_unowned = false;
+        } else if id == INSTALLED {
+            self.hide_installed = false;
         } else if id == INCOMPATIBLE {
             self.show_incompatible = false;
         }
     }
 
-    pub fn filters(&self, owned_dlc: Option<Vec<String>>) -> Filters {
+    pub fn filters(
+        &self,
+        owned_dlc: Option<Vec<String>>,
+        installed: Option<Vec<String>>,
+    ) -> Filters {
         Filters {
             include_tags: self.include_tags.clone(),
             exclude_tags: self.exclude_tags.clone(),
             include_dlc: self.include_dlc.clone(),
             exclude_dlc: self.exclude_dlc.clone(),
             owned_dlc: owned_dlc.filter(|_| self.hide_unowned),
+            installed: installed.filter(|_| self.hide_installed),
             show_incompatible: self.show_incompatible,
         }
     }
@@ -105,6 +114,7 @@ pub struct Sidebar {
     pub filtered: bool,
     pub searched: bool,
     pub hide_unowned: bool,
+    pub hide_installed: bool,
     pub show_incompatible: bool,
 }
 
@@ -216,8 +226,12 @@ impl Sidebar {
             }
         }
         if picked.hide_unowned {
-            let label = say!("Hiding mods that need an expansion I don't own");
+            let label = say!("Hiding mods that need missing DLC");
             chips.push(chip(OWNED.into(), label, false));
+        }
+        if picked.hide_installed {
+            let label = say!("Hiding mods you have");
+            chips.push(chip(INSTALLED.into(), label, false));
         }
         if picked.show_incompatible {
             let label = say!("Showing incompatible items");
@@ -238,6 +252,7 @@ impl Sidebar {
             counted: counts.is_some(),
             searched,
             hide_unowned: picked.hide_unowned,
+            hide_installed: picked.hide_installed,
             show_incompatible: picked.show_incompatible,
         }
     }
@@ -322,10 +337,10 @@ mod tests {
     #[test]
     fn owned_expansions_only_filter_when_asked() {
         let mut picked = Picked::default();
-        assert_eq!(picked.filters(Some(vec!["1".into()])).owned_dlc, None);
+        assert_eq!(picked.filters(Some(vec!["1".into()]), None).owned_dlc, None);
         picked.hide_unowned = true;
         assert_eq!(
-            picked.filters(Some(vec!["1".into()])).owned_dlc,
+            picked.filters(Some(vec!["1".into()]), None).owned_dlc,
             Some(vec!["1".into()])
         );
     }

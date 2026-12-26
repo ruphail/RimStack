@@ -43,9 +43,7 @@ const TERMS: &[(&str, About)] = &[
     ("is:changed", |_| {
         say!("moved or activated since the last save")
     }),
-    ("is:new", |_| {
-        say!("installed since the game was last started")
-    }),
+    ("is:new", |_| say!("installed since the last launch")),
     ("is:updated", |c| match c.updated {
         0 => say!("after checking for updates"),
         n => say!("{} with an update", n),
@@ -56,17 +54,24 @@ const TERMS: &[(&str, About)] = &[
     ("is:inactive", |_| {
         say!("the inactive list only; the load order is dimmed or hidden")
     }),
+    ("is:outdated", |_| {
+        say!("not made for the installed game version")
+    }),
     ("is:workshop", |_| say!("from the Workshop")),
-    ("is:local", |_| say!("in the game's Mods folder")),
-    ("is:git", |_| say!("a git checkout")),
+    ("is:local", |_| say!("in the Mods folder")),
+    ("is:git", |_| say!("a Git checkout")),
     ("is:leftover", |_| say!("no About.xml")),
     ("is:notinsave", |_| {
-        say!("active, and not in the newest save")
+        say!("active but missing from the latest save")
     }),
     ("is:recent", |_| say!("updated by Steam in the last week")),
     ("is:duplicate", |_| say!("installed more than once")),
-    ("in:search", |_| {
-        say!("has matches in the last search of Find")
+    ("is:replaced", |_| {
+        say!("has a newer replacement on the Workshop")
+    }),
+    ("in:search", |_| say!("matched the last file search")),
+    ("older:", |_| {
+        say!("last updated on the Workshop at least this many years ago")
     }),
     ("has:code", |_| say!("ships compiled code")),
     ("has:defs", |_| say!("has XML defs")),
@@ -76,9 +81,9 @@ const TERMS: &[(&str, About)] = &[
     ("has:languages", |_| say!("has translations")),
     ("defines:", |_| say!("defines this defName")),
     ("patchesdef:", |_| say!("patches this defName")),
-    ("patches:", |_| say!("patches this method of the game")),
+    ("patches:", |_| say!("patches this game method")),
     ("tag:", |_| say!("has this tag")),
-    ("version:", |_| say!("the newest game version it lists")),
+    ("version:", |_| say!("latest supported game version")),
     ("author:", |_| say!("by this author")),
 ];
 
@@ -93,10 +98,11 @@ pub fn offers<'a>(
     counted: &Counted,
     mods: impl IntoIterator<Item = &'a Mod>,
 ) -> Offers {
-    let typed = typed.to_lowercase();
-    let taken: HashSet<String> = text.split_whitespace().map(str::to_lowercase).collect();
+    let plain = |term: &str| term.to_lowercase().replace('"', "");
+    let typed = plain(typed);
+    let taken: HashSet<String> = split_terms(text).map(plain).collect();
     let fits = |term: &str| {
-        let term = term.to_lowercase();
+        let term = plain(term);
         term.starts_with(&typed) && term != typed && !taken.contains(&term)
     };
     let (sign, bare) = match typed.strip_prefix('!') {
@@ -116,6 +122,26 @@ pub fn offers<'a>(
         .cloned()
         .unwrap_or_default();
     Offers { offers, widest }
+}
+
+/// The words of a filter, empty between two spaces; quotes after a colon hold spaces, as in
+/// `tag:"group 1"`, and one not closed yet holds the rest.
+pub fn split_terms(text: &str) -> impl Iterator<Item = &str> {
+    let (mut quoted, mut before) = (false, ' ');
+    text.split(move |c: char| {
+        if c == '"' && (quoted || before == ':') {
+            quoted = !quoted;
+        }
+        before = c;
+        c.is_whitespace() && !quoted
+    })
+}
+
+pub(super) fn unquoted(of: &str) -> &str {
+    let Some(inside) = of.strip_prefix('"') else {
+        return of;
+    };
+    inside.strip_suffix('"').unwrap_or(inside)
 }
 
 /// A word the filter shows as a chip: a kind of term with something after it, `is:new` or
@@ -168,24 +194,23 @@ fn version_offers<'a>(
         .collect()
 }
 
-/// A term holds one word, and `tag:` matches the start of a tag, so a tag is offered by its
-/// first word.
 fn tag_offers<'a>(
     sign: &str,
     tags: impl IntoIterator<Item = &'a [String]>,
     fits: impl Fn(&str) -> bool,
 ) -> Vec<Offer> {
     let tags: Vec<&[String]> = tags.into_iter().collect();
-    let mut first_words: BTreeMap<String, String> = BTreeMap::new();
+    let mut each: BTreeMap<String, String> = BTreeMap::new();
     for tag in tags.iter().flat_map(|own| own.iter()) {
-        if let Some(word) = tag.split_whitespace().next() {
-            let term = format!("{sign}tag:{word}");
-            if !first_words.contains_key(&word.to_lowercase()) && fits(&term) {
-                first_words.insert(word.to_lowercase(), term);
-            }
+        let term = match tag.contains(char::is_whitespace) {
+            true => format!("{sign}tag:\"{tag}\""),
+            false => format!("{sign}tag:{tag}"),
+        };
+        if fits(&term) {
+            each.entry(tag.to_lowercase()).or_insert(term);
         }
     }
-    let mut counted: Vec<(usize, String, String)> = first_words
+    let mut counted: Vec<(usize, String, String)> = each
         .into_iter()
         .map(|(lower, term)| {
             let mods = tags.iter().filter(|own| tagged(own, &lower)).count();
@@ -277,10 +302,18 @@ mod tests {
         let tags = tagged(&[&["HUD", "Quality of life"], &["hud"], &["Medieval"], &[]]);
         assert_eq!(
             terms("tag:", "", &tags),
-            ["tag:HUD", "tag:Medieval", "tag:Quality"]
+            ["tag:HUD", "tag:Medieval", "tag:\"Quality of life\""]
         );
         assert_eq!(terms("!tag:h", "", &tags), ["!tag:HUD"]);
-        assert_eq!(terms("tag:q", "tag:medieval", &tags), ["tag:Quality"]);
+        assert_eq!(
+            terms("tag:q", "tag:medieval", &tags),
+            ["tag:\"Quality of life\""]
+        );
+        assert_eq!(
+            terms("tag:\"quality o", "", &tags),
+            ["tag:\"Quality of life\""]
+        );
+        assert!(terms("tag:", "tag:\"quality of life\"", &tags).len() == 2);
         assert!(terms("tag:hud", "", &tags).is_empty());
         assert!(
             terms("is:", "", &tags)

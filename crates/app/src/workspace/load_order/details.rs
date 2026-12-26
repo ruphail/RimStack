@@ -122,11 +122,14 @@ pub struct Details {
     pub note: String,
     pub category_chosen: String,
     pub version_ok: bool,
+    /// The commit its Git checkout is kept at; empty where it follows its updates.
+    pub frozen: String,
     pub problems_ignored: usize,
     pub made_for: Option<String>,
     pub replaced_by: Option<String>,
     pub replaced_by_id: Option<String>,
     pub replaced_by_versions: Option<String>,
+    pub replaced_by_installed: bool,
     pub copies: Option<Sentence>,
     pub bin_local_copy: Option<LocalCopy>,
     pub updated: Option<u64>,
@@ -177,6 +180,7 @@ pub struct NotInstalled {
 pub struct Textures {
     pub count: usize,
     pub dds_made: usize,
+    pub of_the_game: usize,
 }
 
 #[derive(Serialize, PartialEq)]
@@ -228,7 +232,7 @@ impl LoadOrder {
         };
         Some(NotInstalled {
             name,
-            take_off: say!("Take off the list"),
+            take_off: say!("Remove from list"),
             package_id: m.id.clone(),
             fixes: vec![FixSaid::of(&fix)],
             resubscribe,
@@ -244,7 +248,7 @@ impl LoadOrder {
             return Details::default();
         };
         let workshop = m.source == Source::Workshop;
-        let note = m.key().and_then(|k| app.notes().reading().get(&k).cloned());
+        let note = app.notes().reading().get(&m.note_key()).cloned();
         let note = note.unwrap_or_default();
         let replacements = app.replacements();
         let replaced = replacements.get(&m.folder).filter(|_| workshop);
@@ -262,15 +266,21 @@ impl LoadOrder {
             preview: m.preview.as_ref().map(|p| p.to_string_lossy().into_owned()),
             tags: note.tags.join(", "),
             version_ok: note.version_ok,
+            frozen: note.frozen.clone(),
             problems_ignored: note.ignored.len(),
             replaced_by: replaced.map(|new| new.name.clone()),
             replaced_by_id: replaced.map(|new| new.workshop_id.clone()),
             replaced_by_versions: replaced.map(|new| new.versions.join(", ")),
+            replaced_by_installed: replaced.is_some_and(|new| {
+                library
+                    .workshop_mods()
+                    .contains_key(new.workshop_id.as_str())
+            }),
             updated: times.get(&m.folder).copied().filter(|_| workshop),
             megabytes: sizes
                 .get(&m.folder)
                 .filter(|_| workshop)
-                .map(|bytes| *bytes as f64 / 1_048_576.0),
+                .map(|bytes| rimstack_core::base::sizes::megabytes(*bytes)),
             requires: details::required(library.requirements(m)),
             load_folders: self.load_folders(library, m),
             code: Sentence::joined("\n", describe::code(&m.code.facts)),
@@ -295,17 +305,13 @@ impl LoadOrder {
             let local = m.source == Source::Local;
             said.copies = Some(match (local, copies.workshop_newer) {
                 (true, true) => say!(
-                    "You are also subscribed to this mod in the Workshop, and that copy is newer, but the game uses this one from its own Mods folder."
+                    "A newer copy is available in your Workshop subscriptions. RimWorld uses this local copy."
                 ),
                 (true, false) => say!(
-                    "You are also subscribed to this mod in the Workshop, but the game uses this copy from its own Mods folder."
+                    "RimWorld uses this local copy even though you also subscribe on the Workshop."
                 ),
-                (false, true) => say!(
-                    "An older copy of this mod is in the game's own Mods folder, and the game uses that one instead of this one."
-                ),
-                (false, false) => say!(
-                    "A copy of this mod is also in the game's own Mods folder, and the game uses that one instead of this one."
-                ),
+                (false, true) => say!("RimWorld uses an older copy from its Mods folder instead."),
+                (false, false) => say!("RimWorld uses the copy in its Mods folder instead."),
             });
             said.bin_local_copy = copies
                 .workshop_newer
@@ -318,12 +324,12 @@ impl LoadOrder {
         }
         let chosen = Category::from_kept(&note.category);
         said.category = chosen.or(library.category_of(id)).map(Category::label);
+        said.sub = note.group().to_string();
         said.note = note.text;
         said.category_chosen = chosen.map_or("", Category::label).to_string();
         let listed = [&self.active, &self.inactive]
             .into_iter()
             .find_map(|list| Some((list, list.mods().iter().find(|x| x.installed == Some(id))?)));
-        said.sub = listed.map(|(_, x)| x.sub.clone()).unwrap_or_default();
         let beside = listed
             .map(|(list, x)| list.subs(x.category))
             .unwrap_or_default();
@@ -357,12 +363,7 @@ impl LoadOrder {
             let listed = &self.active.mods()[at];
             said.category = Some(listed.filed.label());
             if !listed.held_by.is_empty() {
-                let among = Sentence::named(listed.category.label());
-                said.held = say!(
-                    "Sits among {} because {} has to load after it.",
-                    among.inside(),
-                    listed.held_by
-                );
+                said.held = listed.held_said();
             }
             let own = self.troubles.get(at).map(Vec::as_slice).unwrap_or_default();
             said.problems = own.iter().map(|t| ProblemSaid::of(listed, t)).collect();
@@ -381,7 +382,7 @@ impl LoadOrder {
             said.loses_to = clashes.loses;
             said.wins_over = clashes.wins;
             said.conflict_marks = clashes.marks;
-            said.placement = near.bottom.then(|| say!("The community rules keep this mod near the bottom of the list, below everything that does not have to follow it."));
+            said.placement = near.bottom.then(|| say!("Community rules place this mod near the end. Only mods that must load after it follow."));
         }
         said
     }
@@ -394,6 +395,7 @@ impl LoadOrder {
         Textures {
             count: app.texture_count(&m.path),
             dds_made: app.texture_manifest().made_in(&m.path),
+            of_the_game: app.game_textures_replaced(id),
         }
     }
 
@@ -407,7 +409,7 @@ impl LoadOrder {
                 .into_iter()
                 .map(|(folder, files)| Branch { folder, files })
                 .collect(),
-            assemblies: m.assemblies().join(", "),
+            assemblies: m.assemblies.join(", "),
         }
     }
 
@@ -430,7 +432,7 @@ impl LoadOrder {
                 Ok(inside) if !inside.as_os_str().is_empty() => {
                     Sentence::Plain(inside.to_string_lossy().into_owned())
                 }
-                _ => say!("(the mod's own folder)"),
+                _ => say!("(mod folder)"),
             })
             .collect()
     }
@@ -561,7 +563,7 @@ impl LoadOrder {
                 Sentence::default()
             } else {
                 say!(
-                    "Load times come from the Loading Progress mod: activate it, tick “Track startup loading impact” and “Automatically save startup impact report” in its settings, then start the game."
+                    "In Loading Progress, enable Track startup loading impact and Automatically save startup impact report. Then start RimWorld."
                 )
             },
             installed: library.installed.len(),

@@ -8,6 +8,8 @@ use gpui::{
 };
 use rimstack_core::{say, say_n};
 
+const LISTED_ERRORS: usize = 8;
+
 impl Mods {
     pub(super) fn active_pane(
         &mut self,
@@ -19,6 +21,7 @@ impl Mods {
         let columns =
             super::columns::columns(theme, &self.orders, &self.view, Side::Active, width, window);
         let headings = self.heads(theme, Side::Active, &columns, window, cx);
+        let view_wide = btn_width(window, theme, &put(&say!("View")), false, true);
         div()
             .flex()
             .flex_col()
@@ -31,14 +34,18 @@ impl Mods {
                     .flex_none()
                     .px(theme::GAP_LARGE)
                     .pb(theme::GAP)
-                    .child(self.filter_field(
+                    .flex()
+                    .items_center()
+                    .gap(theme::GAP)
+                    .child(div().flex_1().min_w_0().child(self.filter_field(
                         &self.filter.clone(),
                         "filter",
-                        width - theme::GAP_LARGE * 2.,
+                        width - theme::GAP_LARGE * 2. - theme::GAP - view_wide,
                         theme,
                         window,
                         cx,
-                    )),
+                    )))
+                    .child(self.view_button(cx)),
             )
             .child(headings)
             .child(
@@ -167,10 +174,9 @@ impl Mods {
                 px(0.)
             };
         let tight = width < head_wide + extras;
-        let problems_count = if problems > 0 {
-            count(problems)
-        } else {
-            String::new()
+        let problems_count = match (errors, problems) {
+            (0, 0) => String::new(),
+            (0, n) | (n, _) => count(n),
         };
         let more_wide = btn_width(window, theme, &problems_count, true, false);
         let cramped = width < head_wide + more_wide + theme::GAP;
@@ -195,7 +201,7 @@ impl Mods {
                         .tone(c.warn)
                         .held(self.filtering.read(cx).terms().iter().any(|t| t == "is:warning"))
                         .icon("triangle-alert")
-                        .tip(put(&say!("Mods with a warning: the game runs, but parts of these mods may not work. Click to show only these.")))
+                        .tip(put(&say!("Some features may fail. Click to show mods with warnings.")))
                         .on_click("warnings-chip", cx.listener(|m, _, _, cx| m.toggle_term("is:warning", cx))),
                 )
             })
@@ -210,7 +216,7 @@ impl Mods {
                                     .icon("triangle-alert")
                                     .tone(problem_tone)
                                     .tip(put(&say!(
-                                        "Opens the list of every problem, with the fix for each"
+                                        "View all problems and suggested fixes"
                                     )))
                                     .on_click(cx.listener(|m, _, _, cx| m.open_problems(cx))),
                                 &self.hints.anchors,
@@ -239,8 +245,8 @@ impl Mods {
                     Btn::new("updates", updates)
                         .tip(put(&say_n!(
                             crate::ui::counts::read(cx).behind,
-                            "{} active Workshop mod is older than its Workshop version",
-                            "{} active Workshop mods are older than their Workshop version"
+                            "{} active Workshop mod has an update",
+                            "{} active Workshop mods have updates"
                         )))
                         .on_click(cx.listener(|_, _, _, cx| crate::ui::navigate::go(crate::ui::navigate::Go::Section(crate::ui::section::Section::Downloads), cx))),
                 )
@@ -272,7 +278,7 @@ impl Mods {
                         .spoken(sort.clone())
                         .icon("arrow-up-down")
                         .tone(c.moved)
-                        .tip(put(&say!("Shows the order the rules ask for, to keep or discard. Nothing is written before Save.")))
+                        .tip(put(&say!("Preview the new load order. Click Apply to reorder mods, then Save to update RimWorld.")))
                         .enabled(!previewing && files_read)
                         .on_click(cx.listener(|m, _, _, cx| m.preview_sort(cx))),
                     &self.hints.anchors,
@@ -282,7 +288,7 @@ impl Mods {
                     Btn::new("save", shown_text(&save))
                         .spoken(save.clone())
                         .icon("save")
-                        .tip(put(&say!("Writes the load order to ModsConfig.xml (Ctrl + S). The file as it was is copied beside it first.")))
+                        .tip(put(&say!("Back up ModsConfig.xml and save the load order (Ctrl + S).")))
                         .enabled(dirty)
                         .primary_if(dirty)
                         .on_click(cx.listener(|m, _, _, cx| m.save(None, cx))),
@@ -291,14 +297,7 @@ impl Mods {
                 ))
             })
             .when(tight && !self.demo, |d| {
-                let more = Btn::new(
-                    "more",
-                    if problems > 0 {
-                        count(problems)
-                    } else {
-                        String::new()
-                    },
-                )
+                let more = Btn::new("more", problems_count)
                 .icon("ellipsis")
                 .tip(put(&say!("Problems, Undo, Redo")))
                 .opens({
@@ -307,11 +306,8 @@ impl Mods {
                         let _ = me.update(cx, |mods, cx| mods.more_menu(below, window, cx));
                     }
                 });
-                d.child(if problems > 0 {
-                    more.tone(problem_tone)
-                } else {
-                    more
-                })
+                let more = if problems > 0 { more.tone(problem_tone) } else { more };
+                d.child(super::columns::placed(more, self.layout.menu_buttons.more.clone()))
             })
     }
 
@@ -355,12 +351,12 @@ impl Mods {
                 .gap(theme::GAP)
                 .child(
                     Btn::new("show-warnings", show)
-                        .tip(put(&say!("Only the mods with a warning")))
+                        .tip(put(&say!("Mods with warnings only")))
                         .on_click(cx.listener(|m, _, _, cx| m.toggle_term("is:warning", cx))),
                 )
                 .child(
                     Btn::new("ignore-version", ignore)
-                        .tip(put(&say!("No warning about the game version while RimWorld stays on this version. The switch is in Settings, Sorting.")))
+                        .tip(put(&say!("Hide version warnings until RimWorld updates. Change this under Sorting in Settings.")))
                         .on_click(cx.listener(move |m, _, _, cx| {
                             let version = m.list.read(cx).game_version();
                             m.set_version_aside(version, cx)
@@ -402,7 +398,12 @@ impl Mods {
 }
 
 impl Mods {
-    fn more_menu(&self, below: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn more_menu(
+        &self,
+        below: gpui::Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use crate::ui::menu::{self, Entry};
         let me = cx.entity().downgrade();
         let run = |act: fn(&mut Mods, &mut Context<Mods>)| {
@@ -412,6 +413,34 @@ impl Mods {
             }
         };
         let mut entries: Vec<Entry> = Vec::new();
+        let overview = self.list.read(cx).overview.clone();
+        let errors = overview
+            .iter()
+            .flat_map(|o| &o.troubles)
+            .filter(|t| t.error);
+        let previewing = self.list.read(cx).order.previewing();
+        for (at, said) in errors
+            .take(LISTED_ERRORS)
+            .enumerate()
+            .filter(|_| !previewing)
+        {
+            if at == 0 {
+                entries.push(Entry::Title(put(&say!("Before you play")).into()));
+            }
+            let act = super::edit::acting(me.clone(), said);
+            entries.push(
+                Entry::item(said.name.clone(), move |window, cx| {
+                    act(crate::ui::problem::Act::Show, window, cx)
+                })
+                .icon("circle-alert")
+                .note(put(&said.short))
+                .tip(put(&said.words))
+                .into(),
+            );
+        }
+        if !entries.is_empty() {
+            entries.push(Entry::Line);
+        }
         let problems = self
             .list
             .read(cx)

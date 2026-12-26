@@ -1,5 +1,7 @@
 use super::commands::{Command, Commands, Run};
 use super::lists::Which;
+use super::logs::View;
+use super::settings::Part;
 use super::shell::Shell;
 use super::theme::{Theme, ThemeName};
 use crate::words::put;
@@ -88,34 +90,34 @@ impl Shell {
         let list = mods.list.read(cx);
         let mut all = Vec::new();
         let setting = say!("Setting");
-        let settings: [(Sentence, usize); 27] = [
-            (say!("RimWorld folder"), 0),
-            (say!("Config and saves folder"), 0),
-            (say!("Workshop mods folder"), 0),
-            (say!("Play starts the game"), 0),
-            (say!("Launch arguments"), 0),
-            (say!("Git for Workshop mods"), 0),
-            (say!("Theme"), 1),
-            (say!("Language"), 1),
-            (say!("Colours"), 1),
-            (say!("Font"), 1),
-            (say!("Text size"), 1),
-            (say!("Mod rows"), 1),
-            (say!("Motion"), 1),
-            (say!("Contrast"), 1),
-            (say!("First-run hints"), 1),
-            (say!("Workshop pages open in"), 1),
-            (say!("Community databases"), 2),
-            (say!("Game version mismatch"), 2),
-            (say!("Patch and def hints"), 2),
-            (say!("Mods marked as working"), 2),
-            (say!("Steam Web API key"), 3),
-            (say!("Show mods Steam marks as mature"), 3),
-            (say!("Verify game files with Steam"), 4),
-            (say!("Set mod settings aside"), 4),
-            (say!("List from before RimStack"), 4),
-            (say!("RimStack's data folder"), 4),
-            (say!("Version and licence"), 4),
+        let settings: [(Sentence, Part); 27] = [
+            (say!("RimWorld folder"), Part::Game),
+            (say!("Config and saves folder"), Part::Game),
+            (say!("Workshop mods folder"), Part::Game),
+            (say!("Launch method"), Part::Game),
+            (say!("Launch arguments"), Part::Game),
+            (say!("Git for Workshop mods"), Part::Game),
+            (say!("Theme"), Part::Appearance),
+            (say!("Language"), Part::Appearance),
+            (say!("Colours"), Part::Appearance),
+            (say!("Font"), Part::Appearance),
+            (say!("Text size"), Part::Appearance),
+            (say!("Mod rows"), Part::Appearance),
+            (say!("Motion"), Part::Appearance),
+            (say!("Contrast"), Part::Appearance),
+            (say!("First-run hints"), Part::Appearance),
+            (say!("Workshop pages open in"), Part::Appearance),
+            (say!("Community databases"), Part::Sorting),
+            (say!("Game version mismatch"), Part::Sorting),
+            (say!("Patch and def hints"), Part::Sorting),
+            (say!("Compatible mods"), Part::Sorting),
+            (say!("Steam Web API key"), Part::Key),
+            (say!("Show mature mods"), Part::Key),
+            (say!("Verify game files with Steam"), Part::RimStack),
+            (say!("Set aside mod settings"), Part::RimStack),
+            (say!("Original load order"), Part::RimStack),
+            (say!("RimStack data folder"), Part::RimStack),
+            (say!("Version and licence"), Part::RimStack),
         ];
         for (name, part) in settings {
             all.push(command(
@@ -155,7 +157,7 @@ impl Shell {
         );
         push(
             !demo,
-            say!("Show the first-run hints again"),
+            say!("Show setup tips again"),
             &help,
             none.clone(),
             Rc::new(|shell, _, cx| {
@@ -188,7 +190,7 @@ impl Shell {
             say!("Find the broken mod"),
             &game,
             none.clone(),
-            Rc::new(|shell, _, cx| shell.start_hunt(cx)),
+            Rc::new(|shell, _, cx| shell.start_hunt(Vec::new(), cx)),
         );
         push(
             errors + warnings > 0,
@@ -205,7 +207,7 @@ impl Shell {
         );
         push(
             !demo,
-            say!("What RimStack changed"),
+            say!("Change history"),
             &help,
             none.clone(),
             Rc::new(|shell, window, cx| shell.open_popup(Which::History, window, cx)),
@@ -269,6 +271,25 @@ impl Shell {
                     .update(cx, |mods, cx| mods.next_problem(cx));
             }),
         );
+        let packed = super::app(cx).library_if_read().is_some_and(|loaded| {
+            let loaded = loaded.as_ref().as_ref();
+            loaded.is_ok_and(|(library, _)| !library.engine().dds_loads_faster())
+        });
+        push(
+            !demo && packed,
+            say!("Compare with vanilla"),
+            &order,
+            none.clone(),
+            Rc::new(|_, _, cx| {
+                super::navigate::go(
+                    super::navigate::Go::TextureConflicts(
+                        crate::workspace::textures::conflict_list::Mode::Vanilla,
+                        super::textures::conflicts::Narrow::Everything,
+                    ),
+                    cx,
+                )
+            }),
+        );
         push(
             !demo,
             say!("Saved lists"),
@@ -279,7 +300,7 @@ impl Shell {
         let backup = folders.as_ref().is_some_and(|f| f.backup.is_some());
         push(
             backup,
-            say!("Use the list from before RimStack"),
+            say!("Restore original mod list"),
             &order,
             none.clone(),
             Rc::new(|shell, _, cx| {
@@ -313,7 +334,7 @@ impl Shell {
             let path = about.path.clone();
             push(
                 !path.is_empty(),
-                say!("Open folder of {}", name.clone()),
+                say!("Open folder for {}", name.clone()),
                 &chosen,
                 none.clone(),
                 Rc::new(move |_, _, cx| cx.open_with_system(std::path::Path::new(&path))),
@@ -321,15 +342,15 @@ impl Shell {
             let folder = about.folder.clone();
             push(
                 about.workshop,
-                say!("Workshop page of {}", name.clone()),
+                say!("Workshop page for {}", name.clone()),
                 &chosen,
                 none.clone(),
-                Rc::new(move |_, _, cx| cx.open_url(&super::workshop_page(&folder))),
+                Rc::new(move |_, _, cx| super::open_page(&super::workshop_page(&folder), cx)),
             );
             let package = about.package_id.clone();
             push(
                 !package.is_empty(),
-                say!("Copy package id of {}", name),
+                say!("Copy package ID for {}", name),
                 &chosen,
                 none.clone(),
                 Rc::new(move |_, _, cx| {
@@ -351,14 +372,14 @@ impl Shell {
         );
         push(
             !demo,
-            say!("Use the list on the clipboard"),
+            say!("Paste mod list"),
             &order,
             none.clone(),
             Rc::new(|shell, _, cx| shell.lists.update(cx, |lists, cx| lists.use_copied(cx))),
         );
         push(
             true,
-            say!("Copy the load order as text"),
+            say!("Copy load order as text"),
             &order,
             none.clone(),
             Rc::new(|_, _, cx| {
@@ -426,7 +447,7 @@ impl Shell {
         );
         push(
             !demo,
-            say!("Read the mod folders again"),
+            say!("Rescan mod folders"),
             &say!("Mods"),
             none.clone(),
             Rc::new(|_, _, cx| {
@@ -458,7 +479,7 @@ impl Shell {
         );
         push(
             !demo,
-            say!("Read the saves again"),
+            say!("Refresh saves"),
             &say!("Saves"),
             none.clone(),
             Rc::new(|shell, _, cx| {
@@ -470,7 +491,7 @@ impl Shell {
         );
         push(
             !demo,
-            say!("Read the log again"),
+            say!("Reload log"),
             &say!("Logs"),
             none.clone(),
             Rc::new(|shell, _, cx| {
@@ -487,11 +508,7 @@ impl Shell {
             none.clone(),
             Rc::new(|_, _, cx| {
                 let app = super::app(cx);
-                crate::jobs::spawn("save backup", move || {
-                    if let Err(problem) = app.back_up_newest_save("save-backups", 5) {
-                        rimstack_core::problem!("save not backed up: {problem}");
-                    }
-                });
+                crate::jobs::spawn("save backup", move || app.back_up_save());
             }),
         );
         push(
@@ -519,40 +536,49 @@ impl Shell {
             true,
             say!("Mods"),
             &go_to,
-            say!("Ctrl + {}", 1),
+            say!("Ctrl + {}", crate::ui::section::Section::Mods.key_number()),
             section(crate::ui::section::Section::Mods),
         );
         push(
             true,
             say!("Workshop"),
             &go_to,
-            say!("Ctrl + {}", 4),
+            say!(
+                "Ctrl + {}",
+                crate::ui::section::Section::Workshop.key_number()
+            ),
             section(crate::ui::section::Section::Workshop),
         );
         push(
             true,
             say!("Downloads"),
             &go_to,
-            say!("Ctrl + {}", 2),
+            say!(
+                "Ctrl + {}",
+                crate::ui::section::Section::Downloads.key_number()
+            ),
             section(crate::ui::section::Section::Downloads),
         );
         push(
             true,
             say!("Textures"),
             &go_to,
-            say!("Ctrl + {}", 3),
+            say!(
+                "Ctrl + {}",
+                crate::ui::section::Section::Textures.key_number()
+            ),
             section(crate::ui::section::Section::Textures),
         );
         push(
             true,
             say!("Saves"),
             &go_to,
-            say!("Ctrl + {}", 5),
+            say!("Ctrl + {}", crate::ui::section::Section::Saves.key_number()),
             section(crate::ui::section::Section::Saves),
         );
         push(
             true,
-            say!("Search mods' files"),
+            say!("Search mod files"),
             &go_to,
             say!("Ctrl + Shift + F"),
             Rc::new(|shell, window, cx| {
@@ -562,9 +588,9 @@ impl Shell {
             }),
         );
         for (name, view_at) in [
-            (say!("Logs: errors"), 0),
-            (say!("Logs: mods"), 1),
-            (say!("Logs: full log"), 2),
+            (say!("Logs: errors"), View::Errors),
+            (say!("Logs: mods"), View::Mods),
+            (say!("Logs: full log"), View::Log),
         ] {
             push(
                 true,
@@ -575,10 +601,10 @@ impl Shell {
             );
         }
         for (name, part) in [
-            (say!("Settings: game and folders"), 0),
-            (say!("Settings: appearance"), 1),
-            (say!("Settings: sorting"), 2),
-            (say!("Settings: RimStack"), 4),
+            (say!("Settings: game and folders"), Part::Game),
+            (say!("Settings: appearance"), Part::Appearance),
+            (say!("Settings: sorting"), Part::Sorting),
+            (say!("Settings: RimStack"), Part::RimStack),
         ] {
             push(
                 true,
@@ -682,7 +708,12 @@ impl Shell {
             say!("RimWorld store page"),
             &open,
             none,
-            Rc::new(|_, _, cx| cx.open_url("steam://store/294100")),
+            Rc::new(|_, _, cx| {
+                cx.open_url(&format!(
+                    "steam://store/{}",
+                    rimstack_core::rimworld::paths::APP_ID
+                ))
+            }),
         );
         all
     }
@@ -710,16 +741,16 @@ impl Shell {
         });
     }
 
-    pub(crate) fn show_settings(&mut self, part: usize, cx: &mut Context<Self>) {
-        self.sections.start.part = part;
+    pub(crate) fn show_settings(&mut self, part: Part, cx: &mut Context<Self>) {
+        self.sections.start.part = part.index();
         self.go(crate::ui::section::Section::Settings, cx);
         if let Some(settings) = self.sections.made::<crate::ui::settings::Settings>() {
             settings.update(cx, |settings, cx| settings.show_part(part, cx));
         }
     }
 
-    pub(crate) fn show_logs(&mut self, view: usize, cx: &mut Context<Self>) {
-        self.sections.start.view = view;
+    pub(crate) fn show_logs(&mut self, view: View, cx: &mut Context<Self>) {
+        self.sections.start.view = view.index();
         self.go(crate::ui::section::Section::Logs, cx);
         if let Some(logs) = self.sections.made::<crate::ui::logs::Logs>() {
             logs.update(cx, |logs, cx| logs.show_view(view, cx));

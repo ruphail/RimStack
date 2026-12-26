@@ -5,7 +5,7 @@ use crate::ui::focus;
 use crate::ui::rows::{bar, rows};
 use crate::ui::text_field::Escape;
 use crate::ui::theme::{self, Theme};
-use crate::ui::widgets::{TextSized, caps, icon, label, watched, with_alpha};
+use crate::ui::widgets::{TextSized, caps, icon, label, watched};
 use crate::words::put;
 use crate::workspace::find::Choice;
 use gpui::{
@@ -102,10 +102,10 @@ impl RenderOnce for Pick {
             .h(theme.control())
             .px(theme::GAP_SMALL)
             .rounded(theme::CORNER)
-            .when(!self.enabled, |d| d.opacity(0.4))
+            .when(!self.enabled, |d| d.opacity(theme::DIMMED))
             .when(self.enabled, |d| {
                 d.cursor_pointer()
-                    .hover(|d| d.bg(with_alpha(c.hover, 0.06)))
+                    .hover(|d| d.bg(theme.hover_wash()))
                     .on_click(move |_, window, cx| picked(window, cx))
             })
             .child(
@@ -255,7 +255,7 @@ impl Find {
                     .sized_text(theme, theme.small())
                     .text_color(c.ink3)
                     .child(put(&say!(
-                        "None of these mods has such files; it is still searched"
+                        "No files of this type found in these mods. The search still includes this type."
                     )))
             });
             deferred(
@@ -335,7 +335,7 @@ impl Find {
             .flex()
             .flex_col()
             .pr(crate::ui::page::room(theme))
-            .child(heading(put(&say!("Where"))))
+            .child(heading(put(&say!("Search in"))))
             .children(self.checks(&options.places, true, cx))
             .child(heading(put(&say!("Match"))))
             .children(self.checks(&options.switches, false, cx))
@@ -355,11 +355,11 @@ impl Find {
                     })
                     .when(types_problem.is_none(), |d| {
                         d.sized_text(theme, theme.caption()).text_color(c.ink3).child(put(&say!(
-                            "Separate with commas, semicolons or spaces. A dot is every text file."
+                            "Separate extensions with commas, semicolons or spaces. Use . for all text files."
                         )))
                     }),
             )
-            .child(heading(put(&say!("Leave out folders named"))))
+            .child(heading(put(&say!("Exclude folders named"))))
             .children(self.checks(&options.leave, false, cx));
         let found = self.found.clone();
         let all = self.picked(cx, |find, cx| find.pick_mod(None, cx));

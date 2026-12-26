@@ -31,7 +31,7 @@ impl DownloadList {
         let c = &theme.colours;
         let list = &*listed.list;
         if list.count == 0 {
-            let said = put(&say!("Nothing on the list yet. Add mods from the results."));
+            let said = put(&say!("Add mods from the search results."));
             return vec![
                 div()
                     .sized_text(theme, theme.body())
@@ -79,7 +79,7 @@ impl DownloadList {
                     })
                     .child(
                         Btn::new(("unlist", at), "")
-                            .tip(put(&say!("Take off the list")))
+                            .tip(put(&say!("Remove from list")))
                             .icon("x")
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 crate::ui::app(cx).remove_from_list(&id)
@@ -111,15 +111,6 @@ impl DownloadList {
                 ))
                 .into_any_element(),
         ];
-        if let Some(stuck) = &list.action.stuck {
-            shown.push(
-                div()
-                    .sized_text(theme, theme.small())
-                    .text_color(c.ink3)
-                    .child(put(stuck))
-                    .into_any_element(),
-            );
-        }
         let action = &list.action;
         let asks_install = offers_install && action.install_steamcmd;
         shown.push(
@@ -130,7 +121,7 @@ impl DownloadList {
                 .when(action.download, |d| {
                     d.child(
                         Btn::new("download-wanted", put(&action.label))
-                            .tip(put(&say!("Into the game's own Mods folder, {}, without subscribing: Steam will not update these.", listed.local_mods.clone())))
+                            .tip(put(&say!("Download to the Mods folder ({}) without subscribing. Steam will not update these mods.", listed.local_mods.clone())))
                             .icon("download")
                             .primary()
                             .enabled(action.enabled)
@@ -140,7 +131,7 @@ impl DownloadList {
                 .when(action.subscribe, |d| {
                     d.child(
                         Btn::new("subscribe-wanted", put(&say!("Subscribe in Steam")))
-                            .tip(put(&say!("Steam must be running. It subscribes to each and downloads it, then keeps them up to date.")))
+                            .tip(put(&say!("Steam must be running to subscribe and download these mods. It will keep them up to date.")))
                             .icon("plus")
                             .primary_if(!action.download && !asks_install)
                             .enabled(action.subscribe_enabled)
@@ -159,7 +150,7 @@ impl DownloadList {
                 .when(list.failures, |d| {
                     d.child(
                         Btn::new("retry-list", put(&say!("Retry")))
-                            .tip(put(&say!("Forgets what went wrong, so the next download tries these again.")))
+                            .tip(put(&say!("Retry failed items on the next download.")))
                             .icon("refresh-cw")
                             .on_click(
                                 cx.listener(|_, _, _, cx| crate::ui::app(cx).clear_list_failures()),
@@ -167,7 +158,7 @@ impl DownloadList {
                     )
                 })
                 .child(
-                    Btn::new("empty-list", put(&say!("Empty the list")))
+                    Btn::new("empty-list", put(&say!("Clear list")))
                         .on_click(cx.listener(|_, _, _, cx| crate::ui::app(cx).empty_list())),
                 )
                 .into_any_element(),

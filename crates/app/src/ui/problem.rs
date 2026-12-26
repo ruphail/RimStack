@@ -57,11 +57,11 @@ pub fn problem(
             }
         }
     };
-    let shows = acting.is_some() && !said.name.is_empty() && said.mod_id.is_some();
+    let shows = acting.is_some() && !said.name.is_empty();
     let words = div()
         .id(("problem-words", at))
         .when(shows, |d| d.cursor_pointer().on_click(press(Act::Show)))
-        .spaced_text(theme, theme.body(), 1.25)
+        .spaced_text(theme, theme.body(), theme::LEADING_TIGHT)
         .text_color(c.ink)
         .child(StyledText::new(text).with_highlights([(0..said.name.len(), bold)]));
     let actions = div()
@@ -77,7 +77,7 @@ pub fn problem(
                     .icon("eye-off")
                     .spoken(put(&rimstack_core::say!("Ignore this problem")))
                     .tip(put(&rimstack_core::say!(
-                        "No warning about this problem again; the mod's details can turn it back on"
+                        "Hide this warning. Restore it in mod details."
                     )))
                     .on_click(press(Act::Ignore)),
             )

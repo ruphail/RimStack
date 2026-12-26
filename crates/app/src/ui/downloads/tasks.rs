@@ -4,8 +4,8 @@
 use super::{Downloads, Waiting};
 use crate::ui::prompt::{self, Answer, Line, Question};
 use crate::words::put;
-use crate::workspace::changed::{MOST_ASKED, MOST_NOTES, NotesState, notes_asked};
-use crate::workspace::fetch::{Asker, Done, SteamAsk};
+use crate::workspace::changed::{MOST_ASKED, MOST_NOTES, NotesState, notes_wanted};
+use crate::workspace::fetch::{Asker, Done, SteamAsk, UnsubscribeTarget};
 use crate::workspace::now_secs;
 use gpui::{Context, Window};
 use rimstack_core::base::sentence::Sentence;
@@ -16,6 +16,8 @@ use rimstack_core::{say, say_n};
 /// Seconds between RimStack's own asks for updates. Steam updates its mods by itself about every
 /// 45 minutes; asked by name it does so at once, and stops what it is downloading for that.
 const ASK_FOR_UPDATES_EVERY: u64 = 30 * 60;
+
+const COUNT_DOWN_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Downloads {
     pub(super) fn task(
@@ -28,11 +30,18 @@ impl Downloads {
         if self.demo {
             return;
         }
-        let waits = Waiting {
-            doing: put(&doing),
-            updating,
-            work: Box::new(work),
-        };
+        self.enqueue(
+            Waiting {
+                doing: put(&doing),
+                updating,
+                report_result: false,
+                work: Box::new(work),
+            },
+            cx,
+        );
+    }
+
+    fn enqueue(&mut self, waits: Waiting, cx: &mut Context<Self>) {
         match self.tasks.running {
             true => self.tasks.waiting.push_back(waits),
             false => self.start(waits, cx),
@@ -43,12 +52,24 @@ impl Downloads {
         self.tasks.running = true;
         self.tasks.note = waits.doing;
         self.tasks.updating = waits.updating;
-        crate::jobs::run("download task", cx, waits.work, |downloads, done, cx| {
-            downloads.finish(done, cx);
-            if let Some(next) = downloads.tasks.waiting.pop_front() {
-                downloads.start(next, cx);
-            }
-        });
+        let report_result = waits.report_result;
+        crate::jobs::run(
+            "download task",
+            cx,
+            waits.work,
+            move |downloads, done, cx| {
+                let failed = done.note.is_err();
+                downloads.finish(done, cx);
+                if report_result {
+                    use crate::ui::notices::{self, Tone};
+                    let tone = if failed { Tone::Err } else { Tone::Ok };
+                    notices::say(downloads.tasks.note.clone(), tone, cx);
+                }
+                if let Some(next) = downloads.tasks.waiting.pop_front() {
+                    downloads.start(next, cx);
+                }
+            },
+        );
         cx.notify();
     }
 
@@ -82,9 +103,12 @@ impl Downloads {
         }
         let app = crate::ui::app(cx);
         self.task(
-            say!("Asking Steam…"),
+            say!("Contacting Steam…"),
             None,
-            move || app.ask_steam(what, &ids, Asker::Player),
+            move || match what {
+                SteamAsk::Subscribe => app.subscribe(&ids),
+                _ => app.ask_steam(what, &ids, Asker::Player),
+            },
             cx,
         );
     }
@@ -176,12 +200,10 @@ impl Downloads {
     pub fn ask_install_steamcmd(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.report.steamcmd_folder.clone();
         let lines = vec![
-            Line::Text(put(&say!(
-                "Valve's own downloader is fetched from Valve into"
-            ))),
+            Line::Text(put(&say!("Download SteamCMD from Valve to"))),
             Line::Path(folder),
             Line::Text(put(&say!(
-                "It runs with a home folder of its own there, apart from Steam's settings."
+                "SteamCMD has its own home folder and settings here."
             ))),
         ];
         let title = put(&say!("Install SteamCMD"));
@@ -204,9 +226,7 @@ impl Downloads {
         let count = crate::ui::app(cx).listed_ids().len();
         let folder = self.report.local_mods.clone().unwrap_or_default();
         let lines = vec![
-            Line::Text(put(&say!(
-                "Each is downloaded and copied into the game's own Mods folder:"
-            ))),
+            Line::Text(put(&say!("RimStack downloads each mod to the Mods folder"))),
             Line::Path(folder),
             Line::Text(put(&say!("Steam does not update mods installed this way."))),
         ];
@@ -240,9 +260,9 @@ impl Downloads {
             return;
         };
         let lines = vec![
-            Line::Text(put(&say!("git clone, from"))),
+            Line::Text(put(&say!("Clone from"))),
             Line::Path(repository.link),
-            Line::Text(put(&say!("Into"))),
+            Line::Text(put(&say!("To"))),
             Line::Path(repository.into.unwrap_or_default()),
         ];
         let title = put(&say!("Clone {}", repository.name));
@@ -267,15 +287,17 @@ impl Downloads {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let path = crate::ui::app(cx).mod_path(mod_id).unwrap_or_default();
+        let app = crate::ui::app(cx);
+        let path = app.mod_path(mod_id).unwrap_or_default();
+        let targets = app.unsubscribe_targets(&[mod_id]);
         let lines = vec![
             Line::Text(put(&say!(
-                "Steam must be running. It unsubscribes and then deletes the mod's folder:"
+                "Steam must be running. Unsubscribing deletes this mod folder."
             ))),
             Line::Path(path),
         ];
         let title = put(&say!("Unsubscribe from {}", name));
-        let run = self.answer(move |d, cx| d.unsubscribe(mod_id, cx), cx);
+        let run = self.answer(move |d, cx| d.unsubscribe(targets, cx), cx);
         prompt::ask(
             Question {
                 title,
@@ -315,14 +337,27 @@ impl Downloads {
         }
     }
 
-    pub fn unsubscribe(&mut self, mod_id: ModId, cx: &mut Context<Self>) {
+    pub(crate) fn unsubscribe(&mut self, targets: Vec<UnsubscribeTarget>, cx: &mut Context<Self>) {
+        if self.demo {
+            return;
+        }
         let app = crate::ui::app(cx);
-        self.task(
-            say!("Asking Steam…"),
-            None,
-            move || app.unsubscribe(mod_id),
-            cx,
-        );
+        let batch = app.queue_unsubscribe(targets);
+        if !batch.is_empty() {
+            self.enqueue(
+                Waiting {
+                    doing: put(&say_n!(
+                        batch.len(),
+                        "Unsubscribing from {} mod…",
+                        "Unsubscribing from {} mods…"
+                    )),
+                    updating: None,
+                    report_result: true,
+                    work: Box::new(move || app.unsubscribe(batch)),
+                },
+                cx,
+            );
+        }
     }
 
     pub fn subscribe(&mut self, workshop_id: String, cx: &mut Context<Self>) {
@@ -345,6 +380,21 @@ impl Downloads {
             say!("Updating from Git…"),
             Some(id),
             move || app.update_checkout(id),
+            cx,
+        );
+    }
+
+    pub fn freeze(&mut self, id: ModId, commit: Option<String>, cx: &mut Context<Self>) {
+        let app = crate::ui::app(cx);
+        self.task(say!("Freezing…"), None, move || app.freeze(id, commit), cx);
+    }
+
+    pub fn follow_updates(&mut self, id: ModId, cx: &mut Context<Self>) {
+        let app = crate::ui::app(cx);
+        self.task(
+            say!("Unfreezing…"),
+            None,
+            move || app.follow_updates(id),
             cx,
         );
     }
@@ -380,7 +430,8 @@ impl Downloads {
     }
 
     pub fn fetch_since_notes(&mut self, cx: &mut Context<Self>) {
-        let asked = notes_asked(&self.changed);
+        let mut asked = notes_wanted(&self.changed, &self.fetched);
+        asked.truncate(MOST_ASKED);
         self.fetch_notes(asked, cx);
     }
 
@@ -390,25 +441,36 @@ impl Downloads {
         cx: &mut Context<Self>,
     ) {
         if let Some(workshop) = super::super::app(cx).workshop_id(id) {
-            self.fetch_notes(vec![(workshop, 0)], cx);
+            self.fetch_notes(vec![workshop], cx);
         }
     }
 
-    fn fetch_notes(&mut self, asked: Vec<(String, u64)>, cx: &mut Context<Self>) {
+    /// The minutes left until `resume` are in the button's text.
+    fn count_down(&self, resume: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |downloads, cx| {
+            while now_secs() < resume {
+                cx.background_executor().timer(COUNT_DOWN_EVERY).await;
+                if downloads.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn fetch_notes(&mut self, asked: Vec<String>, cx: &mut Context<Self>) {
         if self.notes_busy || self.demo || asked.is_empty() {
             return;
         }
-        let several = asked.len() > 1;
-        let asked: Vec<(String, u64)> = asked
-            .into_iter()
-            .filter(|(id, _)| !(several && self.fetched.contains_key(id)))
-            .take(MOST_ASKED)
-            .collect();
         self.notes_busy = true;
         let (tell, mut told) = futures::channel::mpsc::unbounded();
         let count = asked.len();
+        let app = crate::ui::app(cx);
         crate::jobs::spawn("change notes", move || {
             let mut said = |fetching| {
+                if let Fetching::Fetched { id, asked } = &fetching {
+                    app.keep_fetched_notes(id.clone(), asked.clone());
+                }
                 let _ = tell.unbounded_send(Some(fetching));
             };
             changes::fetch_notes(
@@ -436,23 +498,24 @@ impl Downloads {
                             downloads.notes_state = Some(state(done, 0, false))
                         }
                         Some(Fetching::Waiting { done, resume }) => {
-                            downloads.notes_state = Some(state(done, resume, false))
+                            downloads.notes_state = Some(state(done, resume, false));
+                            downloads.count_down(resume, cx);
                         }
                         Some(Fetching::GaveUp { done }) => {
                             downloads.notes_state = Some(state(done, 0, true));
                             crate::ui::notices::say(
                                 put(&say_n!(
                                     count,
-                                    "Steam's site keeps refusing: asked about {} mod, got the change notes of {}",
-                                    "Steam's site keeps refusing: asked about {} mods, got the change notes of {}",
+                                    "Requested change notes for {} mod. Steam returned notes for {} after retries.",
+                                    "Requested change notes for {} mods. Steam returned notes for {} after retries.",
                                     done
                                 )),
                                 crate::ui::notices::Tone::Err,
                                 cx,
                             );
                         }
-                        Some(Fetching::Fetched { id, notes }) => {
-                            std::rc::Rc::make_mut(&mut downloads.fetched).insert(id, notes);
+                        Some(Fetching::Fetched { .. }) => {
+                            downloads.fetched = crate::ui::app(cx).fetched_notes();
                         }
                         None => downloads.notes_busy = false,
                     }

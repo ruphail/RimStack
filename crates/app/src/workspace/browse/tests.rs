@@ -38,6 +38,33 @@ pub(super) fn asked(text: &str, kind: Kind, owned: bool) -> Asked {
     }
 }
 
+pub(super) struct Offline;
+
+impl Pages for Offline {
+    fn page(&self, _: &rimstack_core::sources::browse::Asked) -> Result<String, Error> {
+        Err(Error::network("offline"))
+    }
+
+    fn details(&self, _: &[String]) -> Result<Vec<Details>, Error> {
+        Err(Error::network("offline"))
+    }
+}
+
+/// Steam's page, which finds one mod whatever is asked.
+pub(super) struct OneMod;
+
+impl Pages for OneMod {
+    fn page(&self, _: &rimstack_core::sources::browse::Asked) -> Result<String, Error> {
+        let found = r#"{"queries":[{"queryKey":["workshop_browse"],"state":{"data":{"total_count":1,"results":[{"publishedfileid":"600000","title":"Site Harmony","tags":[{"tag":"1.7"}]}]}}}]}"#;
+        let data = serde_json::json!({ "renderContext": { "queryData": found } });
+        Ok(format!("<script id=\"valve-ssr-data\">{data}</script>"))
+    }
+
+    fn details(&self, _: &[String]) -> Result<Vec<Details>, Error> {
+        Ok(Vec::new())
+    }
+}
+
 fn made_up() -> (tempfile::TempDir, App) {
     let (tmp, app) = installed();
     (tmp, app.browsing_fixture(true))
@@ -101,6 +128,48 @@ fn a_mod_brings_what_it_needs_marked_and_an_installed_one_is_refused() {
 }
 
 #[test]
+fn an_installed_item_offers_what_its_copies_allow() {
+    let (tmp, app) = made_up();
+    let (steam, local) = (tmp.path().join("workshop"), tmp.path().join("game/Mods"));
+    about(&steam.join(HARMONY), "fixture.harmony", &[]);
+    about(&local.join("harmony-copy"), "Fixture.Harmony", &[]);
+    about(&local.join(STORAGE), "fixture.storage", &[]);
+    app.rescan();
+    let id_of = |folder: &str| {
+        let loaded = app.library();
+        let (library, _) = loaded.as_ref().as_ref().unwrap();
+        let found = library.loadable().find(|(_, m)| m.folder == folder);
+        found.unwrap().0
+    };
+    let (harmony, copy, storage) = (id_of(HARMONY), id_of("harmony-copy"), id_of(STORAGE));
+    let found = app.browse_search(&asked("fixture", Kind::Mod, false), 0, 50);
+    let rows = found.unwrap().rows;
+    let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+
+    let subscribed = row(HARMONY);
+    assert_eq!(subscribed.offer(&[]), Some(Offer::Activate(harmony)));
+    assert_eq!(subscribed.offer(&[copy]), Some(Offer::Deactivate(copy)));
+    let removal = subscribed.removal(&[copy]).unwrap();
+    assert!(removal.subscribed && removal.mod_id == harmony);
+    assert!(!removal.in_use, "the copy is the one active");
+    assert!(subscribed.removal(&[harmony]).unwrap().in_use);
+
+    let by_steamcmd = row(STORAGE);
+    assert_eq!(by_steamcmd.offer(&[]), Some(Offer::Activate(storage)));
+    let removal = by_steamcmd.removal(&[storage]).unwrap();
+    assert!(!removal.subscribed && removal.in_use);
+    assert_eq!(row(EXTRAS).removal(&[]), None);
+
+    let named_by_steam_alone = Row {
+        installed: true,
+        held: None,
+        ..subscribed.clone()
+    };
+    assert_eq!(named_by_steam_alone.offer(&[]), None);
+    assert_eq!(named_by_steam_alone.removal(&[]), None);
+}
+
+#[test]
 fn browse_and_downloads_agree_on_what_is_installed() {
     let (tmp, app) = made_up();
     about(
@@ -125,13 +194,53 @@ fn browse_and_downloads_agree_on_what_is_installed() {
         .unwrap();
     let taken = |id: &str| found.rows.iter().find(|r| r.id == id).unwrap().clone();
     assert!(taken(HARMONY).installed && taken(STORAGE).installed);
-    assert!(!taken(HARMONY).can_add && taken(HARMONY).badge.is_some());
-    assert!(taken(EXTRAS).can_add && taken(EXTRAS).badge.is_none());
+    assert!(taken(HARMONY).offer(&[]) != Some(Offer::Add) && taken(HARMONY).badge.is_some());
+    assert!(taken(EXTRAS).offer(&[]) == Some(Offer::Add) && taken(EXTRAS).badge.is_none());
     app.add_to_list(EXTRAS, false);
     let listed = app
         .browse_search(&asked("extras", Kind::Mod, false), 0, 50)
         .unwrap();
-    assert!(listed.rows[0].on_list && !listed.rows[0].can_add);
+    assert!(listed.rows[0].on_list && listed.rows[0].offer(&[]) == Some(Offer::TakeOff));
+}
+
+#[test]
+fn browse_hides_the_mods_you_have_and_steamcmd_copies_too_when_asked() {
+    let (tmp, app) = made_up();
+    about(
+        &tmp.path().join("workshop").join(HARMONY),
+        "fixture.harmony",
+        &[],
+    );
+    about(
+        &tmp.path().join("game/Mods").join(STORAGE),
+        "fixture.storage",
+        &[],
+    );
+    app.rescan();
+
+    let mut asked = asked("fixture", Kind::Mod, false);
+    asked.picked.hide_installed = true;
+    let found = app.browse_search(&asked, 0, 50).unwrap();
+    assert!(!found.rows.iter().any(|row| row.id == HARMONY));
+    assert!(!found.rows.iter().any(|row| row.id == STORAGE));
+    assert!(found.rows.iter().any(|row| row.id == EXTRAS));
+    let chip = found
+        .sidebar
+        .unwrap()
+        .chips
+        .into_iter()
+        .find(|chip| chip.id == "installed")
+        .unwrap();
+    assert_eq!(chip.label.to_string(), "Hiding mods you have");
+    asked.picked.clear(&chip.id);
+    let found = app.browse_search(&asked, 0, 50).unwrap();
+    assert!(found.rows.iter().any(|row| row.id == HARMONY));
+    assert!(
+        found
+            .rows
+            .iter()
+            .any(|row| row.id == STORAGE && row.installed)
+    );
 }
 
 #[test]
@@ -218,11 +327,9 @@ fn the_sidebar_counts_the_results_and_every_version_is_listed() {
 #[test]
 fn the_source_follows_the_switch_and_the_database_file() {
     let (_tmp, app) = installed();
-    assert!(!app.browse_defaults().ready);
-    let found = app
-        .browse_search(&asked("harmony", Kind::Any, false), 0, 10)
-        .unwrap();
-    assert!(found.rows.is_empty(), "no database yet");
+    let harmony = asked("harmony", Kind::Mod, false);
+    let nowhere = app.browse_search(&harmony, 0, 10);
+    assert!(nowhere.is_err(), "no database yet, and no Steam");
 
     let entry = |id: &str, title: &str| rimstack_core::rimworld::workshopindex::Entry {
         id: id.into(),
@@ -239,12 +346,15 @@ fn the_source_follows_the_switch_and_the_database_file() {
             app.data_dir(),
         ))
         .unwrap();
-    assert!(app.browse_defaults().ready);
-    let found = app
-        .browse_search(&asked("harmony", Kind::Mod, false), 0, 10)
-        .unwrap();
+    let found = app.browse_search(&harmony, 0, 10).unwrap();
     assert_eq!(found.rows[0].title, "Cache Harmony");
     assert_eq!(found.rows[0].versions, ["1.6"]);
+    assert_eq!(found.notice, Some(crate::workspace::key::unreachable()));
+
+    let app = app.with_site(Arc::new(OneMod));
+    let found = app.browse_search(&harmony, 0, 10).unwrap();
+    assert!(found.notice.is_none());
+    assert_eq!(found.rows[0].title, "Site Harmony");
 
     let made_up = app.browsing_fixture(true);
     let found = made_up
@@ -264,7 +374,7 @@ fn what_a_lookup_found_joins_the_list_as_added() {
     assert_eq!(app.listed_ids(), ["900", "901"]);
     assert_eq!(
         app.list_shown().rows[0].reason,
-        rimstack_core::say!("Added by you")
+        rimstack_core::say!("Added manually")
     );
 }
 
@@ -330,28 +440,16 @@ fn the_missing_cards_subscribe_fix_adds_a_mod_the_database_lists_and_nothing_els
 }
 
 #[test]
-fn the_main_action_follows_the_system_steam_and_steamcmd() {
-    use rimstack_core::rimworld::paths::Os;
-    for os in [Os::Linux, Os::Windows] {
-        for steam in [true, false] {
-            let has = action(os, steam, true, false);
-            let hasnt = action(os, steam, false, true);
-            assert!(has.download && has.enabled && !has.install_steamcmd);
-            assert!(hasnt.install_steamcmd && hasnt.enabled && !hasnt.download);
-            assert_eq!(has.subscribe, steam, "Steam is offered only where it is");
-            assert_eq!(has.subscribe_enabled, steam);
-            assert!(!hasnt.subscribe_enabled);
-            assert!(has.stuck.is_none() && hasnt.stuck.is_none());
-        }
-    }
-    for steamcmd in [true, false] {
-        let mac = action(Os::Mac, true, steamcmd, false);
-        assert!(!mac.download && !mac.install_steamcmd && mac.subscribe && mac.subscribe_enabled);
-        assert!(mac.stuck.is_none());
-        assert!(!action(Os::Mac, true, steamcmd, true).subscribe_enabled);
-        let none = action(Os::Mac, false, steamcmd, false);
-        assert!(!none.download && !none.install_steamcmd && !none.subscribe && !none.enabled);
-        assert!(none.stuck.is_some(), "the list says why nothing is offered");
+fn the_main_action_follows_steam_and_steamcmd() {
+    for steam in [true, false] {
+        let has = action(steam, true, false);
+        let hasnt = action(steam, false, true);
+        assert!(has.download && has.enabled && !has.install_steamcmd);
+        assert!(hasnt.install_steamcmd && hasnt.enabled && !hasnt.download);
+        assert!(!action(steam, true, true).enabled);
+        assert_eq!(has.subscribe, steam, "Steam is offered only where it is");
+        assert_eq!(has.subscribe_enabled, steam);
+        assert!(!hasnt.subscribe_enabled);
     }
 }
 

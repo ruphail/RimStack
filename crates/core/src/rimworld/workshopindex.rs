@@ -23,6 +23,21 @@ pub struct Entry {
     pub dlc: Vec<String>,
 }
 
+impl Entry {
+    /// What Steam's details alone tell.
+    pub fn of(details: &super::workshop::Details) -> Entry {
+        Entry {
+            id: details.id.clone(),
+            title: details.title.clone(),
+            author: None,
+            package_id: None,
+            tags: details.tags.clone(),
+            requires: Vec::new(),
+            dlc: Vec::new(),
+        }
+    }
+}
+
 type Line = (
     String,
     String,

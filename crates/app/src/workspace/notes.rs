@@ -4,6 +4,7 @@ use rimstack_core::base::locks::Shared;
 use rimstack_core::kept::notes::{self, Note};
 use rimstack_core::mods::library::ModId;
 use rimstack_core::mods::list::Category;
+use std::collections::BTreeMap;
 
 impl App {
     /// An id from an earlier reading changes nothing; so does a change that leaves every note as it was.
@@ -19,7 +20,7 @@ impl App {
         };
         let keys: Vec<String> = ids
             .iter()
-            .filter_map(|&id| library.get(id)?.key())
+            .filter_map(|&id| Some(library.get(id)?.note_key()))
             .collect();
         drop(loaded);
         self.change_notes_of(&keys, changes, change)
@@ -46,9 +47,8 @@ impl App {
         if !differs {
             return false;
         }
-        let kept = all.clone();
+        self.write_notes(all.clone());
         drop(all);
-        self.write_notes(kept);
         self.publish(changes);
         true
     }
@@ -74,6 +74,27 @@ impl App {
         });
     }
 
+    /// By package id; those a mod has already are not added again.
+    pub(super) fn add_tags_of(&self, tags: BTreeMap<String, Vec<String>>) {
+        let mut all = self.notes().writing();
+        let before = all.clone();
+        for (key, tags) in tags {
+            let mut note = all.get(&key).cloned().unwrap_or_default();
+            for tag in tags {
+                if !note.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+                    note.tags.push(tag);
+                }
+            }
+            all.set(&key, note);
+        }
+        if *all == before {
+            return;
+        }
+        self.write_notes(all.clone());
+        drop(all);
+        self.publish(Changes::NOTES);
+    }
+
     /// An empty name takes them out.
     pub fn set_group(&self, ids: &[ModId], name: &str) -> bool {
         let name = name.trim().to_string();
@@ -85,11 +106,11 @@ impl App {
     }
 
     /// An empty or unknown label leaves it to RimStack.
-    pub fn set_category(&self, id: ModId, label: &str) {
+    pub fn set_category(&self, ids: &[ModId], label: &str) {
         let known = Category::from_label(label)
             .map_or("", Category::key)
             .to_string();
-        self.change_notes(&[id], Changes::NOTES, |note| note.category = known.clone());
+        self.change_notes(ids, Changes::NOTES, |note| note.category = known.clone());
     }
 
     pub fn set_version_ok(&self, ids: &[ModId], ok: bool) {
@@ -131,9 +152,8 @@ impl App {
         if !changed {
             return;
         }
-        let kept = yours.clone();
+        self.write_user_rules(yours.clone());
         drop(yours);
-        self.write_user_rules(kept);
         self.publish(Changes::RULES | Changes::PROBLEMS);
     }
 }
@@ -170,6 +190,37 @@ mod tests {
             (vec!["travel".to_string(), "maps".to_string()], "far")
         );
         assert!(heard.lock().unwrap().contains(Changes::NOTES));
+    }
+
+    #[test]
+    fn a_mod_without_a_package_id_keeps_its_tags_under_its_folder() {
+        let (tmp, _) = installed();
+        let about = tmp.path().join("game/Mods/868415092/About");
+        std::fs::create_dir_all(&about).unwrap();
+        std::fs::write(about.join("About.xml"), "<ModMetaData></ModMetaData>").unwrap();
+        let old_mod = |app: &crate::App| {
+            let loaded = app.library();
+            let (library, _) = loaded.as_ref().as_ref().unwrap();
+            let mut mods = library.ids();
+            mods.find(|(_, m)| m.folder == "868415092").unwrap().0
+        };
+        let app = crate::workspace::tests::reopened(&tmp);
+        let id = old_mod(&app);
+        assert!(app.set_group(&[id], "old"));
+        assert!(app.set_note(id, "old, big", "waits for 1.7"));
+        app.settle_writes();
+
+        let app = crate::workspace::tests::reopened(&tmp);
+        let id = old_mod(&app);
+        let mut order = crate::workspace::load_order::LoadOrder::read(&app, true, None);
+        let details = order.details(&app, id);
+        assert_eq!(
+            (details.tags.as_str(), details.note.as_str()),
+            ("old, big", "waits for 1.7")
+        );
+        let inactive = order.list(crate::workspace::load_order::Side::Inactive);
+        let listed = inactive.mods().iter().find(|m| m.installed == Some(id));
+        assert_eq!(listed.unwrap().sub, "old");
     }
 
     #[test]

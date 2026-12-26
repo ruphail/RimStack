@@ -241,9 +241,11 @@ fn hits_within(text: &str, pattern: &Pattern, room: &AtomicUsize) -> (Vec<Hit>, 
             let index = line_of(range.start);
             let line = line_text(index);
             let from = range.start - starts[index];
-            let to = (range.end - starts[index])
-                .min(line.len())
-                .min(from + LINE_CUT);
+            let to = line.floor_char_boundary(
+                (range.end - starts[index])
+                    .min(line.len())
+                    .min(from + LINE_CUT),
+            );
             let (shown, marked) = cut_around(line, from..to);
             let context = |indexes: Range<usize>| {
                 indexes

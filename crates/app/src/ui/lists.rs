@@ -18,6 +18,7 @@ use gpui::{
 use rimstack_core::base::error::Error;
 use rimstack_core::kept::lists::Saved;
 use rimstack_core::{say, say_n};
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Which {
@@ -34,6 +35,7 @@ pub struct Lists {
     busy: bool,
     problem: String,
     clipboard_problem: String,
+    file_problem: String,
     name: Entity<TextField>,
     open: Option<(Which, Bounds<Pixels>)>,
     turn: usize,
@@ -58,6 +60,7 @@ impl Lists {
             busy: false,
             problem: String::new(),
             clipboard_problem: String::new(),
+            file_problem: String::new(),
             name,
             open: None,
             turn: 0,
@@ -103,6 +106,7 @@ impl Lists {
         }
         self.problem.clear();
         self.clipboard_problem.clear();
+        self.file_problem.clear();
         self.open = Some((which, below));
         self.fading = None;
         self.turn = super::motion::opening();
@@ -229,12 +233,89 @@ impl Lists {
         cx.notify();
     }
 
+    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_problem.clear();
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(put(&say!("Import list…")).into()),
+        });
+        cx.spawn_in(window, async move |lists, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            if let Some(file) = paths.into_iter().next() {
+                let _ = lists.update(cx, |lists, cx| lists.take_file(file, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn take_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+        let app = super::app(cx);
+        crate::jobs::run(
+            "list read from a file",
+            cx,
+            move || app.ids_in_file(&file),
+            |lists, read: Result<Vec<String>, Error>, cx| {
+                match read {
+                    Ok(ids) => {
+                        super::navigate::go(super::navigate::Go::TakeList(ids), cx);
+                        lists.go_by("", cx);
+                        lists.open = None;
+                    }
+                    Err(problem) => lists.file_problem = crate::words::said_of(&problem),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_problem.clear();
+        let name = match self.list_name(cx) {
+            name if name.is_empty() => "ModsConfig".to_string(),
+            name => name.replace(['/', '\\', ':'], "_"),
+        };
+        let home = std::env::home_dir().unwrap_or_default();
+        let chosen = cx.prompt_for_new_path(&home, Some(&format!("{name}.xml")));
+        cx.spawn_in(window, async move |lists, cx| {
+            let Ok(Ok(Some(file))) = chosen.await else {
+                return;
+            };
+            let _ = lists.update(cx, |_, cx| {
+                let app = super::app(cx);
+                let active = super::order::read(cx).active.to_vec();
+                crate::jobs::run(
+                    "list written to a file",
+                    cx,
+                    move || app.export_list(&file, &active),
+                    |lists, written, cx| {
+                        match written {
+                            Ok(file) => {
+                                lists.open = None;
+                                let said = say!("Load order saved to {}", file.display());
+                                notices::say(put(&said), notices::Tone::Ok, cx);
+                            }
+                            Err(problem) => {
+                                lists.file_problem = crate::words::said_of(&problem);
+                            }
+                        }
+                        cx.notify();
+                    },
+                );
+            });
+        })
+        .detach();
+    }
+
     fn share(&mut self, cx: &mut Context<Self>) {
-        let listing = super::app(cx).listing(&super::order::read(cx).active);
+        let page = super::app(cx).rentry_page(&super::order::read(cx).active);
         if self.busy {
             return;
         }
-        if listing.is_empty() {
+        if page.is_empty() {
             self.clipboard_problem = put(&say!("There is no load order to share"));
             return cx.notify();
         }
@@ -244,14 +325,14 @@ impl Lists {
         crate::jobs::run(
             "rentry publish",
             cx,
-            move || app.publish_list(&listing),
+            move || app.publish_list(&page),
             |lists, published, cx| {
                 lists.busy = false;
                 match published {
                     Ok(page) => {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(page.url.clone()));
                         let note = say!(
-                            "The load order is at {}, and the link is copied. Its edit code, which RimStack does not keep: {}",
+                            "Link copied ({}). Save this edit code now ({}). RimStack does not keep it.",
                             page.url,
                             page.edit_code
                         );
@@ -271,7 +352,7 @@ impl Lists {
             Question {
                 title: put(&say!("Share on Rentry.co")),
                 lines: vec![Line::Text(put(&say!(
-                    "The load order is published at a public link on Rentry.co that anyone who has it can open. RimStack does not keep the code that edits the page; the message that follows shows it."
+                    "Anyone with the link can see your load order. Keep the edit code after publishing. RimStack does not save it."
                 )))],
                 label: put(&say!("Publish")),
                 danger: false,
@@ -284,20 +365,33 @@ impl Lists {
         );
     }
 
-    fn revert(&mut self, line: &HistoryLine, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn revert(
+        &mut self,
+        line: &HistoryLine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let app = super::app(cx);
         if !line.restore.is_empty() {
             if let Some(ids) = app.snapshot_named(&line.restore) {
                 super::navigate::go(super::navigate::Go::TakeList(ids), cx);
             }
-        } else if !line.bring_back.is_empty() {
-            let done = app.unhide_folder(std::path::Path::new(&line.bring_back));
-            match done {
-                Ok(()) => notices::say(put(&say!("Textures brought back")), notices::Tone::Ok, cx),
-                Err(problem) => {
-                    notices::say(crate::words::said_of(&problem), notices::Tone::Err, cx)
-                }
-            }
+        } else if !line.undo.is_empty() || !line.bring_back.is_empty() {
+            let (undo, folder) = (line.undo.clone(), line.bring_back.clone());
+            crate::jobs::run(
+                "bring textures back",
+                cx,
+                move || match undo.is_empty() {
+                    true => app.unhide_folder(std::path::Path::new(&folder)),
+                    false => app.undo_kept_textures(&undo),
+                },
+                |_: &mut Self, done, cx| match done {
+                    Ok(()) => notices::say(put(&say!("Textures restored")), notices::Tone::Ok, cx),
+                    Err(problem) => {
+                        notices::say(crate::words::said_of(&problem), notices::Tone::Err, cx)
+                    }
+                },
+            );
         }
         self.close(window, cx);
     }
@@ -329,17 +423,17 @@ impl Lists {
                 .child(
                     Btn::new("new-list", put(&say!("New")))
                         .icon("plus")
-                        .tip(put(&say!("Start a load order from the game alone or with its expansions; one Undo brings the old one back")))
+                        .tip(put(&say!("Start with RimWorld alone or include its expansions. Undo restores your previous list.")))
                         .pops({
                             let me = cx.entity().downgrade();
                             move |below, window, cx| {
                                 let (only, both) = (me.clone(), me.clone());
                                 let entries: Vec<Entry> = vec![
-                                    Entry::item(put(&say!("Only the game")), move |window, cx| {
+                                    Entry::item(put(&say!("Base game only")), move |window, cx| {
                                         let _ = only.update(cx, |lists, cx| lists.start_fresh(false, window, cx));
                                     })
                                     .into(),
-                                    Entry::item(put(&say!("The game and its expansions")), move |window, cx| {
+                                    Entry::item(put(&say!("Base game and DLC")), move |window, cx| {
                                         let _ = both.update(cx, |lists, cx| lists.start_fresh(true, window, cx));
                                     })
                                     .into(),
@@ -366,7 +460,7 @@ impl Lists {
             )
             .icon("save")
             .tip(put(&say!(
-                "Saves the current load order as {}, replacing what it held",
+                "Overwrite {} with the current load order",
                 name.clone()
             )))
             .on_click(cx.listener(move |lists, _, _, cx| {
@@ -425,7 +519,7 @@ impl Lists {
                             id: "list-name",
                             text: &self.name,
                             icon: "",
-                            placeholder: put(&say!("Name for the current list")),
+                            placeholder: put(&say!("List name")),
                             found: None,
                             keys: None,
                         }
@@ -433,7 +527,7 @@ impl Lists {
                     ),
                 )
                 .child(
-                    Btn::new("keep-list", put(&say!("Keep")))
+                    Btn::new("keep-list", put(&say!("Save list")))
                         .icon("save")
                         .enabled(typed)
                         .on_click(cx.listener(|lists, _, _, cx| lists.keep_typed(cx))),
@@ -487,6 +581,33 @@ impl Lists {
             );
         }
         shown.push(
+            Self::title(theme, put(&say!("Files")))
+                .pt(theme::GAP_SMALL)
+                .into_any_element(),
+        );
+        shown.push(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(theme::GAP_SMALL)
+                .child(
+                    Btn::new("import-list", put(&say!("Import list…")))
+                        .icon("folder-open")
+                        .tip(put(&say!("Import ModsConfig.xml, a RimWorld or RimSort list, or a text file. Click Save to apply the list.")))
+                        .on_click(cx.listener(|lists, _, window, cx| lists.import(window, cx))),
+                )
+                .child(
+                    Btn::new("export-list", put(&say!("Export list…")))
+                        .icon("save")
+                        .tip(put(&say!("Export the load order as XML or text for RimStack, RimSort or RimWorld")))
+                        .on_click(cx.listener(|lists, _, window, cx| lists.export(window, cx))),
+                )
+                .into_any_element(),
+        );
+        if !self.file_problem.is_empty() {
+            shown.push(wrapped(self.file_problem.clone(), c.err));
+        }
+        shown.push(
             Self::title(theme, put(&say!("Clipboard and Rentry.co")))
                 .pt(theme::GAP_SMALL)
                 .into_any_element(),
@@ -497,9 +618,9 @@ impl Lists {
                 .flex_wrap()
                 .gap(theme::GAP_SMALL)
                 .child(
-                    Btn::new("copy-order", put(&say!("Copy the load order")))
+                    Btn::new("copy-order", put(&say!("Copy load order")))
                         .icon("copy")
-                        .tip(put(&say!("The active mods as text, one a line")))
+                        .tip(put(&say!("Active mods as text, one per line")))
                         .on_click(cx.listener(|lists, _, window, cx| {
                             let listing =
                                 super::app(cx).listing(&super::order::read(cx).active);
@@ -508,16 +629,16 @@ impl Lists {
                         })),
                 )
                 .child(
-                    Btn::new("use-copied", put(&say!("Use the copied list")))
+                    Btn::new("use-copied", put(&say!("Paste list")))
                         .enabled(!self.busy)
-                        .tip(put(&say!("A list of mods copied as text or as links, or a link to a Rentry.co page, becomes the load order. Save writes it.")))
+                        .tip(put(&say!("Paste a list, mod links or a Rentry.co link. Click Save to apply the load order.")))
                         .on_click(cx.listener(|lists, _, _, cx| lists.use_copied(cx))),
                 )
                 .child(
                     Btn::new("share-rentry", put(&say!("Share on Rentry.co")))
                         .icon("share-2")
                         .enabled(!self.busy)
-                        .tip(put(&say!("Publishes the load order as a page at Rentry.co and copies its link")))
+                        .tip(put(&say!("Publish your load order on Rentry.co and copy the link")))
                         .on_click(cx.listener(|lists, _, window, cx| lists.ask_share(window, cx))),
                 )
                 .into_any_element(),
@@ -533,8 +654,7 @@ impl Lists {
 
     fn history_popup(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = &theme.colours;
-        let mut shown =
-            vec![Self::title(theme, put(&say!("What RimStack changed"))).into_any_element()];
+        let mut shown = vec![Self::title(theme, put(&say!("Change history"))).into_any_element()];
         if self.history.is_empty() {
             shown.push(
                 label(theme, theme.body(), c.ink2, put(&say!("Nothing yet"))).into_any_element(),
@@ -543,27 +663,45 @@ impl Lists {
         for (at, line) in self.history.iter().enumerate() {
             let said = put(&line.said);
             let restores = !line.restore.is_empty();
-            let reverts = restores || !line.bring_back.is_empty();
+            let reverts = restores || !line.bring_back.is_empty() || !line.undo.is_empty();
             let held = line.clone();
             shown.push(
                 div()
                     .flex()
                     .items_start()
                     .gap(theme::GAP)
-                    .child(label(theme, theme.small(), c.ink3, moment(line.time)).w(theme.sized(112.)))
-                    .child(div().flex_1().min_w_0().sized_text(theme, theme.body()).text_color(c.ink).child(said.clone()))
+                    .child(
+                        label(theme, theme.small(), c.ink3, moment(line.time)).w(theme.sized(112.)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .sized_text(theme, theme.body())
+                            .text_color(c.ink)
+                            .child(said.clone()),
+                    )
                     .when(reverts, |d| {
                         d.child(
-                            Btn::new(("revert", at), match restores {
-                                true => put(&say!("Restore")),
-                                false => put(&say!("Bring back")),
-                            })
+                            Btn::new(
+                                ("revert", at),
+                                match restores {
+                                    true => put(&say!("Restore")),
+                                    false => put(&say!("Restore")),
+                                },
+                            )
                             .spoken(put(&say!("Restore the list from before: {}", said)))
                             .tip(match restores {
-                                true => put(&say!("The load order as it was just before. Nothing is written before Save.")),
-                                false => put(&say!("Renames the files back inside the mod")),
+                                true => put(&say!(
+                                    "Restore the previous load order. Click Save to apply it."
+                                )),
+                                false => {
+                                    put(&say!("Restore the original filenames in the mod folder"))
+                                }
                             })
-                            .on_click(cx.listener(move |lists, _, window, cx| lists.revert(&held, window, cx))),
+                            .on_click(cx.listener(
+                                move |lists, _, window, cx| lists.revert(&held, window, cx),
+                            )),
                         )
                     })
                     .into_any_element(),
@@ -632,7 +770,13 @@ impl Render for Lists {
                 .left(below.left())
                 .top(below.bottom() + px(6.))
                 .w(theme.sized(380.))
-                .child(column),
+                .child(
+                    div()
+                        .id("saved-lists")
+                        .max_h(viewport.height - below.bottom() - theme::GAP_LARGE * 3.)
+                        .overflow_y_scroll()
+                        .child(column),
+                ),
             Which::History => popup
                 .right(viewport.width - below.right())
                 .bottom(viewport.height - below.top() + px(8.))

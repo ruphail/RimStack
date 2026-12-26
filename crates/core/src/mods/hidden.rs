@@ -5,7 +5,7 @@ use crate::base::error::Error;
 use crate::base::path_text;
 use crate::said;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub const SUFFIX: &str = ".rimstack-hidden";
@@ -13,6 +13,21 @@ pub const SUFFIX: &str = ".rimstack-hidden";
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Hidden {
     files: BTreeMap<PathBuf, u64>,
+}
+
+/// The PNG a texture is set aside by, whatever file of it is named.
+pub fn as_png(file: &Path) -> PathBuf {
+    match file
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("png"))
+    {
+        true => file.to_path_buf(),
+        false => file.with_extension("png"),
+    }
+}
+
+fn with_dds(png: &Path) -> impl Iterator<Item = PathBuf> {
+    [png.to_path_buf(), png.with_extension("dds")].into_iter()
 }
 
 fn hidden_name(path: &Path) -> PathBuf {
@@ -80,37 +95,46 @@ impl Hidden {
             .collect()
     }
 
-    pub fn hide(&mut self, png: &Path) -> Result<(), Error> {
+    /// Sets a texture aside, its DDS with it: how many files were renamed. A recorded file whose
+    /// own name is there again (Steam put it back) replaces the copy renamed before.
+    pub fn hide(&mut self, png: &Path) -> Result<usize, Error> {
         let texture = png
             .extension()
             .is_some_and(|x| x.eq_ignore_ascii_case("png"));
         if !texture {
             return Err(Error::refused(said!("{} is not a texture", png.display())));
         }
-        let to_hide: Vec<PathBuf> = [png.to_path_buf(), png.with_extension("dds")]
-            .into_iter()
-            .filter(|file| !self.files.contains_key(file) && file.is_file())
-            .collect();
-        if let Some(taken) = to_hide.iter().find(|file| hidden_name(file).exists()) {
+        let to_hide: Vec<PathBuf> = with_dds(png).filter(|file| file.is_file()).collect();
+        let taken = |file: &&PathBuf| !self.files.contains_key(*file) && hidden_name(file).exists();
+        if let Some(taken) = to_hide.iter().find(taken) {
             return Err(Error::refused(said!(
-                "A hidden copy of {} is already there; move or delete it first",
+                "A hidden copy of {} already exists. Move or delete it first.",
                 taken.display()
             )));
         }
-        for file in to_hide {
-            let failed = |e: std::io::Error| Error::file(&file, e);
-            let len = std::fs::metadata(&file).map_err(failed)?.len();
-            std::fs::rename(&file, hidden_name(&file)).map_err(failed)?;
-            self.files.insert(file, len);
+        let mut done = 0;
+        for file in &to_hide {
+            if !file.is_file() {
+                continue;
+            }
+            let renamed = hidden_name(file);
+            let failed = |e: std::io::Error| Error::file(file, e);
+            if renamed.exists() {
+                std::fs::remove_file(&renamed).map_err(failed)?;
+            }
+            let len = std::fs::metadata(file).map_err(failed)?.len();
+            std::fs::rename(file, &renamed).map_err(failed)?;
+            self.files.insert(file.clone(), len);
+            done += 1;
         }
-        Ok(())
+        Ok(done)
     }
 
     /// Puts a hidden texture back under its own name. If a file of that
     /// name exists again (Steam restored it), the hidden copy is left
     /// where it is and the record dropped: nothing is overwritten.
     pub fn unhide(&mut self, png: &Path) -> Result<(), Error> {
-        for file in [png.to_path_buf(), png.with_extension("dds")] {
+        for file in with_dds(png) {
             if !self.files.contains_key(&file) {
                 continue;
             }
@@ -123,13 +147,53 @@ impl Hidden {
         Ok(())
     }
 
+    /// Recorded files whose renamed copy is still there.
+    pub fn set_aside(&self) -> Vec<PathBuf> {
+        let renamed = |file: &&PathBuf| hidden_name(file).is_file();
+        self.files.keys().filter(renamed).cloned().collect()
+    }
+
+    /// Puts a texture back and leaves nothing of it renamed: how many files changed. Where Steam
+    /// already put a file back, the copy renamed before is removed, as `hide` does, so that the
+    /// texture can be set aside again.
+    pub fn restore(&mut self, png: &Path) -> Result<usize, Error> {
+        let mut done = 0;
+        for file in with_dds(png) {
+            let renamed = hidden_name(&file);
+            if !self.files.contains_key(&file) || !renamed.is_file() {
+                continue;
+            }
+            let restored = match file.exists() {
+                true => std::fs::remove_file(&renamed),
+                false => std::fs::rename(&renamed, &file),
+            };
+            restored.map_err(|e| Error::file(&file, e))?;
+            self.files.remove(&file);
+            done += 1;
+        }
+        Ok(done)
+    }
+
+    /// Recorded files whose own name is there again beside the renamed copy: Steam put them back.
+    pub fn brought_back(&self) -> Vec<PathBuf> {
+        self.files
+            .keys()
+            .filter(|file| file.is_file() && hidden_name(file).is_file())
+            .cloned()
+            .collect()
+    }
+
+    /// For a texture Steam put back: the renamed copy RimStack made is replaced by the file now
+    /// there, and its DDS beside it likewise.
+    pub fn hide_again(&mut self, png: &Path) -> Result<(), Error> {
+        if !with_dds(png).any(|file| self.files.contains_key(&file)) {
+            return Err(Error::refused(said!("{} was not set aside", png.display())));
+        }
+        self.hide(png).map(|_| ())
+    }
+
     pub fn unhide_all(&mut self, mod_root: &Path) -> Result<usize, Error> {
-        let pngs: Vec<PathBuf> = self
-            .in_mod(mod_root)
-            .into_iter()
-            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")))
-            .map(Path::to_path_buf)
-            .collect();
+        let pngs: BTreeSet<PathBuf> = self.in_mod(mod_root).into_iter().map(as_png).collect();
         for png in &pngs {
             self.unhide(png)?;
         }
@@ -153,6 +217,34 @@ mod tests {
     }
 
     #[test]
+    fn hiding_a_texture_steam_put_back_replaces_the_old_copy() {
+        let (_tmp, dir) = textures();
+        let mut hidden = Hidden::default();
+        assert_eq!(hidden.hide(&dir.join("wall.png")).unwrap(), 2);
+        fs::write(dir.join("wall.png"), "new png").unwrap();
+        assert_eq!(hidden.hide(&dir.join("wall.png")).unwrap(), 1);
+        assert!(!dir.join("wall.png").exists());
+        let copy = dir.join("wall.png.rimstack-hidden");
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "new png");
+        assert_eq!(hidden.hide(&dir.join("wall.png")).unwrap(), 0);
+        hidden.unhide(&dir.join("wall.png")).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("wall.png")).unwrap(), "new png");
+    }
+
+    #[test]
+    fn a_dds_alone_is_set_aside_again() {
+        let (_tmp, dir) = textures();
+        fs::remove_file(dir.join("wall.png")).unwrap();
+        let mut hidden = Hidden::default();
+        hidden.hide(&dir.join("wall.png")).unwrap();
+        fs::write(dir.join("wall.dds"), "put back").unwrap();
+        assert_eq!(hidden.brought_back(), [dir.join("wall.dds")]);
+        hidden.hide_again(&dir.join("wall.png")).unwrap();
+        assert!(!dir.join("wall.dds").exists());
+        assert!(hidden.brought_back().is_empty());
+    }
+
+    #[test]
     fn hiding_renames_the_png_and_its_dds_and_unhiding_puts_them_back() {
         let (_tmp, dir) = textures();
         let mut hidden = Hidden::default();
@@ -166,7 +258,7 @@ mod tests {
         assert!(hidden.is_hidden(&dir.join("wall.png")));
         assert!(dir.join("door.png").exists());
 
-        hidden.hide(&dir.join("wall.png")).unwrap(); // again: nothing changes
+        assert_eq!(hidden.hide(&dir.join("wall.png")).unwrap(), 0);
         hidden.unhide(&dir.join("wall.png")).unwrap();
         assert_eq!(
             fs::read_to_string(dir.join("wall.png")).unwrap(),
@@ -281,5 +373,51 @@ mod tests {
         assert_eq!(Hidden::read(&file), hidden);
         fs::write(&file, "x").unwrap();
         assert_eq!(Hidden::read(&file), Hidden::default());
+    }
+
+    #[test]
+    fn a_file_steam_put_back_is_found() {
+        let (_tmp, dir) = textures();
+        let mut hidden = Hidden::default();
+        hidden.hide(&dir.join("wall.png")).unwrap();
+        hidden.hide(&dir.join("door.png")).unwrap();
+        assert!(hidden.brought_back().is_empty());
+        fs::write(dir.join("wall.png"), "new bytes").unwrap();
+        assert_eq!(hidden.brought_back(), [dir.join("wall.png")]);
+    }
+
+    #[test]
+    fn hiding_again_replaces_the_stale_copy() {
+        let (_tmp, dir) = textures();
+        let mut hidden = Hidden::default();
+        hidden.hide(&dir.join("wall.png")).unwrap();
+        fs::write(dir.join("wall.png"), "new bytes").unwrap();
+        hidden.hide_again(&dir.join("wall.png")).unwrap();
+        assert!(!dir.join("wall.png").exists());
+        let kept = fs::read_to_string(dir.join("wall.png.rimstack-hidden")).unwrap();
+        assert_eq!(kept, "new bytes");
+        assert!(dir.join("wall.dds.rimstack-hidden").exists());
+        assert!(hidden.is_hidden(&dir.join("wall.png")));
+        assert!(hidden.brought_back().is_empty());
+        assert!(hidden.hide_again(&dir.join("door.png")).is_err());
+    }
+
+    #[test]
+    fn restoring_leaves_nothing_renamed_and_keeps_the_file_steam_put_back() {
+        let (_tmp, dir) = textures();
+        let mut hidden = Hidden::default();
+        let (wall, door) = (dir.join("wall.png"), dir.join("door.png"));
+        hidden.hide(&wall).unwrap();
+        fs::write(&wall, "new bytes").unwrap();
+        assert_eq!(hidden.set_aside().len(), 2);
+        assert_eq!(hidden.restore(&wall).unwrap(), 2);
+        assert_eq!(fs::read_to_string(&wall).unwrap(), "new bytes");
+        assert!(dir.join("wall.dds").exists());
+        assert_eq!(hidden, Hidden::default());
+        assert_eq!(hidden.restore(&door).unwrap(), 0);
+        assert_eq!(hidden.hide(&wall).unwrap(), 2);
+        fs::remove_file(dir.join("wall.png.rimstack-hidden")).unwrap();
+        assert_eq!(hidden.restore(&wall).unwrap(), 1);
+        assert!(hidden.is_hidden(&wall));
     }
 }

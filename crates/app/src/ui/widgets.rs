@@ -115,6 +115,46 @@ pub fn measure_in(
     if text.is_empty() {
         return Pixels::ZERO;
     }
+    let runs = runs(window, theme, family, text, size, weight);
+    window
+        .text_system()
+        .shape_line(SharedString::from(text.to_string()), size, &runs, None)
+        .width
+}
+
+/// How many lines `text` takes at the body's weight, wrapped at `width`.
+pub fn lines_at(window: &Window, theme: &Theme, text: &str, size: Pixels, width: Pixels) -> usize {
+    let runs = runs(
+        window,
+        theme,
+        theme.family.clone(),
+        text,
+        size,
+        FontWeight::NORMAL,
+    );
+    let shaped = window.text_system().shape_text(
+        SharedString::from(text.to_string()),
+        size,
+        &runs,
+        Some(width),
+        None,
+    );
+    shaped.map_or(1, |lines| {
+        lines
+            .iter()
+            .map(|line| line.wrap_boundaries().len() + 1)
+            .sum()
+    })
+}
+
+fn runs(
+    window: &Window,
+    theme: &Theme,
+    family: SharedString,
+    text: &str,
+    size: Pixels,
+    weight: FontWeight,
+) -> Vec<gpui::TextRun> {
     let run = |len: usize, weight: FontWeight| gpui::TextRun {
         len,
         font: gpui::Font {
@@ -138,10 +178,7 @@ pub fn measure_in(
     if at < text.len() {
         runs.push(run(text.len() - at, weight));
     }
-    window
-        .text_system()
-        .shape_line(SharedString::from(text.to_string()), size, &runs, None)
-        .width
+    runs
 }
 
 /// Where `text` has a symbol (U+2100 to U+2BFF: arrows, operators, shapes) the family lacks at
@@ -323,7 +360,7 @@ pub fn empty_state(
                 div()
                     .w_full()
                     .text_center()
-                    .spaced_text(theme, theme.body(), 1.3)
+                    .spaced_text(theme, theme.body(), theme::LEADING)
                     .text_color(c.ink2)
                     .child(hint),
             )

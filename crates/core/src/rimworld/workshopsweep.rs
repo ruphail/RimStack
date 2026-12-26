@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
-pub const DAY: u64 = 86_400;
+use crate::base::elapsed::DAY;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Record {

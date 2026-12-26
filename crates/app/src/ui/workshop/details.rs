@@ -1,10 +1,10 @@
-use super::{SCREENSHOTS, Workshop};
+use super::{SCREENSHOTS, Workshop, acts};
 use crate::ui::button::{Btn, Chip};
 use crate::ui::rich::{self, Link};
 use crate::ui::theme::{self, Theme};
 use crate::ui::widgets::{TextSized, label, watched};
 use crate::words::put;
-use crate::workspace::browse::{Related, Row, Shown};
+use crate::workspace::browse::{Offer, Related, Row, Shown};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, StyledImage, Window, div, prelude::FluentBuilder,
@@ -226,25 +226,22 @@ impl Workshop {
                 .into_any_element(),
         );
         let needs = !shown.requires.is_empty();
-        let (added, with, page, notes) = (id.clone(), id.clone(), id.clone(), id.clone());
+        let (with, page, notes) = (id.clone(), id.clone(), id.clone());
+        let active = crate::ui::order::read(cx).active;
+        let me = cx.entity().downgrade();
+        let (offer, removal) = (row.offer(&active), row.removal(&active));
+        let adds = offer == Some(Offer::Add);
         parts.push(
             div()
                 .flex()
                 .flex_wrap()
                 .gap(theme::GAP)
-                .when(row.can_add, |d| {
+                .children(offer.map(|offer| {
+                    acts::button("details-act", &id, offer, &me).primary_if(adds && !needs)
+                }))
+                .when(adds && needs, |d| {
                     d.child(
-                        Btn::new("details-add", put(&say!("Add")))
-                            .icon("plus")
-                            .primary_if(!needs)
-                            .on_click(
-                                cx.listener(move |w, _, _, cx| w.add(added.clone(), false, cx)),
-                            ),
-                    )
-                })
-                .when(row.can_add && needs, |d| {
-                    d.child(
-                        Btn::new("details-add-all", put(&say!("Add with what it requires")))
+                        Btn::new("details-add-all", put(&say!("Add with dependencies")))
                             .icon("plus")
                             .primary()
                             .on_click(
@@ -252,17 +249,29 @@ impl Workshop {
                             ),
                     )
                 })
+                .when(shown.collection, |d| {
+                    let set = id.clone();
+                    d.child(
+                        Btn::new("details-activate", put(&say!("Activate collection mods")))
+                            .icon("check")
+                            .tip(put(&say!("Activates installed mods now and the rest after download. You can undo this.")))
+                            .on_click(cx.listener(move |w, _, _, cx| {
+                                w.activate_collection(set.clone(), cx)
+                            })),
+                    )
+                })
                 .child(
                     Btn::new("details-page", put(&say!("Workshop page")))
                         .icon("external-link")
-                        .on_click(move |_, _, cx| cx.open_url(&crate::ui::workshop_page(&page))),
+                        .on_click(move |_, _, cx| crate::ui::open_page(&crate::ui::workshop_page(&page), cx)),
                 )
                 .child(
                     Btn::new("details-notes", put(&say!("Change notes")))
                         .icon("history")
-                        .tip(put(&say!("The item's change notes on its Workshop page.")))
-                        .on_click(move |_, _, cx| cx.open_url(&crate::ui::change_notes(&notes))),
+                        .tip(put(&say!("Workshop change notes")))
+                        .on_click(move |_, _, cx| crate::ui::open_page(&crate::ui::change_notes(&notes), cx)),
                 )
+                .children(removal.map(acts::removal_button))
                 .into_any_element(),
         );
         let related = |key: &'static str, text: String, tip: Option<String>, which: Related| {
@@ -282,13 +291,13 @@ impl Workshop {
                 .child(related(
                     "details-requires",
                     put(&say!("Requires")),
-                    Some(put(&say!("The mods this one needs."))),
+                    Some(put(&say!("Required mods"))),
                     Related::Requires,
                 ))
                 .child(related(
                     "details-needed-by",
                     put(&say!("Needed by")),
-                    Some(put(&say!("The mods that need this one."))),
+                    Some(put(&say!("Mods that require this mod"))),
                     Related::NeededBy,
                 ))
                 .when(row.author.is_some(), |d| {
@@ -401,22 +410,16 @@ impl Workshop {
         }
         if !shown.requires.is_empty() {
             let rows = shown.requires.iter().enumerate().map(|(at, need)| {
-                let id = need.id.clone();
                 div()
                     .flex()
                     .items_center()
                     .gap(theme::GAP)
                     .child(fill_text(theme, theme.body(), c.ink, need.title.clone()))
                     .children(Self::badges(theme, need))
-                    .when(need.can_add, |d| {
-                        d.child(
-                            Btn::new(("need-add", at), put(&say!("Add")))
-                                .icon("plus")
-                                .on_click(
-                                    cx.listener(move |w, _, _, cx| w.add(id.clone(), false, cx)),
-                                ),
-                        )
-                    })
+                    .children(
+                        need.offer(&active)
+                            .map(|offer| acts::button(("need-act", at), &need.id, offer, &me)),
+                    )
                     .into_any_element()
             });
             parts.push(
@@ -473,7 +476,7 @@ impl Workshop {
                     .flex()
                     .flex_col()
                     .gap(theme::GAP_SMALL)
-                    .child(Self::heading(theme, put(&say!("Needs the expansion"))))
+                    .child(Self::heading(theme, put(&say!("Required DLC"))))
                     .child(div().flex().flex_wrap().gap(theme::GAP_TINY).children(
                         shown.dlc.iter().map(|dlc| {
                             Chip::new(dlc.name.clone().unwrap_or_else(|| dlc.id.clone()))
@@ -520,7 +523,7 @@ impl Workshop {
                     .child(
                         Btn::new("close-details", "")
                             .icon("x")
-                            .tip(put(&say!("Close the details")))
+                            .tip(put(&say!("Close details")))
                             .on_click(cx.listener(|w, _, _, cx| w.select(String::new(), cx))),
                     ),
             )

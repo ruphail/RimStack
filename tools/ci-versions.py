@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import json
+import os
 import re
 import sys
 import urllib.request
@@ -11,7 +12,10 @@ LINUX = ROOT / "packaging/linux/package.sh"
 
 
 def fetch(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "RimStack ci-versions"})
+    headers = {"User-Agent": "RimStack ci-versions"}
+    if token := os.environ.get("GH_TOKEN"):
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=30) as answer:
         return answer.read().decode()
 

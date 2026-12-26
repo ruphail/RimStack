@@ -1,5 +1,6 @@
 use super::theme::{self, Theme};
 use super::widgets::{Btn, TextSized};
+use crate::changes::Changes;
 use crate::words::put;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, Global, Hsla, InteractiveElement, IntoElement,
@@ -16,6 +17,7 @@ const LONG: Duration = Duration::from_secs(8);
 /// At most this many at once; an offer replaces the one before.
 const SHOWN: usize = 4;
 const KEPT: usize = 40;
+const TICK: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tone {
@@ -42,6 +44,8 @@ pub struct Earlier {
     pub time: u64,
 }
 
+const READS: Changes = Changes::UNWRITTEN;
+
 pub struct Notices {
     shown: Vec<Toast>,
     pub earlier: Vec<Earlier>,
@@ -66,11 +70,20 @@ pub fn earlier(cx: &App) -> Vec<(SharedString, bool, u64)> {
 }
 
 pub fn install(cx: &mut App) -> Entity<Notices> {
-    let notices = cx.new(|_| Notices {
-        shown: Vec::new(),
-        earlier: Vec::new(),
-        counted: 0,
-        ticking: false,
+    let notices = cx.new(|cx| {
+        if cx.has_global::<super::Shared>() {
+            super::hear(cx, READS, |notices: &mut Notices, _, cx| {
+                for said in super::app(cx).take_unwritten() {
+                    notices.add(put(&said).into(), Tone::Err, None, cx);
+                }
+            });
+        }
+        Notices {
+            shown: Vec::new(),
+            earlier: Vec::new(),
+            counted: 0,
+            ticking: false,
+        }
     });
     cx.set_global(Told(notices.clone()));
     notices
@@ -149,9 +162,7 @@ impl Notices {
         self.ticking = true;
         cx.spawn(async move |notices, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
+                cx.background_executor().timer(TICK).await;
                 let going = notices.update(cx, |notices, cx| {
                     let now = cx.background_executor().now();
                     let before = notices.shown.len();
@@ -221,8 +232,9 @@ impl Notices {
             .when_some(toast.offer.clone(), |d, (label, run)| {
                 d.child(Btn::new(("toast-offer", key), label).on_click(cx.listener(
                     move |notices, _, window, cx| {
-                        run(window, cx);
                         notices.dismiss(key, cx);
+                        let run = run.clone();
+                        window.defer(cx, move |window, cx| run(window, cx));
                     },
                 )))
             })

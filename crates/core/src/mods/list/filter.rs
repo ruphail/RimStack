@@ -1,9 +1,16 @@
+use super::offers::{split_terms, unquoted};
 use super::{Mod, Side, flag};
 use crate::mods::facts::{Facts, Has};
 
 /// `wanted` is lower case.
 pub(super) fn tagged(tags: &[String], wanted: &str) -> bool {
     tags.iter().any(|t| t.to_lowercase().starts_with(wanted))
+}
+
+fn years_ago(years: u64) -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs())
+        .saturating_sub(years.saturating_mul(crate::base::elapsed::YEAR))
 }
 
 /// A term after a `!` leaves out what it would match; `!is:active` asks for the other list.
@@ -23,6 +30,8 @@ pub(super) struct Filter {
     defines: Vec<String>,
     patches_def: Vec<String>,
     flags: u16,
+    /// `older:N`: the latest `updated` that matches, in seconds since 1970; the oldest of several.
+    older: Option<u64>,
     only: Option<Side>,
     both: bool,
     left_out: Vec<Filter>,
@@ -31,7 +40,7 @@ pub(super) struct Filter {
 impl Filter {
     pub(super) fn parse(text: &str) -> Self {
         let mut filter = Self::default();
-        for term in text.to_lowercase().split_whitespace() {
+        for term in split_terms(&text.to_lowercase()).filter(|t| !t.is_empty()) {
             match term.strip_prefix('!').filter(|rest| !rest.is_empty()) {
                 Some("is:active") => filter.ask(Side::Inactive),
                 Some("is:inactive") => filter.ask(Side::Active),
@@ -47,7 +56,7 @@ impl Filter {
     }
 
     fn take(&mut self, term: &str) {
-        match term.split_once(':') {
+        match term.split_once(':').map(|(kind, of)| (kind, unquoted(of))) {
             Some(("author", name)) if !name.is_empty() => self.authors.push(name.to_string()),
             Some(("tag", label)) if !label.is_empty() => self.tags.push(label.to_string()),
             Some(("version", game)) if !game.is_empty() => self.versions.push(game.to_string()),
@@ -73,8 +82,14 @@ impl Filter {
             Some(("is", "notinsave")) => self.flags |= flag::NOT_IN_SAVE,
             Some(("is", "recent")) => self.flags |= flag::RECENT,
             Some(("is", "duplicate")) => self.flags |= flag::DUPLICATE,
+            Some(("is", "replaced")) => self.flags |= flag::REPLACED,
             Some(("is", "new")) => self.flags |= flag::NEW,
             Some(("is", "changed")) => self.flags |= flag::CHANGED,
+            Some(("is", "outdated")) => self.flags |= flag::OUTDATED,
+            Some(("older", years)) if years.parse::<u64>().is_ok() => {
+                let cutoff = years_ago(years.parse().unwrap_or_default());
+                self.older = Some(self.older.map_or(cutoff, |had| had.min(cutoff)));
+            }
             Some(("in", "search")) => self.flags |= flag::IN_SEARCH,
             _ => self.words.push(term.to_string()),
         }
@@ -142,6 +157,9 @@ impl Filter {
                 .all(|v| m.latest_game.starts_with(v.as_str()))
             && (!self.local || m.local)
             && (!self.workshop || m.workshop)
+            && self
+                .older
+                .is_none_or(|cutoff| m.updated.is_some_and(|at| at <= cutoff))
             && (!self.git || m.git)
             && (!self.leftover || m.leftover)
             && (!self.code || m.code)
@@ -182,6 +200,16 @@ mod tests {
     }
 
     #[test]
+    fn replaced_lists_the_mods_flagged_as_having_a_replacement() {
+        let mut list = GroupedList::flat(sample().mods().to_vec());
+        list.set_flags(vec![0, 0, flag::REPLACED, 0, flag::REPLACED, 0]);
+        list.set_filter("is:replaced");
+        assert_eq!(names(&list), ["Royalty", "Dubs Bad Hygiene"]);
+        list.set_filter("!is:replaced");
+        assert_eq!(names(&list).len(), 4);
+    }
+
+    #[test]
     fn a_left_out_tag_keeps_the_mods_without_it() {
         let mut mods = sample().mods().to_vec();
         mods[0].tags = vec!["HUD".into()];
@@ -192,6 +220,23 @@ mod tests {
         assert_eq!(names(&list), ["Core", "Royalty", "HugsLib", "Rimefeller"]);
         list.set_filter("tag:big !tag:hud");
         assert_eq!(names(&list), ["Rimefeller"]);
+    }
+
+    #[test]
+    fn a_tag_or_author_with_a_space_is_asked_for_in_quotes() {
+        let mut mods = sample().mods().to_vec();
+        mods[0].tags = vec!["Group 1".into()];
+        mods[4].tags = vec!["Group 2".into()];
+        mods[5].tags = vec!["Group 1".into(), "Big".into()];
+        let mut list = GroupedList::flat(mods);
+        list.set_filter("tag:\"group 1\"");
+        assert_eq!(names(&list), ["Harmony", "Rimefeller"]);
+        list.set_filter("tag:\"Group 1\" !tag:big");
+        assert_eq!(names(&list), ["Harmony"]);
+        list.set_filter("!tag:\"group 1\" tag:group");
+        assert_eq!(names(&list), ["Dubs Bad Hygiene"]);
+        list.set_filter("tag:\"group 2");
+        assert_eq!(names(&list), ["Dubs Bad Hygiene"], "while it is typed");
     }
 
     #[test]
@@ -303,5 +348,71 @@ mod tests {
         );
         list.set_filter("!defines:gold");
         assert_eq!(list.rows(), &[Row::Mod { index: 1 }]);
+    }
+
+    use crate::base::elapsed::YEAR;
+
+    fn aged(years: &[Option<u64>]) -> GroupedList {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut mods = sample().mods().to_vec();
+        mods.truncate(years.len());
+        for (m, age) in mods.iter_mut().zip(years) {
+            m.updated = age.map(|years| now - years * YEAR - 60);
+        }
+        GroupedList::flat(mods)
+    }
+
+    #[test]
+    fn older_keeps_the_mods_updated_that_many_years_ago_or_more() {
+        let mut list = aged(&[Some(0), Some(1), Some(2), Some(3)]);
+        list.set_filter("older:2");
+        assert_eq!(names(&list), ["Royalty", "HugsLib"]);
+        list.set_filter("older:1 older:3");
+        assert_eq!(names(&list), ["HugsLib"]);
+        list.set_filter("!older:2");
+        assert_eq!(names(&list), ["Harmony", "Core"]);
+    }
+
+    #[test]
+    fn a_mod_without_an_update_time_is_never_older() {
+        let mut list = aged(&[None, Some(5)]);
+        list.set_filter("older:1");
+        assert_eq!(names(&list), ["Core"]);
+        list.set_filter("!older:1");
+        assert_eq!(names(&list), ["Harmony"]);
+    }
+
+    #[test]
+    fn older_without_a_number_is_a_word() {
+        let mut list = aged(&[Some(5), Some(5)]);
+        list.set_filter("older:soon");
+        assert!(list.rows().is_empty());
+        list.set_filter("older:");
+        assert!(list.rows().is_empty());
+        list.set_filter("older:-1");
+        assert!(list.rows().is_empty());
+    }
+
+    #[test]
+    fn outdated_reads_its_flag_and_left_out_keeps_the_others() {
+        let mut list = GroupedList::flat(sample().mods().to_vec());
+        list.set_flags(vec![
+            0,
+            flag::OUTDATED,
+            0,
+            flag::OUTDATED | flag::ERROR,
+            0,
+            0,
+        ]);
+        list.set_filter("is:outdated");
+        assert_eq!(names(&list), ["Core", "HugsLib"]);
+        list.set_filter("!is:outdated");
+        assert_eq!(
+            names(&list),
+            ["Harmony", "Royalty", "Dubs Bad Hygiene", "Rimefeller"]
+        );
     }
 }

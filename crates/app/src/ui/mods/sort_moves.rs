@@ -34,14 +34,20 @@ impl DetailsView {
                     .pb(theme::GAP_MEDIUM)
                     .sized_text(theme, theme.body())
                     .text_color(c.ink2)
-                    .child(put(&say_n!(moved, "{} mod moves", "{} mods move"))),
+                    .child(put(&say_n!(
+                        moved,
+                        "{} mod would move",
+                        "{} mods would move"
+                    ))),
             );
         for (at, group) in groups.iter().enumerate() {
             let moves = group.moves.iter().enumerate().map(|(nth, one)| {
                 let (mod_id, up) = (one.mod_id, one.to < one.from);
                 let why = put(&one.why);
                 let row = div()
-                    .id(("sort-move", at * 10_000 + nth))
+                    .id(gpui::ElementId::Name(
+                        format!("sort-move-{at}-{nth}").into(),
+                    ))
                     .role(gpui::Role::Button)
                     .aria_label(format!("{}, {}", one.name, why))
                     .flex()
@@ -121,7 +127,7 @@ impl DetailsView {
                                 theme,
                                 theme.small(),
                                 c.ink3,
-                                group.moves.len().to_string(),
+                                crate::words::count(group.moves.len()),
                             )),
                     )
                     .children(moves),

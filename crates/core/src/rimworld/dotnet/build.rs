@@ -73,9 +73,10 @@ impl Builder {
             extends_ref << 2 | 1
         };
         let next_method = self.rows[super::METHOD_DEF].len() as u32 + 1;
+        let next_field = self.rows[super::FIELD].len() as u32 + 1;
         self.row(
             super::TYPE_DEF,
-            &[0, name, namespace, extends, 1, next_method],
+            &[0, name, namespace, extends, next_field, next_method],
         )
     }
 
@@ -91,6 +92,10 @@ impl Builder {
         self.code.push((code.len() as u8) << 2 | 2);
         self.code.extend(code);
         self.row(METHOD_DEF, &[rva, 0, flags, name, signature, 1])
+    }
+
+    pub fn method_spec(&mut self, method: u32, given: u32) {
+        self.row(super::METHOD_SPEC, &[method << 1, given]);
     }
 
     pub fn field(&mut self, name: &str) -> u32 {
@@ -110,9 +115,17 @@ impl Builder {
     pub fn type_def_under(&mut self, namespace: &str, name: &str, extends_def: u32) -> u32 {
         let (name, namespace) = (self.string(name), self.string(namespace));
         let next_method = self.rows[METHOD_DEF].len() as u32 + 1;
+        let next_field = self.rows[super::FIELD].len() as u32 + 1;
         self.row(
             super::TYPE_DEF,
-            &[0, name, namespace, extends_def << 2, 1, next_method],
+            &[
+                0,
+                name,
+                namespace,
+                extends_def << 2,
+                next_field,
+                next_method,
+            ],
         )
     }
 

@@ -1,53 +1,51 @@
 //! Files are searched as text, not parsed: one broken file must not stop the rest.
 
 use crate::base::sentence::Sentence;
+use crate::rimworld::loadfolders;
 use crate::say;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// A name and the file it was found in, which the names of one file share.
+pub type InFile = (String, Arc<Path>);
+
+fn sharing_files<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<InFile>, D::Error> {
+    let mut found = Vec::<InFile>::deserialize(from)?;
+    for at in 1..found.len() {
+        if found[at].1 == found[at - 1].1 {
+            found[at].1 = found[at - 1].1.clone();
+        }
+    }
+    found.shrink_to_fit();
+    Ok(found)
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scanned {
     pub defines: HashSet<String>,
     pub bases: HashSet<String>,
-    pub parents: Vec<(String, PathBuf)>,
-    pub patched: Vec<(String, PathBuf)>,
-    pub asks_for: Vec<(String, PathBuf)>,
+    #[serde(deserialize_with = "sharing_files")]
+    pub parents: Vec<InFile>,
+    #[serde(deserialize_with = "sharing_files")]
+    pub patched: Vec<InFile>,
+    #[serde(deserialize_with = "sharing_files")]
+    pub asks_for: Vec<InFile>,
     pub assemblies: HashSet<String>,
-    pub uses: Vec<(String, PathBuf)>,
+    #[serde(deserialize_with = "sharing_files")]
+    pub uses: Vec<InFile>,
     pub types: HashSet<String>,
-    pub patches: Vec<(String, PathBuf)>,
+    #[serde(deserialize_with = "sharing_files")]
+    pub patches: Vec<InFile>,
 }
 
 use crate::base::path_text::has_extension;
-
-fn dlls_of(load_folders: &[PathBuf]) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    for folder in load_folders {
-        let Some(dir) = subfolder(folder, "Assemblies") else {
-            continue;
-        };
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if has_extension(&path, "dll") {
-                found.push(path);
-            }
-        }
-    }
-    found
-}
+use crate::base::walk::subfolder;
 
 fn xml_files(dir: &Path, into: &mut Vec<PathBuf>) {
     let is_xml = |file: &PathBuf| has_extension(file, "xml");
     into.extend(crate::base::walk::files(dir).into_iter().filter(is_xml));
-}
-
-pub(crate) fn subfolder(folder: &Path, name: &str) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(folder).ok()?;
-    let found = entries
-        .flatten()
-        .find(|e| e.file_name().eq_ignore_ascii_case(name));
-    found.map(|e| e.path()).filter(|p| p.is_dir())
 }
 
 fn between<'a>(text: &'a str, open: &'a str, close: &'a str) -> impl Iterator<Item = &'a str> {
@@ -83,8 +81,12 @@ fn quoted_after<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = &'a str
     })
 }
 
+const LONGEST_NAME: usize = 120;
+
 fn is_name(s: &str) -> bool {
-    !s.is_empty() && s.len() < 120 && s.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c))
+    !s.is_empty()
+        && s.len() < LONGEST_NAME
+        && s.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c))
 }
 
 pub fn scan_xml(load_folders: &[PathBuf]) -> Scanned {
@@ -95,6 +97,7 @@ pub fn scan_xml(load_folders: &[PathBuf]) -> Scanned {
             xml_files(&defs, &mut files);
         }
         for file in files.drain(..) {
+            let file: Arc<Path> = file.into();
             let Ok(text) = std::fs::read_to_string(&file) else {
                 continue;
             };
@@ -119,6 +122,7 @@ pub fn scan_xml(load_folders: &[PathBuf]) -> Scanned {
             xml_files(&patches, &mut files);
         }
         for file in files.drain(..) {
+            let file: Arc<Path> = file.into();
             let Ok(text) = std::fs::read_to_string(&file) else {
                 continue;
             };
@@ -146,7 +150,7 @@ pub fn scan_xml(load_folders: &[PathBuf]) -> Scanned {
 
 pub fn scan(load_folders: &[PathBuf], game: &HashSet<String>) -> Scanned {
     let mut found = scan_xml(load_folders);
-    for dll in dlls_of(load_folders) {
+    for dll in load_folders.iter().flat_map(|f| loadfolders::assemblies(f)) {
         let stem = dll
             .file_stem()
             .unwrap_or_default()
@@ -162,6 +166,7 @@ pub fn scan(load_folders: &[PathBuf], game: &HashSet<String>) -> Scanned {
         let Some(assembly) = crate::rimworld::dotnet::Assembly::read(&bytes) else {
             continue;
         };
+        let dll: Arc<Path> = dll.into();
         for name in assembly.references() {
             found.uses.push((name.to_lowercase(), dll.clone()));
         }
@@ -191,7 +196,7 @@ pub struct Inferred {
     pub first: usize,
     pub then: usize,
     pub why: Sentence,
-    /// From compiled code or a parent def, the game needs this order; from patches, only a tidy order.
+    /// From compiled code or a parent def, the game may need this order; from patches, only a tidy order.
     pub code: bool,
 }
 
@@ -254,7 +259,8 @@ pub fn infer(
         }
     };
     for (me, s) in scanned.iter().enumerate() {
-        // The game checks an assembly's types as it loads it: what it uses must already be loaded.
+        // The game checks an assembly's types as it loads it: what they inherit from must already be
+        // loaded. What only their methods use may come later.
         for (name, dll) in &s.uses {
             if let Some(other) = only(assembly_of.get(name.as_str()), me) {
                 add(other, me, say!("{} uses its code", shown(dll, me)), true);
@@ -360,6 +366,17 @@ mod tests {
         assert_eq!(asked, ["Big Furniture", "Other Mod"]);
     }
 
+    #[test]
+    fn assemblies_are_read_at_any_depth_of_their_folder() {
+        let (_t, root) = a_mod(&[
+            ("Assemblies/net10.0/Mine.dll", ""),
+            ("Assemblies/Other.dll", ""),
+            ("obj/Not.dll", ""),
+        ]);
+        let found = scan(&[root], &HashSet::new());
+        assert_eq!(found.assemblies, ["mine", "other"].map(String::from).into());
+    }
+
     fn scanned(
         defines: &[&str],
         bases: &[&str],
@@ -370,7 +387,7 @@ mod tests {
         let set = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
         let filed = |list: &[&str]| {
             list.iter()
-                .map(|s| (s.to_string(), PathBuf::from("/m/Patches/p.xml")))
+                .map(|s| (s.to_string(), Path::new("/m/Patches/p.xml").into()))
                 .collect()
         };
         Scanned {
@@ -414,7 +431,7 @@ mod tests {
             assemblies: own.iter().map(|s| s.to_string()).collect(),
             uses: uses
                 .iter()
-                .map(|s| (s.to_string(), PathBuf::from("/m/Assemblies/Mine.dll")))
+                .map(|s| (s.to_string(), Path::new("/m/Assemblies/Mine.dll").into()))
                 .collect(),
             ..Scanned::default()
         };
@@ -446,7 +463,7 @@ mod tests {
             types: own.iter().map(|s| s.to_string()).collect(),
             patches: targets
                 .iter()
-                .map(|s| (s.to_string(), PathBuf::from("/m/Assemblies/Mine.dll")))
+                .map(|s| (s.to_string(), Path::new("/m/Assemblies/Mine.dll").into()))
                 .collect(),
             ..Scanned::default()
         }
@@ -463,7 +480,7 @@ mod tests {
         mods[0].assemblies.insert("biglib".into());
         mods[1]
             .uses
-            .push(("biglib".into(), PathBuf::from("/m/Assemblies/Mine.dll")));
+            .push(("biglib".into(), Path::new("/m/Assemblies/Mine.dll").into()));
         let names = ["Big Lib", "Mine", "Selfish"].map(String::from);
         let roots = vec![PathBuf::from("/m"); 3];
         let borrowed: Vec<&Scanned> = mods.iter().collect();
@@ -550,7 +567,7 @@ mod tests {
             "only the library it ships orders another mod"
         );
         assert_eq!(
-            found[0].why.to_string(),
+            found[0].why.to_string().replace('\\', "/"),
             "Assemblies/Other.dll uses its code"
         );
     }
@@ -572,5 +589,22 @@ mod tests {
         let roots = vec![PathBuf::from("/m"); 3];
         let borrowed: Vec<&Scanned> = mods.iter().collect();
         assert!(infer(&borrowed, &names, &[true, false, false], &roots).is_empty());
+    }
+
+    #[test]
+    fn names_of_one_file_share_its_path_once_read_back() {
+        let file = |at: &str| Arc::<Path>::from(Path::new(at));
+        let found = Scanned {
+            patched: vec![
+                ("Steel".into(), file("/m/a.xml")),
+                ("Wood".into(), file("/m/a.xml")),
+                ("Gold".into(), file("/m/b.xml")),
+            ],
+            ..Scanned::default()
+        };
+        let kept = serde_json::to_string(&found).unwrap();
+        let read: Scanned = serde_json::from_str(&kept).unwrap();
+        assert_eq!(read, found);
+        assert!(Arc::ptr_eq(&read.patched[0].1, &read.patched[1].1));
     }
 }

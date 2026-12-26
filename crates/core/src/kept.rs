@@ -1,6 +1,7 @@
 pub mod activated;
 pub mod copies;
 pub mod desktop;
+pub mod digests;
 pub mod download_list;
 pub mod journal;
 pub mod launches;
@@ -10,6 +11,7 @@ pub mod new_mods;
 pub mod notes;
 pub mod owntheme;
 pub mod prefs;
+pub mod reviews;
 pub mod searches;
 pub mod settings;
 pub mod updates;

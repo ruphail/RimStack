@@ -1,6 +1,7 @@
 use super::sidebar::Sidebar;
 use rimstack_core::base::markup::{Block, Piece, pieces};
 use rimstack_core::base::{elapsed::ago, sentence::Sentence, sizes};
+use rimstack_core::mods::library::ModId;
 use rimstack_core::rimworld::workshop::{Details, Votes};
 use rimstack_core::rimworld::workshopindex::Entry;
 use rimstack_core::sources::browse::Browse;
@@ -8,8 +9,33 @@ use rimstack_core::{say, say_n};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held {
+    pub mod_id: ModId,
+    /// False for a copy in the game's Mods folder alone, which Steam knows nothing of.
+    pub subscribed: bool,
+    /// Every installed mod of its package id, itself too: the active one may be another.
+    pub copies: Vec<ModId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Offer {
+    Add,
+    TakeOff,
+    Activate(ModId),
+    Deactivate(ModId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Removal {
+    pub mod_id: ModId,
+    pub subscribed: bool,
+    pub in_use: bool,
+}
+
 pub struct Marks {
-    pub installed: HashSet<String>,
+    /// None for what Steam's record alone names.
+    pub installed: HashMap<String, Option<Held>>,
     pub listed: HashSet<String>,
 }
 
@@ -21,9 +47,10 @@ pub struct Row {
     pub author: Option<String>,
     pub versions: Vec<String>,
     pub installed: bool,
+    #[serde(skip)]
+    pub held: Option<Held>,
     pub on_list: bool,
     pub badge: Option<Sentence>,
-    pub can_add: bool,
     pub stars: Vec<bool>,
 }
 
@@ -49,9 +76,9 @@ impl Marks {
                 .cloned()
                 .collect(),
             installed: false,
+            held: None,
             on_list: false,
             badge: None,
-            can_add: true,
             stars: Vec::new(),
         };
         self.mark(&mut row);
@@ -59,14 +86,44 @@ impl Marks {
     }
 
     pub fn mark(&self, row: &mut Row) {
-        row.installed = self.installed.contains(&row.id);
+        let found = self.installed.get(&row.id);
+        row.installed = found.is_some();
+        row.held = found.cloned().flatten();
         row.on_list = self.listed.contains(&row.id);
         row.badge = match (row.installed, row.on_list) {
             (true, _) => Some(say!("Installed")),
             (false, true) => Some(say!("On the list")),
             _ => None,
         };
-        row.can_add = !row.installed && !row.on_list;
+    }
+}
+
+impl Row {
+    pub fn offer(&self, active: &[ModId]) -> Option<Offer> {
+        if !self.installed {
+            return Some(match self.on_list {
+                true => Offer::TakeOff,
+                false => Offer::Add,
+            });
+        }
+        let held = self.held.as_ref()?;
+        let in_use = held.copies.iter().find(|id| active.contains(id));
+        Some(match in_use {
+            Some(id) => Offer::Deactivate(*id),
+            None => Offer::Activate(held.mod_id),
+        })
+    }
+
+    pub fn removal(&self, active: &[ModId]) -> Option<Removal> {
+        let held = self.held.as_ref()?;
+        Some(Removal {
+            mod_id: held.mod_id,
+            subscribed: held.subscribed,
+            in_use: match held.subscribed {
+                true => active.contains(&held.mod_id),
+                false => held.copies.iter().any(|id| active.contains(id)),
+            },
+        })
     }
 }
 
@@ -127,6 +184,7 @@ pub struct Shown {
     pub subscribers: u64,
     pub favorites: u64,
     pub banned: bool,
+    pub collection: bool,
     pub preview_url: String,
     /// Only with the key.
     pub votes_said: Option<Sentence>,
@@ -168,7 +226,7 @@ impl Shown {
                 Piece::Image(url) => Part {
                     blocks: Vec::new(),
                     image: files.get(url).cloned().unwrap_or_default(),
-                    note: (!files.contains_key(url)).then(|| say!("A picture is on its way…")),
+                    note: (!files.contains_key(url)).then(|| say!("Loading image…")),
                 },
             })
             .collect()
@@ -193,8 +251,8 @@ impl Shown {
         let unknown_said = (!unknown_requirements.is_empty()).then(|| {
             rimstack_core::say_n!(
                 unknown_requirements.len(),
-                "{} requirement is not in the database, so it is not added",
-                "{} requirements are not in the database, so they are not added",
+                "Skipped {} requirement missing from the database",
+                "Skipped {} requirements missing from the database",
                 unknown_requirements.len()
             )
         });
@@ -222,6 +280,7 @@ impl Shown {
         Shown {
             row,
             loaded: details.is_some(),
+            collection: details.is_some_and(|d| d.collection),
             problem,
             pieces: details.map_or_else(Vec::new, |d| pieces(&d.description, PICTURES)),
             created_by: entry

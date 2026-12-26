@@ -1,3 +1,4 @@
+pub mod app_menu;
 pub mod around;
 pub mod assets;
 pub mod button;
@@ -75,6 +76,8 @@ pub struct Options {
     pub text_scale: Option<f32>,
     pub several: bool,
     pub comparing: bool,
+    /// The texture conflicts' first texture full screen, as `--full` asks.
+    pub full: bool,
     pub drawer: bool,
     pub sorting: bool,
     pub hints: Option<u8>,
@@ -116,6 +119,7 @@ impl Options {
                 "--text-scale" => options.text_scale = value.parse().ok(),
                 "--several" => options.several = true,
                 "--comparing" => options.comparing = true,
+                "--full" => (options.comparing, options.full) = (true, true),
                 "--drawer" => options.drawer = true,
                 "--sorting" => options.sorting = true,
                 "--hints" => options.hints = value.parse().ok(),
@@ -200,6 +204,10 @@ fn system_family_for(generic: &str) -> Option<String> {
 
 pub fn workshop_page(id: &str) -> String {
     format!("https://steamcommunity.com/sharedfiles/filedetails/?id={id}")
+}
+
+pub fn open_page(page: &str, cx: &Cx) {
+    cx.open_url(&app(cx).page_address(page));
 }
 
 pub fn change_notes(id: &str) -> String {
@@ -365,7 +373,10 @@ fn set_motion(theme: &Theme, cx: &mut Cx) {
 }
 
 pub fn install(app: Arc<App>, options: &Options, cx: &mut Cx) {
-    let fonts = crate::jobs::waiting_here(|| Fonts::probe(chosen_font(&app)));
+    let fonts = crate::jobs::waiting_here(|| {
+        app.read_own_theme();
+        Fonts::probe(chosen_font(&app))
+    });
     install_with(app, options, fonts, cx);
 }
 
@@ -406,12 +417,13 @@ fn install_with(app: Arc<App>, options: &Options, fonts: Fonts, cx: &mut Cx) {
     text_field::bind_keys(cx);
     focus::bind_keys(cx);
     keys::bind_keys(cx);
+    app_menu::install(cx);
     cx.bind_keys([
         gpui::KeyBinding::new(crate::command!("f"), mods::FocusFilter, None),
-        gpui::KeyBinding::new(crate::command!("z"), mods::Undo, None),
-        gpui::KeyBinding::new(crate::command!("shift-z"), mods::Redo, None),
+        gpui::KeyBinding::new(crate::command!("z"), mods::Undo, Some("!TextField")),
+        gpui::KeyBinding::new(crate::command!("shift-z"), mods::Redo, Some("!TextField")),
         #[cfg(not(target_os = "macos"))]
-        gpui::KeyBinding::new("ctrl-y", mods::Redo, None),
+        gpui::KeyBinding::new("ctrl-y", mods::Redo, Some("!TextField")),
         gpui::KeyBinding::new(crate::command!("s"), mods::Save, None),
     ]);
     cx.bind_keys([gpui::KeyBinding::new(
@@ -465,11 +477,23 @@ pub(crate) fn keep_window(window: &gpui::Window, cx: &Cx) {
     }
 }
 
+/// The language's texts, taken by every window and by macOS's menu bar.
+pub(crate) fn speak(words: crate::words::Words, cx: &mut Cx) {
+    crate::words::show_in(words);
+    app_menu::show(cx);
+    cx.refresh_windows();
+}
+
 pub fn run(app: Arc<App>, options: Options) {
     let chosen = chosen_font(&app);
-    let fonts = crate::jobs::off_thread("fonts", move || Fonts::probe(chosen));
+    let reading = app.clone();
+    let fonts = crate::jobs::off_thread("fonts", move || {
+        reading.read_own_theme();
+        Fonts::probe(chosen)
+    });
     gpui_platform::application()
         .with_assets(assets::Assets)
+        .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(move |cx: &mut Cx| {
             let started = window_start(&app, cx);
             let fonts = futures::executor::block_on(fonts)
@@ -493,12 +517,15 @@ pub fn run(app: Arc<App>, options: Options) {
                     ),
                     ..Default::default()
                 },
-                |window, cx| cx.new(|cx| shell::Shell::new(&options, window, cx)),
+                move |window, cx| cx.new(|cx| shell::Shell::new(&options, window, cx)),
             );
-            if let Err(problem) = opened {
-                rimstack_core::problem!("the window did not open: {problem}");
-                cx.quit();
-            }
+            cx.spawn(async move |cx| {
+                if let Err(problem) = opened.await {
+                    rimstack_core::problem!("the window did not open: {problem}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
             cx.activate(true);
         });
 }

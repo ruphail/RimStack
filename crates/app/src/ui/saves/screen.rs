@@ -23,7 +23,10 @@ use row::{chips_of, save_row};
 
 impl Saves {
     fn side_width(theme: &Theme, window: &Window) -> Pixels {
-        theme.sized(360.).min(window.viewport_size().width * 0.36)
+        crate::ui::divider::SidePane::within(
+            crate::ui::divider::SidePane::first(theme),
+            window.viewport_size().width,
+        )
     }
 
     fn row_height(theme: &Theme, save: &SaveShown<'_>, pictured: bool) -> Pixels {
@@ -119,7 +122,7 @@ impl Saves {
             let words = if self.folder.is_empty() {
                 String::new()
             } else {
-                put(&say!("RimSaves folder {} is empty", self.folder.clone()))
+                put(&say!("The folder {} is empty", self.folder.clone()))
             };
             return div()
                 .flex_1()
@@ -140,7 +143,7 @@ impl Saves {
                             d.child(
                                 div()
                                     .text_center()
-                                    .spaced_text(theme, theme.body(), 1.3)
+                                    .spaced_text(theme, theme.body(), theme::LEADING)
                                     .text_color(c.ink2)
                                     .child(words),
                             )

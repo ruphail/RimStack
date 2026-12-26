@@ -141,6 +141,9 @@ pub struct LogRead {
     pub errors: usize,
 }
 
+/// A log written later than this after a recorded launch is from a start of its own.
+pub const SAME_START: u64 = 2 * crate::base::elapsed::MINUTE;
+
 /// `log_written` is in seconds since 1970, 0 for never.
 /// The log may show starts not recorded here.
 pub fn last_start(
@@ -148,7 +151,6 @@ pub fn last_start(
     read: Option<LogRead>,
     log_written: u64,
 ) -> Option<LastStart> {
-    const SAME_START: u64 = 120;
     let recorded_at = recorded.map(|r| r.time);
     if let Some(read) = read.filter(|r| r.written > 0 && !r.previous)
         && recorded_at.is_none_or(|at| read.written >= at)

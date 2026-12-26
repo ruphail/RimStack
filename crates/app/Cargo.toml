@@ -26,9 +26,13 @@ hot-reload = ["gpui/hot-reload"]
 [dependencies]
 rimstack-core = { path = "../core" }
 # Pinned exactly: gpui-fast changes its API from one weekly release to the next (Apache-2.0).
-gpui = { package = "gpui-fast", version = "=0.1.14" }
+# The Windows manifest (DPI awareness, common controls) is ours, in `assets/rimstack.rc`:
+# gpui-base turns gpui-fast's own off.
+gpui = { package = "gpui-fast", version = "=0.1.22", features = ["windows-manifest-provided-by-host"] }
 # `font-kit` is macOS's text system: without it gpui draws no text there, and says nothing.
-gpui_platform = { package = "gpui-fast-platform", version = "=0.1.14", features = ["wayland", "x11", "font-kit"] }
+gpui_platform = { package = "gpui-fast-platform", version = "=0.1.22", features = ["wayland", "x11", "font-kit"] }
+# The text box's editing, unstyled: word keys, undo, input methods; by gpui-fast's makers (Apache-2.0).
+gpui-base = { version = "=0.13.0", default-features = false, features = ["gpui-fast"] }
 futures = "0.3"
 # Previews decoded at the size they are shown, not whole; already built for gpui-fast.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
@@ -37,8 +41,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rayon = "1"
 trash = "5"
-# Local time for the names of kept lists.
-chrono = "0.4"
+# Local time for the names of kept lists; already built for gpui-fast (Unlicense/MIT).
+jiff = "1"
 # The languages the system is set to, to start in one of them (MIT/Apache-2.0).
 sys-locale = "0.3"
 # Digit grouping of a number in a sentence, from CLDR (Unicode-3.0); the ICU4X
@@ -51,7 +55,7 @@ keyring-core = "1"
 # Secret Service over D-Bus, in Rust: `crypto-rust` keeps OpenSSL and libdbus out, and zbus runs
 # its own thread, no async runtime of ours (MIT/Apache-2.0).
 [target.'cfg(target_os = "linux")'.dependencies]
-# `malloc_trim`, to give back what the scan freed; already built for gpui-fast.
+# `malloc_trim` and `mallopt`, to give back what was freed; already built for gpui-fast.
 libc = "0.2"
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
@@ -66,7 +70,9 @@ windows-native-keyring-store = { version = "1", default-features = false }
 embed-resource = "3"
 
 [dev-dependencies]
+# A made-up database of RimSort's for the tests, the same SQLite as `core`'s.
+rusqlite = { version = "0.44", default-features = false }
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
-gpui = { package = "gpui-fast", version = "=0.1.14", features = ["test-support"] }
-gpui_platform = { package = "gpui-fast-platform", version = "=0.1.14", features = ["wayland", "x11", "font-kit", "test-support"] }
+gpui = { package = "gpui-fast", version = "=0.1.22", features = ["test-support", "windows-manifest-provided-by-host"] }
+gpui_platform = { package = "gpui-fast-platform", version = "=0.1.22", features = ["wayland", "x11", "font-kit", "test-support"] }

@@ -199,9 +199,10 @@ pub fn summarize(mod_root: &Path, manifest: &Manifest) -> Summary {
 /// and mipmaps. Transparent pictures become BC7 under the DX10 header; opaque ones DXT1 under
 /// the older header, as the shipped DDS files do.
 pub fn encode(png: &[u8]) -> Result<Vec<u8>, Error> {
-    let picture = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-        .map_err(|e| Error::format(said!("not a readable PNG: {}", e)))?;
-    let mut picture = image::imageops::flip_vertical(&picture.to_rgba8());
+    let mut picture = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map_err(|e| Error::format(said!("not a readable PNG: {}", e)))?
+        .into_rgba8();
+    image::imageops::flip_vertical_in_place(&mut picture);
     let round = |n: u32| n.div_ceil(4).max(1) * 4;
     let (wide, high) = (round(picture.width()), round(picture.height()));
     if (wide, high) != picture.dimensions() {
@@ -227,6 +228,78 @@ pub fn encode(png: &[u8]) -> Result<Vec<u8>, Error> {
     let dds = surface.to_dds().map_err(|e| failed(&e))?;
     dds.write(&mut bytes).map_err(|e| failed(&e))?;
     Ok(bytes)
+}
+
+/// Decoded pictures held at once by the threads converting, in bytes: on many cores, a mod of
+/// 8192-pixel textures would otherwise hold several gigabytes.
+const PICTURES_AT_ONCE: u64 = 2 << 30;
+
+/// What `encode` holds of a PNG at most: the picture, a copy rounded to a multiple of four, and
+/// the mipmaps. A PNG's width and height are bytes 16 to 24, after its signature and the
+/// header's length and name.
+fn decoded_bytes(png: &[u8]) -> u64 {
+    let side = |at: usize| {
+        png.get(at..at + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    match (side(16), side(20)) {
+        (Some(wide), Some(high)) => u64::from(wide) * u64::from(high) * 4 * 3,
+        _ => png.len() as u64,
+    }
+}
+
+/// Bytes the threads take before decoding and give back once done; a picture bigger than all
+/// of it waits until it is alone.
+struct Budget {
+    most: u64,
+    left: std::sync::Mutex<u64>,
+    freed: std::sync::Condvar,
+}
+
+struct Taken<'a> {
+    budget: &'a Budget,
+    bytes: u64,
+}
+
+impl Budget {
+    fn new(most: u64) -> Self {
+        Self {
+            most,
+            left: std::sync::Mutex::new(most),
+            freed: std::sync::Condvar::new(),
+        }
+    }
+
+    fn take(&self, bytes: u64) -> Taken<'_> {
+        let bytes = bytes.min(self.most);
+        let mut left = self
+            .left
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *left < bytes {
+            left = self
+                .freed
+                .wait(left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *left -= bytes;
+        Taken {
+            budget: self,
+            bytes,
+        }
+    }
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        let mut left = self
+            .budget
+            .left
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *left += self.bytes;
+        self.budget.freed.notify_all();
+    }
 }
 
 /// The 128 bytes that start a DXT1 file in the older DDS layout.
@@ -302,7 +375,7 @@ pub fn convert(
 ) -> Result<Converted, Error> {
     let found = pngs_whole(mod_root).map_err(|e| {
         let said = said!(
-            "{} could not be read in full, so nothing in it was converted",
+            "Failed to read all of {}. Skipped conversion.",
             mod_root.display()
         );
         Error::caused(Kind::File, said, e)
@@ -333,13 +406,14 @@ pub fn convert(
     for dds in theirs {
         manifest.made.remove(&dds);
     }
+    let budget = Budget::new(PICTURES_AT_ONCE);
     let results: Vec<(PathBuf, Result<Made, Error>)> = todo
         .into_par_iter()
         .filter_map(|png| {
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
-            let result = convert_one(&png);
+            let result = convert_one(&png, &budget);
             step();
             Some((png, result))
         })
@@ -362,11 +436,14 @@ pub fn convert(
     Ok(outcome)
 }
 
-fn convert_one(png: &Path) -> Result<Made, Error> {
+fn convert_one(png: &Path, budget: &Budget) -> Result<Made, Error> {
     let (source_len, source_modified) = fingerprint(png)
         .ok_or_else(|| Error::new(Kind::File, said!("{} cannot be read", png.display())))?;
     let bytes = std::fs::read(png).map_err(|e| Error::file(png, e))?;
-    let encoded = encode(&bytes)?;
+    let encoded = {
+        let _held = budget.take(decoded_bytes(&bytes));
+        encode(&bytes)?
+    };
     let partial = png.with_extension(PART);
     std::fs::write(&partial, &encoded).map_err(|e| {
         let _ = std::fs::remove_file(&partial);
@@ -412,6 +489,20 @@ pub use rows::{Row, State, in_order};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_png_s_size_is_read_from_its_header_and_a_picture_bigger_than_the_budget_runs_alone() {
+        let mut png = Vec::new();
+        image::RgbaImage::new(8, 4)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(decoded_bytes(&png), 8 * 4 * 4 * 3);
+        let budget = Budget::new(100);
+        let held = budget.take(1_000);
+        assert_eq!(*budget.left.lock().unwrap(), 0);
+        drop(held);
+        assert_eq!(*budget.left.lock().unwrap(), 100);
+    }
     use std::fs;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -463,7 +554,7 @@ mod tests {
                 p.strip_prefix(&root)
                     .unwrap()
                     .to_string_lossy()
-                    .into_owned()
+                    .replace('\\', "/")
             })
             .collect();
         assert_eq!(

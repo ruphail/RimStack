@@ -4,7 +4,6 @@ use crate::rimworld::paths::APP_ID;
 use crate::{said, say};
 
 use crate::base::vdf::{Token, tokens};
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -97,6 +96,9 @@ pub fn is_id(text: &str) -> bool {
     text.bytes().all(|b| b.is_ascii_digit()) && text.parse::<u64>().is_ok_and(|n| n != 0)
 }
 
+/// As long as Workshop ids have been, with room to grow.
+const ID_DIGITS: std::ops::RangeInclusive<usize> = 6..=12;
+
 pub fn ids_in(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for piece in text.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
@@ -106,11 +108,27 @@ pub fn ids_in(text: &str) -> Vec<String> {
             None if piece.chars().all(|c| c.is_ascii_digit()) => piece.to_string(),
             None => String::new(),
         };
-        if (6..=12).contains(&id.len()) && is_id(&id) && !found.contains(&id) {
+        if ID_DIGITS.contains(&id.len()) && is_id(&id) && !found.contains(&id) {
             found.push(id);
         }
     }
     found
+}
+
+/// The address that opens a page of Steam's site in the Steam client; `None` for any other page.
+pub fn in_steam(page: &str) -> Option<String> {
+    let path = page
+        .strip_prefix("https://")
+        .or_else(|| page.strip_prefix("http://"))?
+        .strip_prefix("steamcommunity.com/")?;
+    let item = path
+        .strip_prefix("sharedfiles/filedetails/?")
+        .or_else(|| path.strip_prefix("workshop/filedetails/?"))
+        .and_then(|asked| ids_in(asked).into_iter().next());
+    Some(match item {
+        Some(id) => format!("steam://url/CommunityFilePage/{id}"),
+        None => format!("steam://openurl/{page}"),
+    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -148,11 +166,19 @@ pub struct Details {
 }
 
 impl Details {
+    /// Its own picture, else the first of its extra previews; empty when it has neither.
+    pub fn picture(&self) -> &str {
+        match self.screenshots.first() {
+            Some(first) if self.preview_url.is_empty() => first,
+            _ => &self.preview_url,
+        }
+    }
+
     pub fn refusal(&self) -> Option<Sentence> {
         if self.collection {
-            Some(say!("A collection: add its mods instead"))
-        } else if self.app_id.to_string() != APP_ID {
-            Some(say!("Not an item of RimWorld"))
+            Some(say!("Collection. Add its mods instead."))
+        } else if self.app_id != APP_ID {
+            Some(say!("Not a RimWorld item"))
         } else {
             None
         }
@@ -261,11 +287,11 @@ pub(crate) fn details_of(file: &Value) -> Option<Details> {
 
 pub fn parse_details(json: &str) -> Result<Vec<Details>, Error> {
     let root: Value = serde_json::from_str(json)
-        .map_err(|e| Error::format(said!("Steam's answer is not JSON: {}", e)))?;
+        .map_err(|e| Error::format(said!("Invalid JSON from Steam ({})", e)))?;
     let files = root
         .pointer("/response/publishedfiledetails")
         .and_then(Value::as_array)
-        .ok_or_else(|| Error::format(said!("Steam's answer has no file list")))?;
+        .ok_or_else(|| Error::format(said!("Steam returned no file list")))?;
     Ok(files.iter().filter_map(details_of).collect())
 }
 
@@ -285,23 +311,42 @@ pub fn fetch_batch(agent: &ureq::Agent, batch: &[String]) -> Result<Vec<Details>
         .send_form(pairs)
         .map_err(crate::base::web::steam_failed)?;
     // Descriptions come along, so this is above the default limit.
-    let text = crate::base::web::read_text(&mut response, 64 * 1024 * 1024)
+    let text = crate::base::web::read_text(&mut response, crate::base::web::MOST_STEAM_ANSWER)
         .map_err(crate::base::web::steam_failed)?;
     parse_details(&text)
 }
 
-/// Blocks on the network. Steam is slow per item, so chunks of 100 go out in parallel.
+/// Every one or a failure.
 pub fn fetch_details(ids: &[String]) -> Result<Vec<Details>, Error> {
-    let agent = crate::base::web::steam_agent();
-    let answers: Vec<Result<Vec<Details>, Error>> = ids
-        .par_chunks(100)
-        .map(|batch| fetch_batch(&agent, batch))
-        .collect();
     let mut all = Vec::new();
-    for answer in answers {
+    for (_, answer) in fetch_batches(ids) {
         all.extend(answer?);
     }
     Ok(all)
+}
+
+pub type Answered<'a> = (&'a [String], Result<Vec<Details>, Error>);
+
+/// Each batch of up to 100 ids with Steam's answer to it. Blocks on the network. Steam is slow
+/// per item, so the batches go out at once, each on a thread of its own: rayon's threads stay
+/// for the work that keeps them busy.
+pub fn fetch_batches(ids: &[String]) -> Vec<Answered<'_>> {
+    let agent = crate::base::web::steam_agent();
+    std::thread::scope(|scope| {
+        let asked: Vec<_> = ids
+            .chunks(100)
+            .map(|batch| (batch, scope.spawn(|| fetch_batch(&agent, batch))))
+            .collect();
+        asked
+            .into_iter()
+            .map(|(batch, answer)| {
+                let answer = answer
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                (batch, answer)
+            })
+            .collect()
+    })
 }
 
 pub const COLLECTIONS_URL: &str =
@@ -309,7 +354,7 @@ pub const COLLECTIONS_URL: &str =
 
 pub fn parse_collections(json: &str) -> Result<Vec<(String, Vec<String>)>, Error> {
     let root: Value = serde_json::from_str(json)
-        .map_err(|e| Error::format(said!("Steam's answer is not JSON: {}", e)))?;
+        .map_err(|e| Error::format(said!("Invalid JSON from Steam ({})", e)))?;
     let all = root["response"]["collectiondetails"].as_array();
     let text = |v: &Value| v["publishedfileid"].as_str().map(String::from);
     let one = |c: &Value| {
@@ -320,7 +365,7 @@ pub fn parse_collections(json: &str) -> Result<Vec<(String, Vec<String>)>, Error
         ))
     };
     Ok(all
-        .ok_or_else(|| Error::format(said!("Steam's answer has no collections")))?
+        .ok_or_else(|| Error::format(said!("Steam returned no collections")))?
         .iter()
         .filter_map(one)
         .collect())
@@ -331,7 +376,7 @@ pub fn expand_collections(ids: &[String]) -> Result<Vec<String>, Error> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let agent = crate::base::web::agent(60);
+    let agent = crate::base::web::agent(crate::base::web::FILE);
     let mut form = vec![("collectioncount".to_string(), ids.len().to_string())];
     for (i, id) in ids.iter().enumerate() {
         form.push((format!("publishedfileids[{i}]"), id.clone()));
@@ -362,6 +407,28 @@ pub fn expand_collections(ids: &[String]) -> Result<Vec<String>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_page_of_steam_s_site_opens_in_steam() {
+        let page = |rest: &str| format!("https://steamcommunity.com/{rest}");
+        let item = Some("steam://url/CommunityFilePage/2009463077".to_string());
+        for asked in [
+            "sharedfiles/filedetails/?id=2009463077",
+            "workshop/filedetails/?id=2009463077",
+            "sharedfiles/filedetails/?id=2009463077&searchtext=x",
+        ] {
+            assert_eq!(in_steam(&page(asked)), item, "{asked}");
+        }
+        let notes = page("sharedfiles/filedetails/changelog/2009463077");
+        assert_eq!(in_steam(&notes), Some(format!("steam://openurl/{notes}")));
+        for elsewhere in [
+            "https://github.com/ann/roads",
+            "https://steamcommunity.com.example.org/sharedfiles/filedetails/?id=2009463077",
+            "steam://store/294100",
+        ] {
+            assert_eq!(in_steam(elsewhere), None, "{elsewhere}");
+        }
+    }
 
     const ACF: &str = r#""AppWorkshop"
 {

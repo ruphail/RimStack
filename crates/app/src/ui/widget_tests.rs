@@ -1,5 +1,6 @@
 use super::button::Btn;
 use super::controls::{Choice, Toggle};
+use super::text_field::{Entered, TextField};
 use super::{Options, focus, install, menu, notices};
 use crate::App;
 use gpui::{
@@ -30,7 +31,11 @@ impl Render for Bench {
             .when_some(self.focus.clone(), |d, focus| d.track_focus(&focus))
             .on_action(|_: &focus::Next, window, cx| window.focus_next(cx))
             .on_action(|_: &focus::Previous, window, cx| window.focus_prev(cx))
-            .child(Btn::new("first", "First").on_click(cx.listener(|b, _, _, _| b.first += 1)))
+            .child(
+                Btn::new("first", "First")
+                    .tip("The first")
+                    .on_click(cx.listener(|b, _, _, _| b.first += 1)),
+            )
             .child(Btn::new("second", "Second").on_click(cx.listener(|b, _, _, _| b.second += 1)))
             .child(
                 Toggle::new("toggle", self.on, "Toggle").on_flip(move |on, _, cx| {
@@ -58,7 +63,7 @@ impl Render for Bench {
     }
 }
 
-fn bench(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Bench>, &mut VisualTestContext) {
+fn installed(cx: &mut TestAppContext) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     let path = root.path();
     let app = App::new(
@@ -77,6 +82,11 @@ fn bench(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Bench>, &mut Vis
             cx,
         )
     });
+    root
+}
+
+fn bench(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Bench>, &mut VisualTestContext) {
+    let root = installed(cx);
     let (bench, cx) = cx.add_window_view(|_, cx| Bench {
         menu: Some(menu::install(cx)),
         notices: Some(notices::install(cx)),
@@ -162,6 +172,7 @@ fn a_button_pointed_at_fades_to_its_hover_colour_and_rests(cx: &mut TestAppConte
         gpui::Modifiers::none(),
     );
     assert!(frames_asked(cx) > 0, "the hover colour fades in");
+    assert_eq!(cx.update(|_, cx| super::tip::hint(cx)), "The first");
     let settled = (0..60).find(|_| {
         cx.executor().advance_clock(Duration::from_millis(16));
         frames_asked(cx) == 0
@@ -325,4 +336,179 @@ fn a_view_released_stops_hearing_at_the_next_change_whatever_it_is(cx: &mut Test
     cx.run_until_parked();
     app.publish(crate::changes::Changes::RULES);
     assert_eq!(app.listening(), before);
+}
+
+struct Fields {
+    first: Entity<TextField>,
+    second: Entity<TextField>,
+    arrows: isize,
+    entered: usize,
+    enter_heard: usize,
+}
+
+impl Fields {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let size = cx.global::<super::theme::Theme>().body();
+        let first = cx.new(|cx| TextField::new(size, cx));
+        cx.subscribe(&first, |fields, _, _: &Entered, _| fields.entered += 1)
+            .detach();
+        Self {
+            first,
+            second: cx.new(|cx| TextField::new(size, cx)),
+            arrows: 0,
+            entered: 0,
+            enter_heard: 0,
+        }
+    }
+}
+
+impl Render for Fields {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .on_action(|_: &focus::Next, window, cx| window.focus_next(cx))
+            .on_action(|_: &focus::Previous, window, cx| window.focus_prev(cx))
+            .on_key_down(cx.listener(|fields, event: &gpui::KeyDownEvent, _, _| {
+                match event.keystroke.key.as_str() {
+                    "down" => fields.arrows += 1,
+                    "up" => fields.arrows -= 1,
+                    "enter" => fields.enter_heard += 1,
+                    _ => {}
+                }
+            }))
+            .child(self.first.clone())
+            .child(self.second.clone())
+    }
+}
+
+#[gpui::test]
+fn a_field_of_one_line_passes_the_arrows_on_keeps_enter_and_tab_leaves_it(cx: &mut TestAppContext) {
+    let _root = installed(cx);
+    let (fields, cx) = cx.add_window_view(|_, cx| Fields::new(cx));
+    let (first, second) = fields.read_with(cx, |f, _| (f.first.clone(), f.second.clone()));
+    cx.update(|window, cx| {
+        let focus = gpui::Focusable::focus_handle(first.read(cx), cx);
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("abc");
+    assert_eq!(first.read_with(cx, |f, _| f.text().to_string()), "abc");
+    cx.simulate_keystrokes("down down up");
+    assert_eq!(fields.read_with(cx, |f, _| f.arrows), 1);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        fields.read_with(cx, |f, _| (f.entered, f.enter_heard)),
+        (1, 0)
+    );
+    let holds = |field: &Entity<TextField>, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| field.read(cx).is_focused(window))
+    };
+    cx.simulate_keystrokes("tab");
+    assert!(holds(&second, cx), "Tab goes on to the next field");
+    cx.simulate_keystrokes("shift-tab");
+    assert!(holds(&first, cx), "Shift+Tab comes back");
+}
+
+struct Notes {
+    note: Entity<TextField>,
+    copied: Entity<TextField>,
+    note_height: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
+    keys: Vec<String>,
+    entered: usize,
+}
+
+impl Notes {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let size = cx.global::<super::theme::Theme>().body();
+        let note = cx.new(|cx| TextField::new(size, cx).several_lines(2));
+        cx.subscribe(&note, |notes, _, _: &Entered, _| notes.entered += 1)
+            .detach();
+        let copied = cx.new(|cx| TextField::new(size, cx).read_only());
+        copied.update(cx, |field, cx| {
+            field.set_text_quietly("ludeon.rimworld", cx)
+        });
+        Self {
+            note,
+            copied,
+            note_height: Default::default(),
+            keys: Vec::new(),
+            entered: 0,
+        }
+    }
+}
+
+impl Render for Notes {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let height = self.note_height.clone();
+        div()
+            .size_full()
+            .on_key_down(cx.listener(|notes, event: &gpui::KeyDownEvent, _, _| {
+                notes.keys.push(event.keystroke.key.clone())
+            }))
+            .child(
+                div().relative().child(self.note.clone()).child(
+                    gpui::canvas(
+                        move |bounds, _, _| height.set(bounds.size.height),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                ),
+            )
+            .child(self.copied.clone())
+    }
+}
+
+#[gpui::test]
+fn a_note_grows_line_by_line_and_read_only_text_is_copied_but_never_typed_in(
+    cx: &mut TestAppContext,
+) {
+    let _root = installed(cx);
+    let (notes, cx) = cx.add_window_view(|_, cx| Notes::new(cx));
+    let (note, copied) = notes.read_with(cx, |n, _| (n.note.clone(), n.copied.clone()));
+    let focus = |field: &Entity<TextField>, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let focus = gpui::Focusable::focus_handle(field.read(cx), cx);
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+    };
+    let text = |field: &Entity<TextField>, cx: &mut VisualTestContext| {
+        field.read_with(cx, |f, _| f.text().to_string())
+    };
+    focus(&note, cx);
+    let empty = notes.read_with(cx, |n, _| n.note_height.get());
+    cx.simulate_input("one");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("two");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("three");
+    cx.run_until_parked();
+    assert_eq!(text(&note, cx), "one\ntwo\nthree");
+    let grown = notes.read_with(cx, |n, _| n.note_height.get());
+    assert!(
+        grown > empty,
+        "three lines stand taller than two: {grown:?} {empty:?}"
+    );
+    cx.simulate_keystrokes("up up ctrl-z");
+    assert_eq!(text(&note, cx), "one\ntwo\n");
+    assert_eq!(
+        notes.read_with(cx, |n, _| n.entered),
+        0,
+        "Enter starts a line"
+    );
+    assert!(
+        notes.read_with(cx, |n, _| !n.keys.iter().any(|k| k == "up" || k == "enter")),
+        "the note keeps its arrows and Enter"
+    );
+    focus(&copied, cx);
+    cx.simulate_keystrokes("ctrl-a ctrl-c backspace");
+    cx.simulate_input("x");
+    assert_eq!(text(&copied, cx), "ludeon.rimworld");
+    let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(clipboard.as_deref(), Some("ludeon.rimworld"));
+    assert!(
+        notes.read_with(cx, |n, _| n.keys.iter().any(|k| k == "backspace")),
+        "Backspace on read-only text goes on to the view around it"
+    );
 }

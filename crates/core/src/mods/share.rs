@@ -25,12 +25,15 @@ impl Entry {
     }
 }
 
+pub(crate) fn heading(game_version: &str, mods: usize) -> String {
+    format!(
+        "Created with RimStack\nRimWorld game version this list was created for: {game_version}\nTotal # of mods: {mods}\n\n"
+    )
+}
+
 /// Three header lines, then a line per mod in load order.
 pub fn listing(game_version: &str, mods: &[Entry]) -> String {
-    let mut text = format!(
-        "Created with RimStack\nRimWorld game version this list was created for: {game_version}\nTotal # of mods: {}\n\n",
-        mods.len()
-    );
+    let mut text = heading(game_version, mods.len());
     for m in mods {
         let url = m.url.as_deref().unwrap_or("No url specified");
         text += &format!("{} [{}][{url}]\n", m.name, m.package_id);

@@ -12,7 +12,7 @@ pub struct Sources<'a> {
     /// Empty unless the community rules are downloaded and switched on.
     pub community: Option<&'a Community>,
     pub from_files: &'a [Inferred],
-    /// Compiled code's order always counts: the game needs that order.
+    /// Compiled code's order always counts: the game may need it.
     pub hints: bool,
 }
 
@@ -57,20 +57,24 @@ pub fn sorted_by_category(
 ) -> (Vec<Mod>, sort::Sorted) {
     let found = all_rules(library, &mods, sources);
     for m in &mut mods {
+        let own = m.installed.and_then(|id| library.category_of(id));
+        if let Some(own) = own.filter(|_| !m.chosen) {
+            m.filed = own;
+        }
         m.category = m.filed;
     }
+    let mut at_top = vec![false; mods.len()];
     if let Some(community) = sources.community {
-        let abouts = library.abouts(&mods);
-        let top = abouts
-            .iter()
-            .map(|about| about.is_some_and(|a| community.loads_at_top(&a.package_id)));
-        let top: Vec<bool> = top.collect();
-        for (m, top) in mods.iter_mut().zip(top) {
-            if top && !m.chosen && m.category > Category::Libraries {
+        for (top, about) in at_top.iter_mut().zip(library.abouts(&mods)) {
+            *top = about.is_some_and(|a| community.loads_at_top(&a.package_id));
+        }
+        for (m, top) in mods.iter_mut().zip(&at_top) {
+            if *top && !m.chosen && m.category > Category::Libraries {
                 m.category = Category::Libraries;
             }
         }
     }
+    leave_late_ones_out_of_libraries(library, &mut mods, &at_top, &found);
     let mut subs: Vec<&str> = Vec::new();
     for m in mods
         .iter()
@@ -82,36 +86,86 @@ pub fn sorted_by_category(
     }
     let per_category = subs.len() + 1;
     let rank = |m: &Mod| subs.iter().position(|s| *s == m.sub).map_or(0, |at| at + 1);
-    let own: Vec<usize> = mods
+    let own: Vec<sort::Own> = mods
         .iter()
-        .map(|m| m.category as usize * per_category + rank(m))
+        .zip(&at_top)
+        .map(|(m, top)| sort::Own {
+            group: m.category as usize * per_category + rank(m),
+            never_later: *top || m.category <= Category::Libraries,
+            chosen: m.chosen,
+        })
         .collect();
     let bottom = Category::Last as usize * per_category;
     let mut sorted = sort::sort_grouped(&own, bottom, &found);
     for group in &mut sorted.groups {
         *group /= per_category;
     }
-    let before: Vec<Category> = mods.iter().map(|m| m.category).collect();
     for (m, &group) in mods.iter_mut().zip(&sorted.groups) {
         m.category = Category::ALL[group];
     }
     let held_by: Vec<String> = (0..mods.len())
-        .map(|at| {
-            if mods[at].category >= before[at] {
-                return String::new();
-            }
-            let holder = sorted.kept.iter().find(|r| {
-                r.first == at
-                    && !matches!(r.kind, Kind::Hint | Kind::CommunityBottom)
-                    && mods[r.then].category == mods[at].category
-            });
-            holder.map_or_else(String::new, |rule| mods[rule.then].name.clone())
-        })
+        .map(|at| holder(&mods, at, &sorted.kept).map_or_else(String::new, |by| by.name.clone()))
         .collect();
     for (m, holder) in mods.iter_mut().zip(held_by) {
         m.held_by = holder;
     }
     (mods, sorted)
+}
+
+/// The mod whose rule keeps the one `at` out of its own category: one that is in its own itself,
+/// where there is one.
+fn holder<'a>(mods: &'a [Mod], at: usize, kept: &[Rule]) -> Option<&'a Mod> {
+    let m = &mods[at];
+    let bottom = |r: &Rule| r.kind == Kind::CommunityBottom && r.then == at;
+    if m.category == m.filed || kept.iter().any(bottom) {
+        return None;
+    }
+    let earlier = m.category < m.filed;
+    let own = kept.iter().filter(|r| match earlier {
+        true => r.first == at,
+        false => r.then == at,
+    });
+    let beside = own
+        .filter(|r| !matches!(r.kind, Kind::Hint | Kind::CommunityBottom))
+        .map(|r| &mods[if earlier { r.then } else { r.first }])
+        .filter(|other| other.category == m.category);
+    beside.min_by_key(|other| other.category != other.filed)
+}
+
+/// A mod others need that itself loads after content is content too: kept among the libraries it
+/// would take there all it loads after. One that others ask to load before stays a library.
+fn leave_late_ones_out_of_libraries(
+    library: &Library,
+    mods: &mut [Mod],
+    at_top: &[bool],
+    rules: &[Rule],
+) {
+    let (kept, _) = sort::without_loops(mods.len(), rules);
+    let mut waiting: Vec<(usize, usize)> = kept
+        .iter()
+        .filter(|r| !matches!(r.kind, Kind::Hint | Kind::CommunityBottom))
+        .filter(|r| !r.asked_by_first())
+        .map(|r| (r.first, r.then))
+        .collect();
+    loop {
+        let before = waiting.len();
+        waiting.retain(|&(first, then)| {
+            let m = &mods[then];
+            if m.chosen || at_top[then] || m.category != Category::Libraries {
+                return false;
+            }
+            if mods[first].category <= Category::Libraries {
+                return true;
+            }
+            let own = m.installed.and_then(|id| library.category_unneeded(id));
+            let own = own.unwrap_or(Category::Content);
+            (mods[then].filed, mods[then].category) = (own, own);
+            false
+        });
+        if waiting.len() == before {
+            return;
+        }
+    }
 }
 
 pub fn tidy(mods: &[Mod]) -> bool {
@@ -238,6 +292,7 @@ mod tests {
         };
         let mut mods = library.active.clone();
         mods[2].filed = Category::Content;
+        mods[2].chosen = true;
         mods[0].sub = "Genes".into();
         mods[2].sub = "Genes".into();
         let (mods, sorted) = sorted_by_category(&library, mods, sources);
@@ -266,6 +321,7 @@ mod tests {
         mods[0].filed = Category::Interface;
         mods[0].chosen = true;
         mods[2].filed = Category::Libraries;
+        mods[2].chosen = true;
         let (mods, _) = sorted_by_category(&library, mods, sources(&held));
         let a = &mods[0];
         assert_eq!(
@@ -278,6 +334,100 @@ mod tests {
         assert_eq!(
             (mods[0].category, mods[0].held_by.as_str()),
             (Category::Interface, "")
+        );
+    }
+
+    #[test]
+    fn a_mod_two_others_wait_before_sits_with_them_and_says_after_which() {
+        let (_tmp, library) = four_mods();
+        let own = yours(&[("t.c", "t.a"), ("t.d", "t.a")]);
+        let sources = Sources {
+            yours: &own,
+            community: None,
+            from_files: &[],
+            hints: false,
+        };
+        let (mods, _) = sorted_by_category(&library, library.active.clone(), sources);
+        let categories: Vec<Category> = mods.iter().map(|m| m.category).collect();
+        let (content, textures) = (Category::Content, Category::Textures);
+        assert_eq!(categories, [textures, content, textures, textures]);
+        assert_eq!(mods[0].held_in_short().to_string(), "Content, after c");
+        assert_eq!(
+            mods[0].held_said().to_string(),
+            "Placed in Textures to load after c."
+        );
+    }
+
+    #[test]
+    fn a_needed_mod_that_loads_after_content_is_filed_with_it_and_pulls_nothing_up() {
+        let (tmp, _) = four_mods();
+        let root = tmp.path().join("Mods");
+        let about = |id: &str, more: &str| {
+            let text = format!(
+                "<ModMetaData><packageId>t.{id}</packageId><name>{id}</name>{more}</ModMetaData>"
+            );
+            fs::create_dir_all(root.join(id).join("About")).unwrap();
+            fs::create_dir_all(root.join(id).join("Defs")).unwrap();
+            fs::write(root.join(id).join("About/About.xml"), text).unwrap();
+        };
+        let needs = |id: &str| {
+            format!("<modDependencies><li><packageId>t.{id}</packageId></li></modDependencies>")
+        };
+        let after = |id: &str| format!("<loadAfter><li>t.{id}</li></loadAfter>");
+        about("base", "");
+        about("late", &after("a"));
+        about("later", &after("late"));
+        about("early", "<loadBefore><li>t.base</li></loadBefore>");
+        for (id, needed) in [
+            ("n1", "base"),
+            ("n2", "base"),
+            ("n3", "late"),
+            ("n4", "late"),
+            ("n5", "later"),
+            ("n6", "later"),
+        ] {
+            about(id, &needs(needed));
+        }
+        let roots = [ModRoot {
+            path: root.clone(),
+            source: Source::Local,
+        }];
+        let active: Vec<String> = ["t.a", "t.b", "t.base", "t.late", "t.later", "t.early"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let library = build(scan(&roots), &active, "1.6");
+        let none = UserRules::default();
+        let sources = Sources {
+            yours: &none,
+            community: None,
+            from_files: &[],
+            hints: false,
+        };
+        let (mods, sorted) = sorted_by_category(&library, library.active.clone(), sources);
+        let category = |id: &str| mods.iter().find(|m| m.name == id).unwrap().category;
+        assert_eq!(category("base"), Category::Libraries);
+        let early = mods.iter().find(|m| m.name == "early").unwrap();
+        assert_eq!(
+            (early.category, early.held_by.as_str()),
+            (Category::Libraries, "base"),
+            "asking to load before a library does not make it content"
+        );
+        for id in ["a", "b", "late", "later"] {
+            assert_eq!(category(id), Category::Content, "{id}");
+        }
+        let again: Vec<Mod> = sorted.order.iter().map(|&i| mods[i].clone()).collect();
+        let (_, again) = sorted_by_category(&library, again, sources);
+        assert!(again.moved().iter().all(|moved| !moved));
+
+        let mut kept = library.active.clone();
+        let late = kept.iter_mut().find(|m| m.name == "late").unwrap();
+        late.chosen = true;
+        let (mods, _) = sorted_by_category(&library, kept, sources);
+        let a = mods.iter().find(|m| m.name == "a").unwrap();
+        assert_eq!(
+            (a.category, a.held_by.as_str()),
+            (Category::Libraries, "late")
         );
     }
 }

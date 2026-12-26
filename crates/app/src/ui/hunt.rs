@@ -1,4 +1,5 @@
-//! The search for the mod that breaks the game, by halves. A round's list is only
+//! The search for the mod that breaks the game, by halves, or for what conflicts with mods kept
+//! active throughout. A round's list is only
 //! put on the Mods tab; the game gets it on Save.
 
 use super::button::Btn;
@@ -24,7 +25,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn start_hunt(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_hunt(&mut self, kept: Vec<String>, cx: &mut Context<Self>) {
         if self.demo || self.hunt.active || self.hunt_busy {
             return;
         }
@@ -35,7 +36,25 @@ impl Shell {
         crate::jobs::run(
             "search started",
             cx,
-            move || app.start_hunt(true),
+            move || app.start_hunt(true, &kept),
+            |shell, hunt, cx| {
+                shell.hunt_busy = false;
+                shell.hunt = hunt;
+                shell.try_round(cx);
+            },
+        );
+    }
+
+    pub(crate) fn hunt_with_found(&mut self, cx: &mut Context<Self>) {
+        if self.hunt_busy {
+            return;
+        }
+        let app = super::app(cx);
+        self.hunt_busy = true;
+        crate::jobs::run(
+            "search for a conflict started",
+            cx,
+            move || app.hunt_with_found(),
             |shell, hunt, cx| {
                 shell.hunt_busy = false;
                 shell.hunt = hunt;
@@ -118,38 +137,71 @@ impl Shell {
             font_weight: Some(FontWeight::BOLD),
             ..HighlightStyle::default()
         };
+        let kept = match hunt.kept.as_slice() {
+            [] => None,
+            [one] => Some(one.clone()),
+            many => Some(put(&say_n!(many.len(), "{} mod", "{} mods"))),
+        };
         let (text, marks) = if !hunt.found.is_empty() {
-            let said = put(&say!(
-                "{} is the mod that breaks the game.",
-                hunt.found.clone()
-            ));
+            let said = put(&match &kept {
+                Some(kept) => say!(
+                    "Testing points to {}, together with {}.",
+                    hunt.found.clone(),
+                    kept.clone()
+                ),
+                None => say!("Testing points to {}.", hunt.found.clone()),
+            });
             let at = said.find(&hunt.found).unwrap_or(0);
             let range = at..at + hunt.found.len();
+            (said, vec![(range, bold)])
+        } else if let Some(kept) = kept.as_ref().filter(|_| hunt.kept_break_alone) {
+            let said = put(&say!(
+                "The problem remains with only {} and its requirements active.",
+                kept.clone()
+            ));
+            let at = said.find(kept).unwrap_or(0);
+            let range = at..at + kept.len();
             (said, vec![(range, bold)])
         } else if !hunt.stuck.is_empty() {
             let names = hunt.stuck.join(", ");
             let said = put(&say!(
-                "One of these, which need each other: {}",
+                "These mods depend on each other. One may be causing the problem ({}).",
                 names.clone()
             ));
             let at = said.find(&names).unwrap_or(0);
             let range = at..at + names.len();
             (said, vec![(range, bold)])
         } else {
-            let head = put(&say!("Finding the broken mod."));
+            let head = put(&say!("Mod test."));
             let rest = put(&say_n!(
                 hunt.rounds as usize,
-                "About {} round left, {} suspects.",
-                "About {} rounds left, {} suspects.",
+                "About {} round left to narrow down {} mods.",
+                "About {} rounds left to narrow down {} mods.",
                 hunt.suspects
             ));
-            let then = put(&say!("Save, play, then say how it went."));
+            let then = put(&say!(
+                "Run the game, then choose Still broken or Works now."
+            ));
             let range = 0..head.len();
-            (format!("{head} {rest} {then}"), vec![(range, bold)])
+            let stays = kept.map(|kept| put(&say!("Kept active: {}.", kept)));
+            let said: Vec<String> = [Some(head), stays, Some(rest), Some(then)]
+                .into_iter()
+                .flatten()
+                .collect();
+            (said.join(" "), vec![(range, bold)])
         };
         let dirty = super::around::around(cx).read(cx).dirty;
         let asking = hunt.asking;
         let found = !hunt.found.is_empty();
+        let over = found || hunt.kept_break_alone;
+        let how = match hunt.tests_kept_alone {
+            true => say!(
+                "All the mods under test are inactive. Test at the main menu or in a new colony. Do not load or save an existing colony."
+            ),
+            false => say!(
+                "Half the mods under test are inactive. Test at the main menu or in a new colony. Do not load or save an existing colony."
+            ),
+        };
         Some(
             div()
                 .relative()
@@ -175,13 +227,13 @@ impl Shell {
                     let info = div().id("hunt-how").child(icon("info", theme.icon(), c.ink2));
                     d.child(super::tip::tipped(
                         info,
-                        put(&say!("Half of the suspects are deactivated in the list now. Do not load or save a colony during a round; the main menu or a new test colony shows whether the game breaks.")).into(),
+                        put(&how).into(),
                     ))
                     .child(
                         Btn::new("hunt-play", put(&say!("Save and play")))
                             .icon("play")
                             .primary_if(dirty)
-                            .tip(put(&say!("Writes this round's list to ModsConfig.xml and starts the game. The newest save was copied to RimStack's data folder, save-before-search, when the search began.")))
+                            .tip(put(&say!("Write this test list to ModsConfig.xml and start RimWorld. The latest save was backed up in save-before-search when testing began.")))
                             .on_click(cx.listener(|shell, _, _, cx| shell.save_and_play_round(cx))),
                     )
                     .child(
@@ -195,21 +247,28 @@ impl Shell {
                 })
                 .when(found, |d| {
                     d.child(
-                        Btn::new("hunt-without", put(&say!("My list without it")))
+                        Btn::new("hunt-without", put(&say!("List without this mod")))
                             .primary()
-                            .tip(put(&say!("The list the search began with, minus this mod. Nothing is written before Save.")))
+                            .tip(put(&say!("Restore the original list without this mod. Click Save to apply it.")))
                             .on_click(cx.listener(|shell, _, _, cx| shell.end_hunt(true, cx))),
+                    )
+                })
+                .when(found && hunt.kept.is_empty(), |d| {
+                    d.child(
+                        Btn::new("hunt-conflicting", put(&say!("Find what conflicts with this mod")))
+                            .tip(put(&say!("Test the original list again with this mod always active, to find another mod it conflicts with.")))
+                            .on_click(cx.listener(|shell, _, _, cx| shell.hunt_with_found(cx))),
                     )
                 })
                 .child(
                     Btn::new(
                         "hunt-stop",
-                        match found {
-                            true => put(&say!("My list as it was")),
+                        match over {
+                            true => put(&say!("Original list")),
                             false => put(&say!("Stop")),
                         },
                     )
-                    .tip(put(&say!("The list the search began with. Nothing is written before Save.")))
+                    .tip(put(&say!("Restore the list from before testing. Click Save to apply it.")))
                     .on_click(cx.listener(|shell, _, _, cx| shell.end_hunt(false, cx))),
                 )
                 .child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(c.edge))

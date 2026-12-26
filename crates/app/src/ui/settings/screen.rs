@@ -1,5 +1,5 @@
-use super::Settings;
 use super::line::{Row, group, named, note};
+use super::{Part, Settings};
 use crate::ui::field::Field;
 use crate::ui::page::page;
 use crate::ui::rows::{Scroll, bar, rows};
@@ -15,16 +15,6 @@ use rimstack_core::say;
 use std::rc::Rc;
 
 impl Settings {
-    pub(super) fn parts(&self) -> [SharedString; 5] {
-        [
-            put(&say!("Game and folders")).into(),
-            put(&say!("Appearance")).into(),
-            put(&say!("Sorting")).into(),
-            put(&say!("Steam Web API key")).into(),
-            "RimStack".into(),
-        ]
-    }
-
     fn nav_width(theme: &Theme) -> Pixels {
         theme.sized(210.)
     }
@@ -76,11 +66,12 @@ impl Settings {
             found: None,
             keys: None,
         };
-        let reached_at = if finding { 0 } else { self.part };
-        let parts = self.parts().into_iter().enumerate().map(|(at, name)| {
-            let on = at == self.part && !finding;
+        let reached = if finding { Part::Game } else { self.part };
+        let parts = Part::ALL.into_iter().map(|shown| {
+            let name = shown.name();
+            let on = shown == self.part && !finding;
             let part = div()
-                .id(("settings-part", at))
+                .id(("settings-part", shown.index()))
                 .role(Role::Tab)
                 .aria_label(name.clone())
                 .flex()
@@ -97,8 +88,8 @@ impl Settings {
                     if on { c.on_selected } else { c.ink },
                     name,
                 ))
-                .on_click(cx.listener(move |s, _, _, cx| s.pick_part(at, cx)));
-            match at == reached_at {
+                .on_click(cx.listener(move |s, _, _, cx| s.pick_part(shown, cx)));
+            match shown == reached {
                 true => crate::ui::focus::reachable(
                     part.on_key_down(cx.listener(move |s, event: &gpui::KeyDownEvent, _, cx| {
                         let keys = &event.keystroke;
@@ -106,8 +97,10 @@ impl Settings {
                             return;
                         }
                         match keys.key.as_str() {
-                            "up" if at > 0 => s.pick_part(at - 1, cx),
-                            "down" => s.pick_part(at + 1, cx),
+                            "up" if shown.index() > 0 => {
+                                s.pick_part(Part::at(shown.index() - 1), cx)
+                            }
+                            "down" => s.pick_part(Part::at(shown.index() + 1), cx),
                             _ => return,
                         }
                         cx.stop_propagation();
@@ -310,8 +303,8 @@ impl Render for Settings {
             }
         }
         let heading = match finding.is_empty() {
-            true => self.parts()[self.part].to_string(),
-            false => put(&say!("Settings matching “{}”", finding.clone())),
+            true => self.part.name().to_string(),
+            false => put(&say!("Settings matching {}", finding.clone())),
         };
         let reset = Btn::new(
             "reset-page",
@@ -319,7 +312,7 @@ impl Render for Settings {
         )
         .icon("undo-2")
         .tip(put(&say!(
-            "Every marked setting on this page goes back to its default"
+            "Restore defaults for all marked settings on this page."
         )))
         .enabled(marked > 0)
         .on_click(cx.listener(|s, _, window, cx| s.reset_page(window, cx)));

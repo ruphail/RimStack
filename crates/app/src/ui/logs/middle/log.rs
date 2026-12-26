@@ -40,11 +40,9 @@ impl Logs {
         let text = self.report.as_ref().map(|r| &r.text);
         for &line_at in self.lines.iter() {
             tops.push(at);
-            let chars = text.map_or(0, |t| t[line_at].chars().count());
-            let rows = if self.wrap_log {
-                chars.div_ceil(per_row).max(1)
-            } else {
-                1
+            let rows = match (self.wrap_log, text) {
+                (true, Some(text)) => text[line_at].chars().count().div_ceil(per_row).max(1),
+                _ => 1,
             };
             at += row(rows);
         }
@@ -69,9 +67,9 @@ impl Logs {
         let lines = self.lines.clone();
         if lines.is_empty() && !self.busy {
             let said = if self.filter_text.is_empty() {
-                put(&say!("No log"))
+                put(&say!("No log yet"))
             } else {
-                put(&say!("No line matches"))
+                put(&say!("No matching lines"))
             };
             return div()
                 .flex_1()

@@ -1,6 +1,6 @@
 use super::workshop::ids_in;
 use super::workshopindex::Index;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Kind {
@@ -34,6 +34,8 @@ pub struct Filters {
     pub exclude_dlc: Vec<String>,
     /// App ids of the DLC the player has: a mod needing another is left out. `None` leaves none out.
     pub owned_dlc: Option<Vec<String>>,
+    /// Workshop ids left out, unless the search names them by id.
+    pub installed: Option<Vec<String>>,
     pub show_incompatible: bool,
 }
 
@@ -139,6 +141,7 @@ struct Plan<'a> {
     include_dlc: Vec<u64>,
     exclude_dlc: Vec<u64>,
     owned: Option<Vec<u64>>,
+    installed: Option<HashSet<u64>>,
     show_incompatible: bool,
 }
 
@@ -175,6 +178,10 @@ impl<'a> Plan<'a> {
                 .owned_dlc
                 .as_deref()
                 .map(|o| o.iter().filter_map(|d| d.parse().ok()).collect()),
+            installed: filters
+                .installed
+                .as_deref()
+                .map(|ids| ids.iter().filter_map(|id| id.parse().ok()).collect()),
             show_incompatible: filters.show_incompatible,
         })
     }
@@ -187,9 +194,13 @@ impl<'a> Plan<'a> {
         let admitted = if by_ids {
             self.given.contains(&index.id_at(at))
         } else {
-            self.owned
+            self.installed
                 .as_ref()
-                .is_none_or(|owned| index.dlc_of(at).iter().all(|n| owned.contains(n)))
+                .is_none_or(|installed| !installed.contains(&index.id_at(at)))
+                && self
+                    .owned
+                    .as_ref()
+                    .is_none_or(|owned| index.dlc_of(at).iter().all(|n| owned.contains(n)))
                 && (self.show_incompatible || !index.incompatible(at))
         };
         let wanted = admitted
@@ -477,6 +488,19 @@ mod tests {
             ..Default::default()
         };
         assert!(found("", &owned).contains(&"700000".to_string()));
+    }
+
+    #[test]
+    fn installed_items_are_hidden_unless_named_by_id() {
+        let installed = Filters {
+            installed: Some(vec!["100000".into()]),
+            ..Default::default()
+        };
+        assert_eq!(
+            found("harmony", &installed),
+            ["200000", "300000", "400000", "600000"]
+        );
+        assert_eq!(found("w:100000", &installed), ["100000"]);
     }
 
     #[test]

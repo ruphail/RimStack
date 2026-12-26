@@ -137,3 +137,13 @@ fn logs_hidden_read_nothing_until_they_are_shown_again() {
 
 const WINDOW_W: Pixels = gpui::px(1440.);
 const WINDOW_H: Pixels = gpui::px(860.);
+
+#[test]
+fn the_filter_matches_in_any_case_with_or_without_accents() {
+    assert!(super::holds_folded(
+        "NullReferenceException in Verse",
+        "nullref"
+    ));
+    assert!(!super::holds_folded("Exception", "exceptions"));
+    assert!(super::holds_folded("Ошибка ЗАГРУЗКИ", "загрузки"));
+}

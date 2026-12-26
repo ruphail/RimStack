@@ -74,38 +74,43 @@ pub(super) fn sub(
             label(theme, theme.small(), c.ink2, put(&row.name)),
             put(&match row.collapsed {
                 true => say!("Click to show its mods"),
-                false => say!("The mods whose first tag this is. Click to hide them."),
+                false => say!("Mods with this first tag. Click to collapse the group."),
             }),
         ))
         .child(label(theme, theme.small(), c.ink3, counted))
         .child(div().flex_1())
-        .when(pointed, |d| d.child(crate::ui::tip::tipped(
-            div()
-                .id(SharedString::from(format!("untag-{}", put(&row.name))))
-                .role(gpui::Role::Button)
-                .aria_label(put(&say!("Remove the tag {} from these mods", put(&row.name))))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(theme.sized(24.))
-                .mr(theme::GAP_CARD)
-                .rounded(theme::CORNER)
-                .bg(c.ctl)
-                .hover(|s| s.bg(c.ctl_hi))
-                .cursor_pointer()
-                .child(icon("x", theme.sized(12.), c.ink))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    let _ = mods.update(cx, |mods, cx| mods.remove_sub(side, at, cx));
-                }),
-            put(&say!("Takes this tag off these mods; they stay where they are")).into(),
-        )))
+        .when(pointed, |d| {
+            d.child(crate::ui::tip::tipped(
+                div()
+                    .id(SharedString::from(format!("untag-{}", put(&row.name))))
+                    .role(gpui::Role::Button)
+                    .aria_label(put(&say!(
+                        "Remove the tag {} from these mods",
+                        put(&row.name)
+                    )))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(theme.sized(24.))
+                    .mr(theme::GAP_CARD)
+                    .rounded(theme::CORNER)
+                    .bg(c.ctl)
+                    .hover(|s| s.bg(c.ctl_hi))
+                    .cursor_pointer()
+                    .child(icon("x", theme.sized(12.), c.ink))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = mods.update(cx, |mods, cx| mods.remove_sub(side, at, cx));
+                    }),
+                put(&say!("Remove this tag without moving the mods")).into(),
+            ))
+        })
         .when(row.again, |d| {
             d.child(tipped_label(
                 format!("group-rest-{}", put(&row.name)),
                 label(theme, theme.small(), c.ink3, put(&say!("the rest of it"))),
                 put(&say!(
-                    "This group has mods further up as well: a rule keeps them apart, and Sort follows rules before groups."
+                    "A load rule splits this group. Load rules take priority over groups."
                 )),
             ))
         })
@@ -116,7 +121,7 @@ pub(super) fn again(theme: &Theme, row: &RowView) -> AnyElement {
     let c = &theme.colours;
     let said = format!("{}  {}", put(&row.name), count(row.count));
     let tip = put(&say!(
-        "This category has mods further up as well. Sort brings a category's mods together."
+        "This category also appears earlier in the list. Sort groups its mods together."
     ));
     let line = div()
         .id(SharedString::from(format!(

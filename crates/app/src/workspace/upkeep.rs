@@ -14,17 +14,40 @@ impl App {
     fn installed_mod<T>(&self, id: ModId, with: impl FnOnce(&Installed) -> T) -> Result<T, Error> {
         let loaded = self.library();
         let (library, _) = loaded.as_ref().as_ref().map_err(Clone::clone)?;
-        let found = library.get(id).ok_or_else(|| {
-            Error::refused(said!(
-                "That mod has moved since it was read; read the folders again"
-            ))
-        })?;
+        let found = library
+            .get(id)
+            .ok_or_else(|| Error::refused(said!("This mod has moved. Rescan the mod folders.")))?;
         Ok(with(found))
     }
 
-    pub fn bin_mod(&self, id: ModId) -> Result<(), Error> {
-        let folder = self.bin_target(id)?;
-        trash::delete(&folder).map_err(|problem| Error::file(&folder, problem))
+    /// Every folder is found before any is moved, as a rescan ends the ids; each is tried,
+    /// whatever became of the others.
+    pub fn bin_mods(&self, ids: &[ModId]) -> Result<(), Error> {
+        let targets: Vec<Result<PathBuf, Error>> =
+            ids.iter().map(|id| self.bin_target(*id)).collect();
+        let failed: Vec<Error> = targets
+            .into_iter()
+            .filter_map(|target| {
+                target
+                    .and_then(|folder| {
+                        trash::delete(&folder).map_err(|problem| Error::file(&folder, problem))
+                    })
+                    .err()
+            })
+            .collect();
+        match failed.first() {
+            None => Ok(()),
+            Some(only) if ids.len() == 1 => Err(only.clone()),
+            Some(first) => Err(Error::new(
+                first.kind(),
+                said!(
+                    "{} of {} not moved to the bin: {}",
+                    failed.len(),
+                    ids.len(),
+                    first.within()
+                ),
+            )),
+        }
     }
 
     /// The game's own mods and those in the load order being edited are refused, but for a
@@ -39,7 +62,7 @@ impl App {
                 .key()
                 .is_some_and(|key| active.iter().any(|a| a.eq_ignore_ascii_case(&key)));
             match (m.source, in_use && !replaced) {
-                (Source::Official, _) => Err(Error::refused(said!("The game's own mods stay"))),
+                (Source::Official, _) => Err(Error::refused(said!("Keeps the base game mods"))),
                 (_, true) => Err(Error::refused(said!("Deactivate it first"))),
                 _ => Ok(m.path.clone()),
             }
@@ -57,33 +80,30 @@ impl App {
             .to_copy(ids)
             .into_iter()
             .filter_map(|(id, m)| Some((id, m.ok()?)))
+            .filter(|(_, m)| !m.path.starts_with(&local))
             .collect();
         let into = Line::path(&local);
         let (title, lines) = match copyable.as_slice() {
             [(_, one)] => (
-                say!("Copy {} to the game's Mods folder", one.display_name()),
+                say!("Copy {} to Mods folder", one.display_name()),
                 vec![
                     Line::Said(say!("From")),
                     Line::path(&one.path),
-                    Line::Said(say!("Into")),
+                    Line::Said(say!("To")),
                     into,
-                    Line::Said(say!(
-                        "The Workshop copy stays where it is; Steam keeps updating that one, not this."
-                    )),
+                    Line::Said(say!("Steam updates the Workshop copy only.")),
                 ],
             ),
             many => (
                 say_n!(
                     many.len(),
-                    "Copy {} mod to the game's Mods folder",
-                    "Copy {} mods to the game's Mods folder"
+                    "Copy {} mod to Mods folder",
+                    "Copy {} mods to Mods folder"
                 ),
                 vec![
-                    Line::Said(say!("Into")),
+                    Line::Said(say!("To")),
                     into,
-                    Line::Said(say!(
-                        "The Workshop copies stay where they are; Steam keeps updating those, not these."
-                    )),
+                    Line::Said(say!("Steam updates the Workshop copies only.")),
                 ],
             ),
         };
@@ -99,7 +119,7 @@ impl App {
         let local = self
             .paths()
             .local_mods()
-            .ok_or_else(|| Error::refused(said!("The game's folder is not known")))?;
+            .ok_or_else(|| Error::refused(said!("Game folder unknown")))?;
         let loaded = self.library();
         let (library, _) = loaded.as_ref().as_ref().map_err(Clone::clone)?;
         let failed: Vec<Error> = library
@@ -167,17 +187,35 @@ mod tests {
     fn the_game_s_own_mods_and_active_ones_are_never_binned() {
         let (tmp, app) = installed();
         let core = by_folder(&app, "Core");
-        assert_eq!(app.bin_mod(core).unwrap_err().kind(), Kind::Refused);
+        assert_eq!(app.bin_mods(&[core]).unwrap_err().kind(), Kind::Refused);
         assert!(tmp.path().join("game/Data/Core").is_dir());
         app.session()
             .record(vec!["ludeon.rimworld".into(), "ann.roads".into()]);
         let roads = by_folder(&app, "roads");
-        assert_eq!(app.bin_mod(roads).unwrap_err().kind(), Kind::Refused);
+        assert_eq!(app.bin_mods(&[roads]).unwrap_err().kind(), Kind::Refused);
         assert!(tmp.path().join("game/Mods/roads").is_dir());
         assert_eq!(
-            app.bin_mod(ModId::new(0, 99)).unwrap_err().kind(),
+            app.bin_mods(&[ModId::new(0, 99)]).unwrap_err().kind(),
             Kind::Refused
         );
+    }
+
+    #[test]
+    fn several_mods_refused_for_the_bin_are_counted_and_none_is_moved() {
+        let (tmp, app) = installed();
+        app.session()
+            .record(vec!["ludeon.rimworld".into(), "ann.roads".into()]);
+        let (core, roads) = (by_folder(&app, "Core"), by_folder(&app, "roads"));
+        let problem = app.bin_mods(&[core, roads, ModId::new(0, 99)]).unwrap_err();
+        assert_eq!(problem.kind(), Kind::Refused);
+        assert!(
+            problem
+                .to_string()
+                .starts_with("3 of 3 not moved to the bin: "),
+            "{problem}"
+        );
+        assert!(tmp.path().join("game/Data/Core").is_dir());
+        assert!(tmp.path().join("game/Mods/roads").is_dir());
     }
 
     #[test]
@@ -245,6 +283,23 @@ mod tests {
         assert!(app.copy_offer(&[subscribed(&app, "123")]).ids.is_empty());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_workshop_mod_seen_through_a_linked_mods_folder_is_not_offered_for_copying() {
+        use std::os::unix::fs::symlink;
+        let (tmp, _) = installed();
+        let steam = tmp.path().join("steam/workshop/content/294100");
+        std::fs::create_dir_all(&steam).unwrap();
+        std::fs::remove_dir_all(tmp.path().join("game/Mods")).unwrap();
+        symlink(&steam, tmp.path().join("game/Mods")).unwrap();
+        symlink(&steam, tmp.path().join("workshop")).unwrap();
+        subscribe(tmp.path(), "123", "Ann.Hats");
+        let app = crate::workspace::tests::reopened(&tmp);
+        let hats = subscribed(&app, "123");
+        assert_eq!(app.workshop_id(hats).as_deref(), Some("123"));
+        assert!(app.copy_offer(&[hats]).ids.is_empty());
+    }
+
     #[test]
     fn of_a_selection_only_workshop_mods_without_a_copy_are_offered_and_each_is_tried() {
         let (tmp, app) = installed();
@@ -260,13 +315,10 @@ mod tests {
         let (core, local_roads) = (by_folder(&app, "Core"), by_folder(&app, "roads"));
         let offer = app.copy_offer(&[core, local_roads, hats, roads, boots]);
         assert_eq!(offer.ids, [hats, boots]);
-        assert_eq!(
-            offer.title.to_string(),
-            "Copy 2 mods to the game's Mods folder"
-        );
+        assert_eq!(offer.title.to_string(), "Copy 2 mods to Mods folder");
         assert_eq!(
             app.copy_offer(&[hats, roads]).title.to_string(),
-            "Copy Ann.Hats to the game's Mods folder"
+            "Copy Ann.Hats to Mods folder"
         );
         std::fs::create_dir_all(tmp.path().join("game/Mods/789")).unwrap();
         let problem = app.copy_to_local(&[hats, boots, roads, core]).unwrap_err();

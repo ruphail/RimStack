@@ -16,12 +16,14 @@ pub enum Seen<'a> {
     Item(&'a Path, FileType),
 }
 
-/// In no order. Whatever cannot be read counts as nothing. Returns whether `on` stopped it.
+/// In no order, following links to folders as `tree` does. Whatever cannot be read counts
+/// as nothing. Returns whether `on` stopped it.
 pub fn visit(
     root: &Path,
     skip: impl Fn(&OsStr) -> bool,
     mut on: impl FnMut(Seen) -> ControlFlow<()>,
 ) -> bool {
+    let mut entered: Vec<PathBuf> = Vec::new();
     let mut waiting = vec![root.to_path_buf()];
     while let Some(folder) = waiting.pop() {
         if on(Seen::Folder(&folder)).is_break() {
@@ -35,8 +37,10 @@ pub fn visit(
                 continue;
             };
             let path = entry.path();
-            if kind.is_dir() {
-                if !skip(&entry.file_name()) {
+            let linked_folder = kind.is_symlink() && path.is_dir();
+            if kind.is_dir() || linked_folder {
+                let enters = !linked_folder || may_enter(root, &path, &mut entered);
+                if enters && !skip(&entry.file_name()) {
                     waiting.push(path);
                 }
             } else if on(Seen::Item(&path, kind)).is_break() {
@@ -110,6 +114,19 @@ fn walk(dir: &Path, deepest: usize, strict: bool, follow: bool) -> std::io::Resu
         .filter(|link| leads_within(dir, &link.path, &mut entered));
     found.extend(within);
     Ok(found)
+}
+
+/// The file or folder of that name in `folder`, whatever its case.
+pub fn named(folder: &Path, name: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(folder).ok()?;
+    let found = entries
+        .flatten()
+        .find(|e| e.file_name().eq_ignore_ascii_case(name));
+    found.map(|e| e.path())
+}
+
+pub fn subfolder(folder: &Path, name: &str) -> Option<PathBuf> {
+    named(folder, name).filter(|p| p.is_dir())
 }
 
 pub fn files(dir: &Path) -> Vec<PathBuf> {
@@ -217,6 +234,31 @@ mod tests {
         symlink(elsewhere.join("inner"), root.join("second")).unwrap();
         symlink(&elsewhere, elsewhere.join("inner/round")).unwrap();
         assert_eq!(files(&root).len(), 1);
+    }
+
+    #[test]
+    fn a_visit_follows_a_link_to_a_folder_elsewhere_once_and_never_back_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, elsewhere) = (tmp.path().join("root"), tmp.path().join("elsewhere"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(elsewhere.join("inner")).unwrap();
+        fs::write(elsewhere.join("inner/far.txt"), "").unwrap();
+        symlink(&elsewhere, root.join("first")).unwrap();
+        symlink(elsewhere.join("inner"), root.join("second")).unwrap();
+        symlink(&elsewhere, elsewhere.join("inner/round")).unwrap();
+        symlink(&root, root.join("up")).unwrap();
+        let mut items = Vec::new();
+        visit(
+            &root,
+            |_| false,
+            |seen| {
+                if let Seen::Item(path, _) = seen {
+                    items.push(path.file_name().unwrap().to_owned());
+                }
+                ControlFlow::Continue(())
+            },
+        );
+        assert_eq!(items, ["far.txt"]);
     }
 
     #[test]

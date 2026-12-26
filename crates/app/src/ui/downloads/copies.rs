@@ -43,7 +43,7 @@ impl Downloads {
         let folder = self.report.local_mods.clone().unwrap_or_default();
         let lines = vec![
             Line::Text(put(&say!(
-                "SteamCMD downloads each again, and the new copy replaces its folder in the game's Mods folder:"
+                "SteamCMD replaces each mod folder in Mods with a fresh download."
             ))),
             Line::Path(folder),
         ];
@@ -156,7 +156,7 @@ impl Downloads {
         let again = put(&say!("Download again"));
         let action = Btn::new("track-copies", again.clone())
             .tip(put(&say!(
-                "Their version is known from then on, so Check now finds their updates."
+                "Once the version is known, Check now can find updates."
             )))
             .icon("download")
             .enabled(self.steamcmd && !self.tasks.running)
@@ -166,13 +166,13 @@ impl Downloads {
                 .sized_text(theme, theme.small())
                 .text_color(c.ink3)
                 .child(put(&say!(
-                    "These mods in the game's Mods folder were not downloaded by RimStack, so which version they are is not known."
+                    "RimStack only tracks versions for mods it downloads."
                 )))
                 .into_any_element(),
         ];
         body.extend(self.named_rows(theme, "untracked", untracked, cx));
         let fold = cx.listener(|d, _, _, cx| d.fold("downloads-untracked", cx));
-        let card = Card::new("untracked", put(&say!("Version not known")))
+        let card = Card::new("untracked", put(&say!("Unknown version")))
             .note(count(untracked.len()))
             .folds(self.is_folded("downloads-untracked", false), fold)
             .actions(
@@ -198,7 +198,7 @@ impl Downloads {
                 .sized_text(theme, theme.small())
                 .text_color(c.ink3)
                 .child(put(&say!(
-                    "Their authors made them unlisted: their Workshop pages open from a link, but Steam does not tell RimStack whether they have updates."
+                    "These mods are unlisted. Direct Workshop links work, but Steam does not report updates."
                 )))
                 .into_any_element(),
         ];

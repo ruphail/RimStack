@@ -38,10 +38,19 @@ pub enum Origin {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct Away {
+    pub own: Category,
+    pub short: Sentence,
+    pub why: Sentence,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct RowView {
     pub key: RowKey,
     pub is_header: bool,
     pub is_sub: bool,
+    /// Index in the underlying list, including rows hidden while Steam removes them.
+    pub list_row: usize,
     pub again: bool,
     pub name: Sentence,
     pub author: String,
@@ -51,6 +60,8 @@ pub struct RowView {
     pub count: usize,
     pub collapsed: bool,
     pub category: Category,
+    /// Where a rule keeps it out of its own category, under headings only.
+    pub away: Option<Away>,
     pub mod_index: Option<usize>,
     /// None for a heading or a mod that is not installed.
     pub mod_id: Option<ModId>,
@@ -81,11 +92,19 @@ pub struct RowView {
     pub downloaded_ago: Sentence,
     /// Empty in the inactive list and for a mod not saved in the load order yet.
     pub activated_ago: Sentence,
+    /// The three times above as `elapsed::ago_short` words them.
+    pub updated_short: Sentence,
+    pub downloaded_short: Sentence,
+    pub activated_short: Sentence,
+    /// As `elapsed::ago_shortest` words them.
+    pub updated_shortest: Sentence,
+    pub downloaded_shortest: Sentence,
+    pub activated_shortest: Sentence,
     /// Empty in the inactive list and without a size from Steam.
     pub size_text: Sentence,
     pub accessible_name: Sentence,
-    /// In seconds; 0 when not measured.
-    pub load_seconds: f64,
+    /// Whether the mod took long enough to load for its time to stand out.
+    pub slow_load: bool,
     pub version_line: Sentence,
 }
 
@@ -94,19 +113,21 @@ impl RowView {
         Sentence::listed(vec![self.name.clone(), Sentence::Number(self.count as i64)])
     }
 
-    fn heading(key: RowKey, name: &str, category: Category) -> Self {
+    fn heading(key: RowKey, name: Sentence, category: Category) -> Self {
         Self {
             key,
             is_header: true,
             is_sub: false,
+            list_row: 0,
             again: false,
-            name: Sentence::Plain(name.to_string()),
+            name,
             author: String::new(),
             version: String::new(),
             number: 0,
             count: 0,
             collapsed: false,
             category,
+            away: None,
             mod_index: None,
             mod_id: None,
             moved_from: None,
@@ -129,9 +150,15 @@ impl RowView {
             updated_ago: Sentence::default(),
             downloaded_ago: Sentence::default(),
             activated_ago: Sentence::default(),
+            updated_short: Sentence::default(),
+            downloaded_short: Sentence::default(),
+            activated_short: Sentence::default(),
+            updated_shortest: Sentence::default(),
+            downloaded_shortest: Sentence::default(),
+            activated_shortest: Sentence::default(),
             size_text: Sentence::default(),
-            accessible_name: Sentence::Plain(name.to_string()),
-            load_seconds: 0.0,
+            accessible_name: Sentence::default(),
+            slow_load: false,
             version_line: Sentence::default(),
         }
     }
@@ -158,14 +185,26 @@ pub(super) fn trouble_level(own: &[Trouble]) -> Level {
         .unwrap_or_default()
 }
 
+const SLOW_LOAD: std::time::Duration = std::time::Duration::from_millis(100);
+
 pub(super) fn load_time_text(m: &Mod) -> String {
-    let took = m.load_micros.filter(|micros| *micros >= 1000);
-    took.map(|micros| rimstack_core::rimworld::startup::seconds(f64::from(micros) / 1000.0))
-        .unwrap_or_default()
+    use rimstack_core::rimworld::startup::{MICROS_IN_MS, said_micros};
+    let took = m.load_micros.filter(|micros| *micros >= MICROS_IN_MS);
+    took.map(said_micros).unwrap_or_default()
 }
 
 fn ago(at: Option<u64>, now: u64) -> Sentence {
     let ago = |at| elapsed::ago(now.saturating_sub(at));
+    at.map(ago).unwrap_or_default()
+}
+
+fn ago_shortest(at: Option<u64>, now: u64) -> Sentence {
+    let ago = |at| elapsed::ago_shortest(now.saturating_sub(at));
+    at.map(ago).unwrap_or_default()
+}
+
+fn ago_short(at: Option<u64>, now: u64) -> Sentence {
+    let ago = |at| elapsed::ago_short(now.saturating_sub(at));
     at.map(ago).unwrap_or_default()
 }
 
@@ -236,6 +275,7 @@ impl LoadOrder {
             *count - 1
         };
         let mut categories_shown: Vec<Category> = Vec::new();
+        let pending = app.unsubscribing_paths();
         list.rows()
             .iter()
             .map(|row| match *row {
@@ -245,7 +285,8 @@ impl LoadOrder {
                     collapsed,
                 } => {
                     let key = RowKey::Header(category, nth(RowKey::Header(category, 0)));
-                    let mut view = RowView::heading(key, category.label(), category);
+                    let mut view =
+                        RowView::heading(key, Sentence::named(category.label()), category);
                     view.again = categories_shown.contains(&category);
                     categories_shown.push(category);
                     view.count = count;
@@ -265,7 +306,8 @@ impl LoadOrder {
                         of.sub.clone(),
                         nth(RowKey::Sub(of.category, of.sub.clone(), 0)),
                     );
-                    let mut view = RowView::heading(key, &of.sub, of.category);
+                    let mut view =
+                        RowView::heading(key, Sentence::Plain(of.sub.clone()), of.category);
                     view.is_sub = true;
                     view.again = mods[..first].iter().any(same);
                     view.count = count;
@@ -276,6 +318,12 @@ impl LoadOrder {
                 }
                 Row::Mod { index } => self.mod_row(side, index, &mods[index], &around, &mut nth),
             })
+            .enumerate()
+            .map(|(at, mut row)| {
+                row.list_row = at;
+                row
+            })
+            .filter(|row| !matches!(&row.key, RowKey::Installed(path, _) if pending.contains(path)))
             .collect()
     }
 
@@ -314,7 +362,7 @@ impl LoadOrder {
         let preview = side == Side::Active;
         let name = match m.installed {
             Some(_) => Sentence::Plain(m.name.clone()),
-            None => say!("{} (not installed)", m.name),
+            None => say!("{} (missing)", m.name),
         };
         let fresh = m.installed.is_some_and(|i| around.fresh.contains(&i));
         let accessible_name = Sentence::listed(
@@ -335,6 +383,7 @@ impl LoadOrder {
             key: key_of(installed, m, nth),
             is_header: false,
             is_sub: false,
+            list_row: 0,
             again: false,
             name,
             author: m.author.clone(),
@@ -343,6 +392,11 @@ impl LoadOrder {
             count: 0,
             collapsed: false,
             category: m.category,
+            away: (preview && self.active.is_grouped() && !m.held_by.is_empty()).then(|| Away {
+                own: m.filed,
+                short: m.held_in_short(),
+                why: m.held_said(),
+            }),
             mod_index: Some(index),
             mod_id: m.installed,
             moved_from: if preview {
@@ -376,9 +430,17 @@ impl LoadOrder {
             updated_ago: ago(m.updated, now),
             downloaded_ago: ago(m.downloaded, now),
             activated_ago: ago(m.activated, now),
+            updated_short: ago_short(m.updated, now),
+            downloaded_short: ago_short(m.downloaded, now),
+            activated_short: ago_short(m.activated, now),
+            updated_shortest: ago_shortest(m.updated, now),
+            downloaded_shortest: ago_shortest(m.downloaded, now),
+            activated_shortest: ago_shortest(m.activated, now),
             size_text: size_text(m),
             accessible_name,
-            load_seconds: took.map_or(0.0, |micros| f64::from(micros) / 1_000_000.0),
+            slow_load: took.is_some_and(|micros| {
+                std::time::Duration::from_micros(u64::from(micros)) >= SLOW_LOAD
+            }),
             version_line,
         }
     }
@@ -390,4 +452,31 @@ pub fn sort_slides(rows: &[RowView]) -> std::collections::HashMap<ModId, i32> {
         .filter(|r| !r.is_header)
         .filter_map(|r| Some((r.mod_id?, r.moved_from? as i32 - r.number as i32)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::words::{Words, put, show_in};
+    use crate::workspace::tests::installed;
+
+    #[test]
+    fn a_category_s_heading_is_put_in_the_language_and_a_tag_s_is_not() {
+        let (_tmp, app) = installed();
+        let mut order = LoadOrder::read(&app, true, None);
+        let roads = order.list(Side::Inactive).mods()[0].clone();
+        app.set_group(&[roads.installed.unwrap()], "Sound");
+        order.sync(&app);
+        let category = roads.category.label();
+        let french = serde_json::json!({ category: "Rangée", "Sound": "Sons" });
+        show_in(Words::of(french.as_object().unwrap()));
+        let rows = order.rows(&app, Side::Inactive);
+        let headings = rows.iter().filter(|row| row.is_header);
+        let said: Vec<_> = headings
+            .map(|row| (put(&row.name), put(&row.accessible_name)))
+            .collect();
+        show_in(Words::default());
+        let expected = [("Rangée", "Rangée, 1"), ("Sound", "Sound, 1")];
+        assert_eq!(said, expected.map(|(a, b)| (a.to_string(), b.to_string())));
+    }
 }

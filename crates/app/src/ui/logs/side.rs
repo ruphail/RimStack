@@ -13,7 +13,10 @@ use rimstack_core::{say, say_n};
 
 impl Logs {
     pub(super) fn side_width(theme: &Theme, window: &Window) -> Pixels {
-        theme.sized(360.).min(window.viewport_size().width * 0.32)
+        crate::ui::divider::SidePane::within(
+            crate::ui::divider::SidePane::first(theme),
+            window.viewport_size().width,
+        )
     }
 
     fn group(theme: &Theme, title: String) -> AnyElement {
@@ -29,7 +32,7 @@ impl Logs {
         let report = self.report.clone()?;
         let culprit = report.culprits.get(self.culprit)?.clone();
         let name = if culprit.name.is_empty() {
-            put(&say!("No mod recognised"))
+            put(&say!("No mod identified"))
         } else {
             culprit.name.clone()
         };
@@ -86,8 +89,8 @@ impl Logs {
                         .flex_wrap()
                         .gap(theme::GAP_SMALL)
                         .child(
-                            Btn::new("show-its-errors", put(&say!("Show its errors")))
-                                .tip(put(&say!("Errors, narrowed to this mod")))
+                            Btn::new("show-its-errors", put(&say!("Show errors")))
+                                .tip(put(&say!("Errors linked to this mod")))
                                 .on_click(
                                     cx.listener(move |logs, _, _, cx| logs.open_culprit(&open, cx)),
                                 ),
@@ -160,7 +163,7 @@ impl Logs {
                 .flex()
                 .flex_col()
                 .child(div().sized_text(theme, theme.heading()).font_weight(theme.semibold).text_color(c.ink).child(error.kind.to_string()))
-                .child(div().pt(theme::GAP_HAIR).sized_text(theme, theme.body()).text_color(c.ink2).child(put(&say_n!(pointed.count, "{} time, first at line {}", "{} times, first at line {}", count(line)))))
+                .child(div().pt(theme::GAP_HAIR).sized_text(theme, theme.body()).text_color(c.ink2).child(put(&say_n!(pointed.count, "{} occurrence, first on line {}", "{} occurrences, first on line {}", count(line)))))
                 .child(div().h(theme::GAP_MEDIUM))
                 .child(
                     div()
@@ -170,15 +173,15 @@ impl Logs {
                         .child(
                             Btn::new("copy-report", put(&say!("Copy report")))
                                 .icon("copy")
-                                .tip(put(&say!("The error, its stack trace, the game version and the likely mod, as text.")))
+                                .tip(put(&say!("Error message, stack trace, game version and suspected mod as text")))
                                 .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(help.clone()))),
                         ),
                 )
                 .child(Self::group(theme, put(&say!("Mods"))))
                 .when(none, |d| {
                     let none = crate::ui::tip::tipped(
-                        gpui::InteractiveElement::id(label(theme, theme.body(), c.ink2, put(&say!("None recognised"))), "none-recognised"),
-                        put(&say!("No active mod's code is in the stack trace, and the error names none.")).into(),
+                        gpui::InteractiveElement::id(label(theme, theme.body(), c.ink2, put(&say!("No mods identified"))), "none-recognised"),
+                        put(&say!("Neither the error nor its stack trace identifies an active mod.")).into(),
                     );
                     d.child(none)
                 })

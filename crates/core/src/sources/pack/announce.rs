@@ -376,7 +376,7 @@ pub fn fetch(token: &str, channel: &str, since: Option<&str>) -> Result<Vec<Anno
             "The Discord channel id is a number, such as 1234567890123456789"
         )));
     }
-    let agent = crate::base::web::agent(30);
+    let agent = crate::base::web::agent(crate::base::web::ANSWER);
     let user_agent = concat!(
         "DiscordBot (https://github.com/TheForgotten69/RimStack, ",
         env!("CARGO_PKG_VERSION"),

@@ -19,15 +19,31 @@ pub enum Go {
     TakePack(Vec<std::path::PathBuf>, Vec<std::path::PathBuf>, bool),
     /// A modpack's change followed by itself was saved.
     PackSaved,
+    /// Workshop ids: the installed ones are activated now, the others once they are installed.
+    Activate(Vec<String>),
+    SetActive(ModId, bool),
     StartHints,
     Distrust(ModId),
     SearchedInMods,
-    FindBroken,
+    /// The mods list narrowed to the mods that have a replacement.
+    ReplacedInMods,
+    /// The search for the broken mod, these ids of the load order kept active throughout.
+    FindBroken(Vec<String>),
+    /// The Textures tab's conflicts, read for one comparison and narrowed.
+    TextureConflicts(
+        crate::workspace::textures::conflict_list::Mode,
+        super::textures::conflicts::Narrow,
+    ),
     Browse(String),
     Subscribe(String),
     Redownload(ModId),
-    Unsubscribe(ModId),
+    Unsubscribe(Vec<crate::workspace::fetch::UnsubscribeTarget>),
+    AskUnsubscribe(ModId),
+    AskBin(ModId),
     UpdateFromGit(ModId),
+    /// Its checkout kept at a commit, the one it is at where none is named.
+    Freeze(ModId, Option<String>),
+    FollowUpdates(ModId),
     Problem(
         super::problem::Act,
         Box<crate::workspace::load_order::ProblemSaid>,

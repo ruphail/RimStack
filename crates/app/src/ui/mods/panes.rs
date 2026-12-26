@@ -35,26 +35,58 @@ pub fn first_widths(theme: &Theme) -> (Pixels, Pixels) {
     (theme.sized(290.), theme.sized(360.))
 }
 
+fn least_widths(theme: &Theme) -> (Pixels, Pixels, Pixels) {
+    (theme.sized(200.), theme.sized(380.), theme.sized(260.))
+}
+
+fn room(theme: &Theme, window: Pixels, hidden: bool) -> Pixels {
+    match hidden {
+        true => window - theme::HANDLE - rail_width(theme),
+        false => window - theme::HANDLE * 2.,
+    }
+}
+
 /// The inactive mods', the load order's and the details' widths in a window this wide: the
 /// details give room first, down to their least, then the inactive mods.
 pub fn pane_widths(theme: &Theme, window: Pixels, panes: Panes) -> (Pixels, Pixels, Pixels) {
-    let (rail, handles) = match panes.hidden {
-        true => (rail_width(theme), 1.),
-        false => (px(0.), 2.),
-    };
-    let room = window - theme::HANDLE * handles - rail;
+    let (least_inactive, least_active, least_details) = least_widths(theme);
+    let room = room(theme, window, panes.hidden);
     let inactive = if panes.hidden { px(0.) } else { panes.inactive };
     let (mut inactive, mut details) = (inactive, panes.details);
-    let mut over = inactive + details + theme.sized(380.) - room;
+    let mut over = inactive + details + least_active - room;
     if over > px(0.) {
-        let cut = over.min((details - theme.sized(260.)).max(px(0.)));
+        let cut = over.min((details - least_details).max(px(0.)));
         details -= cut;
         over -= cut;
     }
     if over > px(0.) && !panes.hidden {
-        inactive -= over.min((inactive - theme.sized(200.)).max(px(0.)));
+        inactive -= over.min((inactive - least_inactive).max(px(0.)));
     }
     (inactive, (room - inactive - details).max(px(0.)), details)
+}
+
+/// The widths once the pane beside `grip` is asked to be `wide`: no wider than the load order
+/// can give, and the other pane as it is drawn, so that it stays where it is.
+fn gripped(theme: &Theme, window: Pixels, panes: Panes, grip: Grip, wide: Pixels) -> Panes {
+    let (least_inactive, least_active, least_details) = least_widths(theme);
+    let (inactive, active, details) = pane_widths(theme, window, panes);
+    let give = (active - least_active).max(px(0.));
+    match grip {
+        Grip::Inactive => Panes {
+            inactive: wide.min(inactive + give).max(least_inactive),
+            details,
+            ..panes
+        },
+        Grip::Details => Panes {
+            inactive: if panes.hidden {
+                panes.inactive
+            } else {
+                inactive
+            },
+            details: wide.min(details + give).max(least_details),
+            ..panes
+        },
+    }
 }
 
 fn upwards(theme: &Theme, window: &Window, text: String, colour: Hsla) -> AnyElement {
@@ -95,7 +127,7 @@ impl Mods {
         Panes {
             inactive: self.layout.inactive_width,
             details: self.layout.details_width,
-            hidden: self.view.inactive_hidden && self.comparing.is_none(),
+            hidden: self.view.inactive_hidden,
         }
     }
 
@@ -126,16 +158,19 @@ impl Mods {
         area: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let theme = cx.global::<Theme>().clone();
         let half = theme::HANDLE / 2.;
-        match grip {
-            Grip::Inactive => {
-                self.layout.inactive_width = (at.x - area.left() - half).max(theme.sized(200.));
-            }
-            Grip::Details => {
-                self.layout.details_width = (area.right() - at.x - half).max(theme.sized(260.));
-            }
-        }
+        let wide = match grip {
+            Grip::Inactive => at.x - area.left() - half,
+            Grip::Details => area.right() - at.x - half,
+        };
+        self.size_pane(grip, wide, area.size.width, cx);
+    }
+
+    fn size_pane(&mut self, grip: Grip, wide: Pixels, window: Pixels, cx: &mut Context<Self>) {
+        let theme = cx.global::<Theme>().clone();
+        let panes = gripped(&theme, window, self.panes_wanted(), grip, wide);
+        self.layout.inactive_width = panes.inactive;
+        self.layout.details_width = panes.details;
         self.keep_widths_soon(cx);
         self.sync_details(cx);
         cx.notify();
@@ -145,25 +180,20 @@ impl Mods {
         &mut self,
         grip: Grip,
         event: &gpui::KeyDownEvent,
+        window: Pixels,
         cx: &mut Context<Self>,
     ) {
         let theme = cx.global::<Theme>().clone();
         let Some(by) = nudged(&theme, event) else {
             return;
         };
-        match grip {
-            Grip::Inactive => {
-                self.layout.inactive_width =
-                    (self.layout.inactive_width + by).max(theme.sized(200.));
-            }
-            Grip::Details => {
-                self.layout.details_width = (self.layout.details_width - by).max(theme.sized(260.))
-            }
-        }
+        let (inactive, _, details) = pane_widths(&theme, window, self.panes_wanted());
+        let wide = match grip {
+            Grip::Inactive => inactive + by,
+            Grip::Details => details - by,
+        };
         cx.stop_propagation();
-        self.keep_widths_soon(cx);
-        self.sync_details(cx);
-        cx.notify();
+        self.size_pane(grip, wide, window, cx);
     }
 
     fn reset_width(&mut self, grip: Grip, cx: &mut Context<Self>) {
@@ -196,13 +226,15 @@ impl Mods {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let (id, tip) = match grip {
-            Grip::Inactive => ("grip-inactive", put(&say!("Width of the inactive mods"))),
-            Grip::Details => ("grip-details", put(&say!("Width of the details"))),
+            Grip::Inactive => ("grip-inactive", put(&say!("Inactive list width"))),
+            Grip::Details => ("grip-details", put(&say!("Details panel width"))),
         };
         let handle = self.reachable(id, cx).0;
         divider(theme, id, &handle, window)
             .aria_label(tip)
-            .on_key_down(cx.listener(move |mods, event, _, cx| mods.nudge_grip(grip, event, cx)))
+            .on_key_down(cx.listener(move |mods, event, window: &mut Window, cx| {
+                mods.nudge_grip(grip, event, window.viewport_size().width, cx)
+            }))
             .on_drag(grip, |_, _, _, cx| cx.new(|_| Ghost))
             .on_click(cx.listener(move |mods, event: &ClickEvent, _, cx| {
                 if event.click_count() == 2 {
@@ -220,7 +252,7 @@ impl Mods {
         let c = &theme.colours;
         let open = self.layout.drawer_open;
         let (icon, tip) = match open {
-            true => ("x", put(&say!("Close the inactive mods"))),
+            true => ("x", put(&say!("Close inactive mods"))),
             false => ("plus", put(&say!("Inactive mods"))),
         };
         let said = put(&say!(
@@ -383,5 +415,47 @@ impl Mods {
             }))
             .on_drop(cx.listener(|_, _: &Grip, _, _| {}))
             .children(drawer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::theme::Appearance;
+
+    #[test]
+    fn a_divider_moves_one_pane_and_stops_where_the_load_order_is_at_its_least() {
+        let theme = Theme::new(Appearance::default(), "");
+        let window = theme.sized(1100.);
+        let panes = Panes {
+            inactive: theme.sized(300.),
+            details: theme.sized(500.),
+            hidden: false,
+        };
+        let drawn = pane_widths(&theme, window, panes);
+        assert!(drawn.2 < panes.details, "the window is short of room");
+        let narrower = gripped(
+            &theme,
+            window,
+            panes,
+            Grip::Inactive,
+            drawn.0 - theme.sized(50.),
+        );
+        let now = pane_widths(&theme, window, narrower);
+        assert_eq!(now.0, drawn.0 - theme.sized(50.));
+        assert_eq!(now.2, drawn.2, "the details stay where they are");
+
+        let far = gripped(&theme, window, narrower, Grip::Inactive, theme.sized(900.));
+        let now = pane_widths(&theme, window, far);
+        assert_eq!(
+            now.0, far.inactive,
+            "kept as drawn: coming back, it follows at once"
+        );
+        assert_eq!(now.1, theme.sized(380.));
+        assert_eq!(now.2, drawn.2);
+
+        let wide = gripped(&theme, window, far, Grip::Details, theme.sized(900.));
+        let now = pane_widths(&theme, window, wide);
+        assert_eq!((now.0, now.2), (far.inactive, wide.details));
     }
 }

@@ -7,16 +7,14 @@
 //! left there (`name=value` lines) is kept as the Settings page keeps a setting.
 
 use crate::base::error::{Error, Kind, Sentence};
-use crate::base::zipnames::{self, ENTRY, read_at, u16_at, u32_at};
-use std::io::{Read, Seek, SeekFrom};
+use crate::base::zips;
 use std::path::{Path, PathBuf};
 
 const BUILD: &str = "build.txt";
 const PROGRAM: &str = "rimstack.zip";
 const SETTINGS: &str = "settings.txt";
-const LOCAL: u32 = 0x0403_4b50;
-/// Unpacked at most this much before the size is known to be right.
-const LONGEST: usize = 256 << 20;
+/// No program of RimStack's is packed in more bytes.
+const LONGEST: u64 = 256 << 20;
 
 /// What `build.txt` says of the build.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,61 +71,21 @@ fn wrong(what: String) -> Error {
     Error::new(Kind::Format, Sentence::from(what))
 }
 
-/// The one file a zip holds, unpacked: its name and its bytes. A zip holding more than one,
-/// or packed other than stored or deflated, is refused.
+/// The one file a zip holds, unpacked: its name and its bytes. A zip holding more than one is
+/// refused.
 pub fn only_file(path: &Path) -> Result<(String, Vec<u8>), Error> {
     let opened = std::fs::File::open(path).map_err(|e| Error::file(path, e))?;
     let mut file = std::io::BufReader::new(opened);
-    only_file_in(&mut file).map_err(|e| wrong(format!("{}: {e}", path.display())))
-}
-
-fn only_file_in(file: &mut (impl Read + Seek)) -> std::io::Result<(String, Vec<u8>)> {
-    let damaged = zipnames::damaged;
-    let length = file.seek(SeekFrom::End(0))?;
-    let (offset, size) = zipnames::directory(file, length)?;
-    if offset.checked_add(size).is_none_or(|end| end > length) {
-        return Err(damaged("central directory past the end"));
-    }
-    let listed = read_at(file, offset, size)?;
-    if u32_at(&listed, 0) != Some(u64::from(ENTRY)) {
-        return Err(damaged("no file in it"));
-    }
-    let short = || damaged("directory entry");
-    let field16 = |at| u16_at(&listed, at).ok_or_else(short);
-    let field32 = |at| u32_at(&listed, at).ok_or_else(short);
-    let (method, packed, unpacked) = (field16(10)?, field32(20)?, field32(24)?);
-    let name_len = field16(28)? as usize;
-    let rest = field16(30)? as usize + field16(32)? as usize;
-    let local_at = field32(42)?;
-    let name = listed.get(46..46 + name_len).ok_or_else(short)?;
-    let name = String::from_utf8_lossy(name).into_owned();
-    if u32_at(&listed, 46 + name_len + rest) == Some(u64::from(ENTRY)) {
-        return Err(damaged("more than one file in it"));
-    }
-    if packed == 0xFFFF_FFFF || unpacked == 0xFFFF_FFFF {
-        return Err(damaged("zip64 sizes"));
-    }
-    let local = read_at(file, local_at, 30)?;
-    if u32_at(&local, 0) != Some(u64::from(LOCAL)) {
-        return Err(damaged("local header"));
-    }
-    let skip = u16_at(&local, 26).unwrap_or(0) + u16_at(&local, 28).unwrap_or(0);
-    let data = read_at(file, local_at + 30 + skip, packed)?;
-    let bytes = match method {
-        0 => data,
-        8 => {
-            let mut bytes = Vec::with_capacity((unpacked as usize).min(LONGEST));
-            flate2::read::DeflateDecoder::new(data.as_slice())
-                .take(unpacked.min(LONGEST as u64) + 1)
-                .read_to_end(&mut bytes)?;
-            bytes
-        }
-        _ => return Err(damaged("packed in a way RimStack does not unpack")),
+    let refused = |why: String| wrong(format!("{}: {why}", path.display()));
+    let listed = zips::entries(&mut file).map_err(|e| refused(e.to_string()))?;
+    let [only] = listed.as_slice() else {
+        return Err(refused(format!("{} files in it, not one", listed.len())));
     };
-    match bytes.len() as u64 == unpacked {
-        true => Ok((name, bytes)),
-        false => Err(damaged("its file is not the size it says")),
+    if only.length > LONGEST {
+        return Err(refused(format!("{} bytes in it", only.length)));
     }
+    let bytes = zips::read(&mut file, only).map_err(|e| refused(e.to_string()))?;
+    Ok((only.name.clone(), bytes))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -262,7 +220,7 @@ mod tests {
             };
             let method: u16 = if deflated { 8 } else { 0 };
             let local_at = bytes.len() as u32;
-            bytes.extend(LOCAL.to_le_bytes());
+            bytes.extend(0x0403_4b50u32.to_le_bytes());
             bytes.extend(20u16.to_le_bytes());
             bytes.extend(0u16.to_le_bytes());
             bytes.extend(method.to_le_bytes());
@@ -273,7 +231,7 @@ mod tests {
             bytes.extend(0u16.to_le_bytes());
             bytes.extend(name.as_bytes());
             bytes.extend(&data);
-            listed.extend(ENTRY.to_le_bytes());
+            listed.extend(0x0201_4b50u32.to_le_bytes());
             listed.extend(20u16.to_le_bytes());
             listed.extend(20u16.to_le_bytes());
             listed.extend(0u16.to_le_bytes());
@@ -372,12 +330,9 @@ mod tests {
 
     #[test]
     fn a_build_that_is_not_what_its_build_txt_says_is_never_put_in_place() {
-        let wrongs: [(&str, Box<dyn Fn(&mut Build)>); 2] = [
-            (
-                "sha256",
-                Box::new(|b: &mut Build| b.sha256 = "0".repeat(64)),
-            ),
-            ("size", Box::new(|b: &mut Build| b.size += 1)),
+        let wrongs: [(&str, fn(&mut Build)); 2] = [
+            ("sha256", |b| b.sha256 = "0".repeat(64)),
+            ("size", |b| b.size += 1),
         ];
         for (what, said) in wrongs {
             let (_tmp, program, update) = left(b"old build", &new_build(), true, said);

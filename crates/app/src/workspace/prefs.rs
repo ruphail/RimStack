@@ -126,23 +126,32 @@ impl App {
 
     /// Keeps what differs from the file, in one write.
     pub fn keep_mods_view(&self, view: &ModsView) -> Result<(), Error> {
-        let mut prefs = self.prefs();
-        if ModsView::read(&prefs) == *view {
-            return Ok(());
-        }
-        view.write(&mut prefs);
-        self.write_prefs(prefs)
+        self.change_prefs(|prefs| {
+            let differs = ModsView::read(prefs) != *view;
+            if differs {
+                view.write(prefs);
+            }
+            differs
+        });
+        Ok(())
     }
 
-    /// The Downloads side pane's width in pixels as last dragged.
-    pub fn downloads_side(&self) -> Option<f32> {
-        self.prefs()
-            .number("Downloads", "side")
-            .map(|width| width as f32)
+    /// The width in pixels a section's side pane was last dragged to.
+    pub fn side_pane(&self, group: &str) -> Option<f32> {
+        self.prefs().number(group, "side").map(|width| width as f32)
     }
 
-    pub fn keep_downloads_side(&self, width: f32) -> Result<(), Error> {
-        self.keep_pref("Downloads", "side", &width.round().to_string())
+    pub fn keep_side_pane(&self, group: &str, width: f32) -> Result<(), Error> {
+        self.keep_pref(group, "side", &width.round().to_string())
+    }
+
+    /// Where a page opens: in Steam, for a page of Steam's site where that was chosen.
+    pub fn page_address(&self, page: &str) -> String {
+        let in_steam = self.prefs().flag("Appearance", "workshopInSteam") == Some(true);
+        in_steam
+            .then(|| rimstack_core::rimworld::workshop::in_steam(page))
+            .flatten()
+            .unwrap_or_else(|| page.to_string())
     }
 
     fn prefs_file(&self) -> PathBuf {
@@ -154,6 +163,10 @@ impl App {
         if let Some(kept) = &self.prefs_kept.held().1 {
             return kept.clone();
         }
+        self.prefs_on_disk()
+    }
+
+    fn prefs_on_disk(&self) -> Prefs {
         let file = self.prefs_file();
         let read = self
             .prefs
@@ -161,34 +174,39 @@ impl App {
         (*read).clone()
     }
 
-    /// Kept at once; the file is written off this thread, and a failure to write it reported.
-    fn write_prefs(&self, prefs: Prefs) -> Result<(), Error> {
-        let turn = {
-            let mut kept = self.prefs_kept.held();
-            kept.0 += 1;
-            kept.1 = Some(prefs.clone());
-            kept.0
-        };
-        let (file, read, kept) = (
+    /// `change` made to the newest preferences, kept at once when it says it changed them; the
+    /// file is written off this thread, and a failure to write it told.
+    fn change_prefs(&self, change: impl FnOnce(&mut Prefs) -> bool) -> bool {
+        let mut kept = self.prefs_kept.held();
+        let mut prefs = kept.1.clone().unwrap_or_else(|| self.prefs_on_disk());
+        if !change(&mut prefs) {
+            return false;
+        }
+        kept.0 += 1;
+        kept.1 = Some(prefs.clone());
+        let turn = kept.0;
+        let (file, read, kept_now, unwritten) = (
             self.prefs_file(),
             self.prefs.clone(),
             self.prefs_kept.clone(),
+            self.unwritten().clone(),
         );
         self.prefs_writes.ask(
             "RimStack.conf written",
             (turn, prefs),
             move |(turn, prefs)| {
                 if let Err(problem) = prefs.write(&file) {
-                    rimstack_core::problem!("{problem}");
+                    unwritten.tell(&problem);
                 }
                 read.put(super::written(file.clone()), prefs);
-                let mut kept = kept.held();
+                let mut kept = kept_now.held();
                 if kept.0 == turn {
                     kept.1 = None;
                 }
             },
         );
-        Ok(())
+        drop(kept);
+        true
     }
 
     /// The interface size of RimStack before 0.6 (`interfaceScale` in the settings) carried into
@@ -210,13 +228,14 @@ impl App {
 
     /// Keeps `key` of `group`; the appearance is told to every view.
     pub fn keep_pref(&self, group: &str, key: &str, value: &str) -> Result<(), Error> {
-        let mut prefs = self.prefs();
-        if prefs.get(group, key).as_deref() == Some(value) {
-            return Ok(());
-        }
-        prefs.set(group, key, value);
-        self.write_prefs(prefs)?;
-        if group == "Appearance" {
+        let changed = self.change_prefs(|prefs| {
+            let differs = prefs.get(group, key).as_deref() != Some(value);
+            if differs {
+                prefs.set(group, key, value);
+            }
+            differs
+        });
+        if changed && group == "Appearance" {
             self.publish(Changes::THEME);
         }
         Ok(())
@@ -278,11 +297,11 @@ mod tests {
     }
 
     #[test]
-    fn the_downloads_side_width_is_kept_in_whole_pixels() {
+    fn each_sections_side_pane_width_is_kept_in_whole_pixels() {
         let (_tmp, app) = installed();
-        assert_eq!(app.downloads_side(), None);
-        app.keep_downloads_side(312.6).unwrap();
-        assert_eq!(app.downloads_side(), Some(313.));
+        app.keep_side_pane("Downloads", 312.6).unwrap();
+        assert_eq!(app.side_pane("Downloads"), Some(313.));
+        assert_eq!(app.side_pane("Workshop"), None);
     }
 
     #[test]
@@ -301,6 +320,22 @@ mod tests {
                 .unwrap()
                 .contains(crate::changes::Changes::THEME)
         );
+    }
+
+    #[test]
+    fn pages_of_steam_s_site_open_where_the_setting_says() {
+        let (_tmp, app) = installed();
+        let page = crate::ui::workshop_page("2009463077");
+        assert_eq!(app.page_address(&page), page);
+        app.keep_pref("Appearance", "workshopInSteam", "true")
+            .unwrap();
+        let in_steam = "steam://url/CommunityFilePage/2009463077";
+        assert_eq!(app.page_address(&page), in_steam);
+        let elsewhere = "https://github.com/ann/roads";
+        assert_eq!(app.page_address(elsewhere), elsewhere);
+        app.keep_pref("Appearance", "workshopInSteam", "false")
+            .unwrap();
+        assert_eq!(app.page_address(&page), page);
     }
 
     #[test]

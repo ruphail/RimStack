@@ -26,6 +26,8 @@ pub struct Item {
     note: Option<SharedString>,
     tip: SharedString,
     icon: Option<&'static str>,
+    tint: Option<Hsla>,
+    ring: bool,
     colour: Option<Hsla>,
     off: bool,
     danger: bool,
@@ -42,6 +44,8 @@ impl Entry {
             note: None,
             tip: SharedString::default(),
             icon: None,
+            tint: None,
+            ring: false,
             colour: None,
             off: false,
             danger: false,
@@ -63,6 +67,16 @@ impl Item {
 
     pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
         self.tip = tip.into();
+        self
+    }
+
+    pub fn tint(mut self, colour: Hsla) -> Self {
+        self.tint = Some(colour);
+        self
+    }
+
+    pub fn ring(mut self, ring: bool) -> Self {
+        self.ring = ring;
         self
     }
 
@@ -290,7 +304,7 @@ impl Menu {
                             .py(theme::GAP_TINY)
                             .max_w(room * 40. + theme::GAP_MEDIUM * 2.)
                     })
-                    .spaced_text(theme, theme.caption(), 1.25)
+                    .spaced_text(theme, theme.caption(), theme::LEADING_TIGHT)
                     .text_color(c.ink3)
                     .child(note.clone())
                     .into_any_element();
@@ -315,7 +329,7 @@ impl Menu {
             .pl(words_x)
             .pr(theme::GAP_WIDE)
             .rounded(theme::CORNER)
-            .when(item.off, |d| d.opacity(0.4))
+            .when(item.off, |d| d.opacity(theme::DIMMED))
             .when(!item.off, |d| {
                 let (chosen, on) = (c.chosen, c.on_selected);
                 d.when(reached, |d| d.bg(chosen).text_color(on))
@@ -330,7 +344,20 @@ impl Menu {
                     .h(theme.strip())
                     .flex()
                     .items_center()
-                    .when_some(item.icon, |d, name| d.child(icon(name, theme.icon(), ink)))
+                    .when_some(item.icon, |d, name| {
+                        let ring = div()
+                            .absolute()
+                            .inset(-theme::GAP_TINY)
+                            .rounded_full()
+                            .border_1()
+                            .border_color(c.ink2);
+                        d.child(
+                            div()
+                                .relative()
+                                .child(icon(name, theme.icon(), item.tint.unwrap_or(ink)))
+                                .when(item.ring, |d| d.child(ring)),
+                        )
+                    })
                     .when_some(item.colour, |d, colour| {
                         d.pl(theme::GAP_MEDIUM - theme::GAP)
                             .child(div().size(theme::GAP_MEDIUM).rounded_full().bg(colour))
@@ -351,7 +378,7 @@ impl Menu {
                         .max_w(note_room)
                         .pb(theme::GAP)
                         .opacity(0.75)
-                        .spaced_text(theme, theme.small(), 1.25)
+                        .spaced_text(theme, theme.small(), theme::LEADING_TIGHT)
                         .child(note),
                 )
             })
@@ -388,7 +415,7 @@ impl Menu {
             .hover(|s| s.bg(c.ctl_hi))
             .when(reached, |d| d.border_1().border_color(c.focus))
             .cursor_pointer()
-            .when(item.off, |d| d.opacity(0.4))
+            .when(item.off, |d| d.opacity(theme::DIMMED))
             .when_some(item.icon.filter(|name| !name.is_empty()), |d, name| {
                 d.child(icon(name, theme.icon(), c.ink))
             })
@@ -515,4 +542,15 @@ pub(crate) fn redraw(cx: &mut App) {
     if let Some(menu) = cx.try_global::<Shown>().map(|shown| shown.0.clone()) {
         menu.update(cx, |_, cx| cx.notify());
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn texts(cx: &App) -> Vec<String> {
+    let shown = cx.global::<Shown>().0.read(cx);
+    let text = |entry: &Entry| match entry {
+        Entry::Item(item) => item.text.to_string(),
+        Entry::Title(text) | Entry::Note(text) => text.to_string(),
+        Entry::Line => "-".into(),
+    };
+    shown.entries.iter().map(text).collect()
 }

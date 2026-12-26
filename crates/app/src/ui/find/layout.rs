@@ -3,6 +3,9 @@ use crate::ui::theme::{self, Theme};
 use crate::ui::widgets::measure_in;
 use gpui::{FontWeight, Pixels, Window, px};
 
+/// The most of the page a preview beside the results takes.
+const PREVIEW_SHARE: f32 = 0.36;
+
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
     /// Five digits of the monospace family at the small size: a line number's column.
@@ -54,9 +57,9 @@ impl Find {
             theme.small(),
             FontWeight::NORMAL,
         );
-        let full_preview = (width * 0.36).min(theme.sized(620.));
+        let full_preview = (width * PREVIEW_SHARE).min(theme.sized(620.));
         let line_width = digits * 16.;
-        let side_width = theme.sized(250.);
+        let side_width = crate::ui::divider::SidePane::narrow(theme);
         let room = width - side_width - line_width - theme::GAP_LARGE * 4.;
         let (wide, side_shown, side_fills, preview) = arranged(
             room,

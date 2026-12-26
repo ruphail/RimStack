@@ -1,4 +1,5 @@
 pub mod changes;
+pub mod freed;
 pub mod jobs;
 pub mod reports;
 pub mod ui;

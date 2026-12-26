@@ -14,7 +14,7 @@ fn group(kind: Kind) -> &'static str {
     match kind {
         Kind::Requires => named("Required mods first"),
         Kind::LoadAfter | Kind::LoadBefore | Kind::ForceLoadAfter | Kind::ForceLoadBefore => {
-            named("A mod's own rule")
+            named("Mod rule")
         }
         Kind::CommunityAfter | Kind::CommunityBefore | Kind::CommunityBottom => {
             named("Community rules")
@@ -39,7 +39,7 @@ pub fn moved(at: usize, rules: &[Rule], names: &[&str], categories: &[Category])
             (Kind::Inferred | Kind::Hint, _) => say!("as their files suggest"),
             (_, None) => say!("by a community rule"),
             (_, Some(by)) if by == at => say!("by its own rule"),
-            _ => say!("by that mod's rule"),
+            _ => say!("by a rule from that mod"),
         };
         return Why {
             group: group(rule.kind),
@@ -67,7 +67,7 @@ pub fn moved(at: usize, rules: &[Rule], names: &[&str], categories: &[Category])
     }
     Why {
         group: named("Making room"),
-        text: say!("to make room for a mod that has to move"),
+        text: say!("to make room for another mod"),
     }
 }
 
