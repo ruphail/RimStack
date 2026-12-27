@@ -5,6 +5,7 @@ use rimstack_core::mods::describe;
 use rimstack_core::mods::library::ModId;
 use rimstack_core::mods::list::{Category, Mod, Row};
 use rimstack_core::mods::rules::Kind;
+use rimstack_core::mods::sort::Sorted;
 use rimstack_core::mods::sort_reasons::{self, Why};
 use rimstack_core::{say, say_n};
 use serde::Serialize;
@@ -38,6 +39,10 @@ impl SortCount {
         }
     }
 }
+
+/// How often a sort is sorted again at most. Of several orders as good as each other the sort
+/// picks one by the order it is given, so sorting its result can move a few mods more.
+const ROUNDS: usize = 8;
 
 #[derive(Serialize, PartialEq)]
 pub struct SortGroup {
@@ -117,6 +122,52 @@ impl LoadOrder {
         let moves = self.sort_move_count();
         let before = app.snapshot("@sorting", app.session().current());
         self.keep_sort(app);
+        let sorted = say_n!(moves, "Sorted: {} mod moved", "Sorted: {} mods moved");
+        app.note_change(sorted.clone(), before.as_deref());
+        Some(sorted)
+    }
+
+    /// Sorts without showing it first, until sorting again would move nothing. One step to undo
+    /// and one line in the history: what to tell, `None` where the list was in order.
+    pub fn sort_through(&mut self, app: &App) -> Option<Sentence> {
+        if self.preview.is_some() || !self.is_installed() {
+            return None;
+        }
+        let loaded = self.reading(app);
+        let Ok((library, _)) = &*loaded else {
+            return None;
+        };
+        let started = std::time::Instant::now();
+        let mut mods = self.active.mods().to_vec();
+        let mut order: Vec<usize> = (0..mods.len()).collect();
+        let mut rounds = 0;
+        loop {
+            let (filed, sorted) =
+                rules::sorted_by_category(app, &mut self.detected, library, mods);
+            rounds += 1;
+            mods = sorted.order.iter().map(|&i| filed[i].clone()).collect();
+            order = sorted.order.iter().map(|&i| order[i]).collect();
+            let settled = !sorted.moved().contains(&true);
+            // Back where it began, that was as good as any.
+            if settled || order.is_sorted() || rounds == ROUNDS {
+                break;
+            }
+        }
+        let through = Sorted {
+            order,
+            ..Sorted::default()
+        };
+        let moves = through.moved().iter().filter(|moved| **moved).count();
+        let took = started.elapsed().as_micros();
+        rimstack_core::note!("sorted before play: {moves} moved, {rounds} rounds, {took} us");
+        if moves == 0 {
+            return None;
+        }
+        let before = app.snapshot("@sorting", app.session().current());
+        self.sort_note.clear();
+        self.active.set_grouped(self.headings);
+        self.active.set_mods(mods);
+        self.settle(app);
         let sorted = say_n!(moves, "Sorted: {} mod moved", "Sorted: {} mods moved");
         app.note_change(sorted.clone(), before.as_deref());
         Some(sorted)
@@ -218,7 +269,7 @@ impl LoadOrder {
     }
 }
 
-fn note(mods: &[Mod], sorted: &rimstack_core::mods::sort::Sorted, moves: usize) -> Vec<Sentence> {
+fn note(mods: &[Mod], sorted: &Sorted, moves: usize) -> Vec<Sentence> {
     let mut note = vec![match moves {
         0 => say!("Already in order."),
         n => say_n!(

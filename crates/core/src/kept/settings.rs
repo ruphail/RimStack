@@ -154,10 +154,12 @@ pub enum Switch {
     AutoUpdates,
     /// The modpack's changes are applied, and the load order saved, as soon as they are seen.
     PackApplies,
+    /// Play sorts the load order and saves it before it starts the game.
+    SortBeforePlay,
 }
 
 impl Switch {
-    pub const ALL: [Switch; 11] = [
+    pub const ALL: [Switch; 12] = [
         Switch::CommunityRules,
         Switch::VersionWarnings,
         Switch::FileHints,
@@ -169,6 +171,7 @@ impl Switch {
         Switch::SteamKeyKept,
         Switch::AutoUpdates,
         Switch::PackApplies,
+        Switch::SortBeforePlay,
     ];
 
     pub fn name(self) -> &'static str {
@@ -184,6 +187,7 @@ impl Switch {
             Switch::SteamKeyKept => "steamKeyKept",
             Switch::AutoUpdates => "autoUpdates",
             Switch::PackApplies => "packApplies",
+            Switch::SortBeforePlay => "sortBeforePlay",
         }
     }
 
@@ -195,7 +199,8 @@ impl Switch {
             | Switch::FileHints
             | Switch::DimLeftOut
             | Switch::TagHeadings
-            | Switch::PackApplies => true,
+            | Switch::PackApplies
+            | Switch::SortBeforePlay => true,
             Switch::GitForWorkshop
             | Switch::ShowMature
             | Switch::SteamKeyKept

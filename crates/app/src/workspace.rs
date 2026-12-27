@@ -653,6 +653,11 @@ impl App {
         self.rescans.ask("rescan", (), move |()| app.rescan());
     }
 
+    /// The mods are being read again, or are about to be.
+    pub fn reading_mods(&self) -> bool {
+        !self.rescans.idle()
+    }
+
     /// Whoever still shows the earlier reading holds it until done.
     pub fn rescan(&self) {
         loop {

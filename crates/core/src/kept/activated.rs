@@ -79,6 +79,7 @@ mod tests {
             time,
             ids: ids(names),
             errors: None,
+            known: None,
         };
         let launches = [
             launch(1, &["core", "roads"]),

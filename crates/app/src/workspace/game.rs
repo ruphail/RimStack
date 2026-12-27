@@ -50,9 +50,12 @@ impl App {
         }
     }
 
+    /// With what is wrong in the list, so that Play warns of it once.
     pub fn record_launch(&self) {
         let list = self.session().current().to_vec();
-        if let Err(problem) = launches::record(&self.launches_file(), &list, super::now_secs()) {
+        let known = Some(self.errors_in(&list));
+        let now = super::now_secs();
+        if let Err(problem) = launches::record(&self.launches_file(), &list, known, now) {
             rimstack_core::problem!("{problem}");
         }
         self.mark_all_seen();
@@ -201,7 +204,7 @@ mod tests {
         let both = vec!["ludeon.rimworld".to_string(), "ann.roads".to_string()];
         let (_tmp, app) = installed();
         assert_eq!(app.list_reset_by_game(), None);
-        launches::record(&app.launches_file(), &both, 1).unwrap();
+        launches::record(&app.launches_file(), &both, None, 1).unwrap();
         assert_eq!(app.list_reset_by_game(), Some(both.clone()));
         assert_eq!(
             app.mods_config_list(),
@@ -214,7 +217,7 @@ mod tests {
             "<ModsConfigData><activeMods><li>ludeon.rimworld</li><li>ann.roads</li></activeMods></ModsConfigData>",
         )
         .unwrap();
-        launches::record(&app.launches_file(), &both, 1).unwrap();
+        launches::record(&app.launches_file(), &both, None, 1).unwrap();
         assert_eq!(app.list_reset_by_game(), None);
     }
 

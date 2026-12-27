@@ -75,6 +75,12 @@ impl Watcher {
         self.before = Some(now);
         noticed
     }
+
+    /// Mods were seen to change and have not been told of yet: Steam may still be writing, or
+    /// something is in the way.
+    pub fn mods_pending(&self) -> bool {
+        self.mods_pending
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -100,10 +106,13 @@ mod tests {
     fn changed_mods_are_read_once_quiet_for_a_look_and_nothing_is_in_the_way() {
         let mut watcher = Watcher::default();
         watcher.look(at(1, 0, 0), false, false);
+        assert!(!watcher.mods_pending());
         assert!(!watcher.look(at(2, 0, 0), false, false).mods);
         assert!(!watcher.look(at(3, 0, 0), false, false).mods);
         assert!(!watcher.look(at(3, 0, 0), false, true).mods);
+        assert!(watcher.mods_pending(), "seen, and told to nobody yet");
         assert!(watcher.look(at(3, 0, 0), false, false).mods);
+        assert!(!watcher.mods_pending());
         assert!(!watcher.look(at(3, 0, 0), false, false).mods);
     }
 

@@ -201,7 +201,7 @@ fn a_list_the_game_emptied_to_its_own_mods_dates_nothing() {
     let since = rimstack_core::kept::activated::Since::from([("ann.roads".into(), 7)]);
     rimstack_core::kept::activated::write(&app.activated_file(), &since).unwrap();
     let before = ["ludeon.rimworld".to_string(), "ann.roads".to_string()];
-    launches::record(&app.launches_file(), &before, 5).unwrap();
+    launches::record(&app.launches_file(), &before, None, 5).unwrap();
     LoadOrder::read(&app, true, None);
     let kept = rimstack_core::kept::activated::read(&app.activated_file());
     assert_eq!(kept, Some(since));

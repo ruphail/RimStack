@@ -11,6 +11,9 @@ pub struct Launch {
     pub ids: Vec<String>,
     /// `None` until a log written after the launch is read.
     pub errors: Option<usize>,
+    /// What was wrong in the list as the game was started with it, each named by its mod and what
+    /// is wrong with it. `None` where that was not noted, as by an earlier RimStack.
+    pub known: Option<Vec<String>>,
 }
 
 /// Oldest first. A missing or damaged file reads as none.
@@ -18,18 +21,23 @@ pub fn read(path: &Path) -> Vec<Launch> {
     let Some(Value::Array(items)) = crate::base::atomic_file::read_json(path) else {
         return Vec::new();
     };
+    let texts = |of: &[Value]| -> Vec<String> {
+        of.iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect()
+    };
     let launch = |item: &Value| -> Option<Launch> {
-        let ids = item.get("ids")?.as_array()?;
         Some(Launch {
             time: item.get("time")?.as_u64()?,
-            ids: ids
-                .iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect(),
+            ids: texts(item.get("ids")?.as_array()?),
             errors: item
                 .get("errors")
                 .and_then(Value::as_u64)
                 .map(|n| n as usize),
+            known: item
+                .get("known")
+                .and_then(Value::as_array)
+                .map(|known| texts(known)),
         })
     };
     items.iter().filter_map(launch).collect()
@@ -39,17 +47,24 @@ pub fn write(path: &Path, launches: &[Launch]) -> Result<(), Error> {
     let from = launches.len().saturating_sub(KEPT);
     let items: Vec<Value> = launches[from..]
         .iter()
-        .map(|l| json!({ "time": l.time, "ids": l.ids, "errors": l.errors }))
+        .map(|l| json!({ "time": l.time, "ids": l.ids, "errors": l.errors, "known": l.known }))
         .collect();
     crate::base::atomic_file::write(path, Value::Array(items).to_string())
 }
 
-pub fn record(path: &Path, ids: &[String], now: u64) -> Result<(), Error> {
+/// `known`: what is wrong in the list the game is started with.
+pub fn record(
+    path: &Path,
+    ids: &[String],
+    known: Option<Vec<String>>,
+    now: u64,
+) -> Result<(), Error> {
     let mut launches = read(path);
     launches.push(Launch {
         time: now,
         ids: ids.to_vec(),
         errors: None,
+        known,
     });
     write(path, &launches)
 }
@@ -182,6 +197,7 @@ mod tests {
             time: 1_000,
             ids: Vec::new(),
             errors: Some(2),
+            known: None,
         };
         let read = |written, previous| {
             Some(LogRead {
@@ -214,6 +230,7 @@ mod tests {
             time,
             ids: ids.iter().map(|id| id.to_string()).collect(),
             errors,
+            known: None,
         };
         let record = [
             launch(100, &["a", "b"], Some(0)),
@@ -251,8 +268,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("data").join("launches.json");
         assert!(read(&path).is_empty());
-        record(&path, &ids(&["a"]), 10).unwrap();
-        record(&path, &ids(&["a", "b"]), 20).unwrap();
+        record(&path, &ids(&["a"]), None, 10).unwrap();
+        record(&path, &ids(&["a", "b"]), None, 20).unwrap();
         let launches = read(&path);
         assert_eq!(launches.len(), 2);
         assert_eq!(launches[1].ids, ids(&["a", "b"]));
@@ -260,11 +277,27 @@ mod tests {
     }
 
     #[test]
+    fn what_was_wrong_in_the_list_is_kept_with_its_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("launches.json");
+        std::fs::write(&path, r#"[{"time":5,"ids":["a"],"errors":null}]"#).unwrap();
+        let known = Some(ids(&["a not-with:b", "b not-with:a"]));
+        record(&path, &ids(&["a", "b"]), known.clone(), 10).unwrap();
+        record(&path, &ids(&["a"]), Some(Vec::new()), 20).unwrap();
+        let mut launches = read(&path);
+        assert!(note_outcome(&mut launches, 25, 3));
+        write(&path, &launches).unwrap();
+        let kept: Vec<_> = read(&path).into_iter().map(|l| l.known).collect();
+        let earlier_build = None;
+        assert_eq!(kept, [earlier_build, known, Some(Vec::new())]);
+    }
+
+    #[test]
     fn only_the_newest_launches_are_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("launches.json");
         for time in 0..KEPT as u64 + 5 {
-            record(&path, &ids(&["a"]), time).unwrap();
+            record(&path, &ids(&["a"]), None, time).unwrap();
         }
         let launches = read(&path);
         assert_eq!(launches.len(), KEPT);
@@ -277,6 +310,7 @@ mod tests {
             time,
             ids: Vec::new(),
             errors,
+            known: None,
         };
         let mut launches = vec![launch(10, Some(0)), launch(20, None)];
         assert!(!note_outcome(&mut launches, 15, 3));

@@ -65,6 +65,8 @@ pub struct SettingsReport {
     pub auto_updates_asked: bool,
     /// The modpack's changes are made, saved and subscribed to as soon as they are seen.
     pub pack_applies: bool,
+    /// Play sorts the load order and saves it before it starts the game.
+    pub sort_before_play: bool,
     pub update_every: Vec<Sentence>,
     pub update_every_at: usize,
     pub update_every_said: Sentence,

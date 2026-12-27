@@ -82,6 +82,37 @@ fn date(mods: &mut [Mod], since: &activated::Since) {
     }
 }
 
+/// What is wrong with `m` that will cause errors in the game, each named by the mod and what is
+/// wrong with it, so that the same is known again at the next start.
+fn errors_of<'a>(m: &'a Mod, own: &'a [Trouble]) -> impl Iterator<Item = String> + 'a {
+    let id = rimstack_core::rimworld::id::fold(&m.id);
+    let errors = own.iter().filter(|trouble| trouble.error);
+    errors.map(move |trouble| format!("{id} {}", trouble.key))
+}
+
+impl App {
+    /// `errors_of` each mod of a list of package ids. Slow: waits until the mods are read.
+    pub fn errors_in(&self, ids: &[String]) -> Vec<String> {
+        let loaded = self.library();
+        let Ok((library, _)) = &*loaded else {
+            return Vec::new();
+        };
+        let mods = library.arrange(ids).active;
+        let trust = rules::Trust::read(self, library);
+        let (troubles, _) = rules::troubles(self, library, &mods, &trust);
+        let each = mods.iter().zip(&troubles);
+        each.flat_map(|(m, own)| errors_of(m, own)).collect()
+    }
+
+    /// What was wrong already as the game was last started from here: Play does not warn of it
+    /// again. A start noted by an earlier RimStack has its list alone. Slow.
+    pub fn errors_known(&self) -> HashSet<String> {
+        let last = launches::read(&self.launches_file()).pop();
+        let known = last.map(|last| last.known.unwrap_or_else(|| self.errors_in(&last.ids)));
+        known.unwrap_or_default().into_iter().collect()
+    }
+}
+
 fn arranged(app: &App, library: &Library) -> rimstack_core::mods::library::Arranged {
     let mut now = library.arrange(app.session().current());
     let measured = app.startup();
@@ -251,6 +282,13 @@ impl LoadOrder {
             self.troubles.iter().filter(has).count()
         };
         (with(true), with(false))
+    }
+
+    /// How many active mods will cause errors in the game that `known` does not name.
+    pub fn new_errors(&self, known: &HashSet<String>) -> usize {
+        let each = self.active.mods().iter().zip(&self.troubles);
+        let new = |(m, own): &(&Mod, &Vec<Trouble>)| errors_of(m, own).any(|e| !known.contains(&e));
+        each.filter(new).count()
     }
 
     /// `None` when what was read still holds.

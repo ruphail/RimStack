@@ -55,6 +55,16 @@ fn updating_by_itself_is_offered_until_answered_either_way() {
 }
 
 #[test]
+fn play_sorts_first_until_that_is_switched_off() {
+    let (_tmp, app) = installed();
+    assert!(app.settings_report().sort_before_play);
+    for (value, sorts) in [("off", false), ("on", true)] {
+        app.keep_setting("sortBeforePlay", value).unwrap();
+        assert_eq!(app.settings_report().sort_before_play, sorts);
+    }
+}
+
+#[test]
 fn the_time_between_update_checks_is_one_of_those_offered() {
     let (_tmp, app) = installed();
     let report = app.settings_report();

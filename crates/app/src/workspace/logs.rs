@@ -457,7 +457,8 @@ mod tests {
     fn an_error_naming_an_active_mod_is_counted_against_it_and_the_launch_noted() {
         let (tmp, app) = installed();
         with_log(&tmp);
-        launches::record(&app.launches_file(), &["ludeon.rimworld".to_string()], 1).unwrap();
+        let list = ["ludeon.rimworld".to_string()];
+        launches::record(&app.launches_file(), &list, None, 1).unwrap();
         let (report, changed) = app.logs_report(false, None).unwrap();
         assert!(changed);
         let errors = crate::words::as_shown(&listed(&report.errors, "", &HashSet::new()));
