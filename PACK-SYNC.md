@@ -62,6 +62,27 @@ So RimStack asks for one thing at a time, at least 10 seconds after the last ask
 
 Turn the setting off to make every change through Apply and Save yourself, as before.
 
+## Play
+
+One press of **Play** starts the game once everything is ready for it:
+
+1. **It waits for what Steam is bringing:** new mods of the pack, and the updates RimStack or you asked Steam for. Steam is asked for them at once, and opened if it is closed. With nothing on its way, Play goes on at once.
+2. **The mods that came are read,** and those of the pack join the list.
+3. **The load order is sorted and saved.** One **Undo** takes the sort back. Of several orders as good as each other the sort picks one by the order it is given, so it is repeated until nothing moves any more. A line in `diagnostics.log` says how it went: `sorted before play: … moved, … rounds, … us`.
+4. **The game starts.**
+
+While it waits, the button says **Waiting**, and the box below it what for. **Play now** goes on without what has not come, still sorted; **Stop waiting** starts nothing. An update or a mod that Play went on without is not waited for again, unless Steam brings it. Where Steam brings nothing for three minutes, or refuses, the box says so. Without Steam, or with no connection, nothing is waited for.
+
+Play asks first only where something needs your word:
+
+- **Your own changes are not saved.** **Save and play** sorts and saves them with the rest.
+- **Mods will cause errors that were not there at the last start.** What was wrong in the list the game was last started with is known, and does not stop Play again. The Mods tab still shows it.
+- **The game emptied its list,** as it does on a new version: **Restore last list** brings yours back.
+
+Settings → **Sort before playing** is on at first. With it off, Play sorts nothing: where sorting would move mods, its box says so and offers **Sort first**, which shows the new order for you to apply and save, as RimStack does without this fork.
+
+The search for a broken mod starts the game with the list of each round as it is.
+
 ## What it will not do
 
 - **It never removes a mod the pack did not hold** unless you tick it yourself in the last group. Your own patch mods that are not from the Workshop never appear at all.
