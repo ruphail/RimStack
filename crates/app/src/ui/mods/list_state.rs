@@ -4,6 +4,7 @@
 use crate::workspace::load_order::{LoadOrder, Overview, ProblemSaid, Side};
 use rimstack_core::mods::library::ModId;
 use rimstack_core::{say, say_n};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::Standing;
@@ -17,6 +18,11 @@ pub struct ListState {
     pub(super) standing: Standing,
     pub(super) overview: Option<Rc<Overview>>,
     pub(super) sort_pending: usize,
+    /// Play sorts the load order itself: what sorting would move is not in its way.
+    pub(super) sorts_itself: bool,
+    /// What was wrong already as the game was last started, `App::errors_known`: only what is
+    /// new since is in Play's way.
+    pub(super) errors_known: HashSet<String>,
     pub(crate) rescanning: bool,
     pub(super) files_read: bool,
     pub(super) saving: bool,
@@ -32,6 +38,8 @@ impl ListState {
             standing: Standing::default(),
             overview: None,
             sort_pending: 0,
+            sorts_itself: false,
+            errors_known: HashSet::new(),
             rescanning: false,
             files_read: false,
             saving: false,
@@ -124,15 +132,34 @@ impl ListState {
         self.order.previewing() || self.saving || self.rescanning
     }
 
+    pub fn saving(&self) -> bool {
+        self.saving
+    }
+
+    pub fn sorts_itself(&self) -> bool {
+        self.sorts_itself
+    }
+
+    fn new_errors(&self) -> usize {
+        self.order.new_errors(&self.errors_known)
+    }
+
     pub fn in_the_way_said(&self, errors: bool, sort_pending: bool, dirty: bool) -> Vec<String> {
-        let errors_count = self.order.errors_and_warnings().0;
         let mut said = Vec::new();
         if errors {
-            said.push(put(&say_n!(
-                errors_count,
-                "{} mod will cause errors in RimWorld",
-                "{} mods will cause errors in RimWorld"
-            )));
+            let (new, all) = (self.new_errors(), self.order.errors_and_warnings().0);
+            said.push(put(&match new == all {
+                true => say_n!(
+                    new,
+                    "{} mod will cause errors in RimWorld",
+                    "{} mods will cause errors in RimWorld"
+                ),
+                false => say_n!(
+                    new,
+                    "{} mod will cause errors in RimWorld that were not there at the last start",
+                    "{} mods will cause errors in RimWorld that were not there at the last start"
+                ),
+            }));
         }
         if sort_pending {
             said.push(put(&say_n!(
@@ -153,8 +180,8 @@ impl ListState {
         let unsaved = (self.standing.dirty && self.order.is_installed())
             .then(|| self.standing.unsaved.clone());
         (
-            self.order.errors_and_warnings().0 > 0,
-            self.sort_pending > 0,
+            self.new_errors() > 0,
+            self.sort_pending > 0 && !self.sorts_itself,
             unsaved.is_some(),
             unsaved,
         )

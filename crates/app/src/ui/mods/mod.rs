@@ -36,6 +36,7 @@ use crate::changes::Changes;
 use crate::jobs::Lane;
 use crate::workspace::load_order::{Details, LoadOrder, Orders, RowView, Side};
 use gpui::{AppContext, Context, Entity, Pixels, px};
+use rimstack_core::kept::settings::Switch;
 use rimstack_core::mods::library::ModId;
 use rimstack_core::mods::list::Category;
 use std::rc::Rc;
@@ -109,6 +110,8 @@ pub struct Mods {
     thumbs: super::thumbs::Shared,
     settings_read: Vec<String>,
     facts_quiet: Lane,
+    /// What was wrong as the game was last started, read again after a start.
+    knowing: Lane,
     focus: gpui::FocusHandle,
     details: Option<Rc<Details>>,
     details_view: Entity<chosen::DetailsView>,
@@ -213,6 +216,7 @@ impl Mods {
             when_drawn: Vec::new(),
             settings_read: LoadOrder::settings_read(&super::app(cx)),
             facts_quiet: Lane::default(),
+            knowing: Lane::default(),
             focus: cx.focus_handle(),
             filter,
             active_list,
@@ -244,10 +248,19 @@ impl Mods {
         };
         mods.show(cx);
         if !demo {
+            mods.follow_play(cx);
             mods.hear(cx);
             mods.load(false, cx);
         }
         mods
+    }
+
+    /// Whether Play sorts the load order itself, as the settings have it now.
+    fn follow_play(&mut self, cx: &mut Context<Self>) {
+        let sorts = super::app(cx).settings().switch(Switch::SortBeforePlay);
+        if self.list.read(cx).sorts_itself != sorts {
+            self.edit_list(cx, |list, _| list.sorts_itself = sorts);
+        }
     }
 
     /// What a reading of the mods would void: a change seen on disk waits for it.
@@ -268,6 +281,14 @@ impl Mods {
                 untouched |= Changes::SETTINGS;
             }
             self.settings_read = read;
+            self.follow_play(cx);
+        }
+        if changes.contains(Changes::LAUNCHES) {
+            let app = app.clone();
+            let read = move |_: &_| app.errors_known();
+            self.knowing.run("known errors", cx, read, |mods, known, cx| {
+                mods.edit_list(cx, |list, _| list.errors_known = known)
+            });
         }
         if changes == Changes::FACTS {
             self.facts_quiet.after(FACTS_QUIET, cx, |mods, cx| {
@@ -465,13 +486,14 @@ impl Mods {
             move |_| {
                 let mut order = LoadOrder::read(&app, headings, inactive_by);
                 order.set_active_by(active_by);
-                order
+                (order, app.errors_known())
             },
-            move |mods, mut order, cx| {
+            move |mods, (mut order, known), cx| {
                 let text = mods.filter_text(cx);
                 order.set_filter(&text);
                 let same = mods.edit_list(cx, |list, _| {
                     list.rescanning = false;
+                    list.errors_known = known;
                     let same = match anew {
                         true => list.order.same_mods_in(&order),
                         false => Default::default(),

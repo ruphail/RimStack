@@ -365,6 +365,34 @@ impl Mods {
         }
     }
 
+    /// A sort on show is taken as it stands, as Save takes it.
+    pub fn keep_sort_shown(&mut self, cx: &mut Context<Self>) {
+        if self.list.read(cx).previewing() {
+            self.end_sort(true, cx);
+        }
+    }
+
+    /// The list the game is about to read: sorted, if it `sorts`, and saved where the file has
+    /// another. Nothing while the list is held or its mods' files are not read yet.
+    pub fn sort_and_save(&mut self, sorts: bool, cx: &mut Context<Self>) {
+        let list = self.list.read(cx);
+        if self.demo || list.held() {
+            return;
+        }
+        let app = super::super::app(cx);
+        if sorts && list.files_read {
+            let sorted = self.edit_list(cx, |list, _| list.order.sort_through(&app));
+            if let Some(sorted) = sorted {
+                self.changed(cx);
+                self.done_said(sorted, cx);
+            }
+        }
+        let dirty = app.session().is_dirty();
+        if dirty {
+            self.save(None, cx);
+        }
+    }
+
     pub(super) fn end_sort(&mut self, keep: bool, cx: &mut Context<Self>) {
         let app = super::super::app(cx);
         if !keep {
