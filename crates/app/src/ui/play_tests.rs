@@ -7,7 +7,31 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn opened() -> (tempfile::TempDir, HeadlessAppContext, WindowHandle<Shell>) {
+    opened_with(|_| {})
+}
+
+/// As `opened`, once `prepare` has changed the made-up install or its settings.
+fn opened_with(
+    prepare: impl FnOnce(&crate::App),
+) -> (tempfile::TempDir, HeadlessAppContext, WindowHandle<Shell>) {
+    let (tmp, mut cx, shell) = just_opened(prepare);
+    let started = Instant::now();
+    while active(&mut cx, shell) == 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the made-up mods were not read"
+        );
+        crate::ui::made_up::step(&cx);
+    }
+    (tmp, cx, shell)
+}
+
+/// The window is there, and the mods are not read yet.
+fn just_opened(
+    prepare: impl FnOnce(&crate::App),
+) -> (tempfile::TempDir, HeadlessAppContext, WindowHandle<Shell>) {
     let (tmp, app) = made_up();
+    crate::jobs::waiting_here(|| prepare(&app));
     let text = crate::ui::made_up::text_system();
     let mut cx = HeadlessAppContext::with_asset_source(text, Arc::new(super::assets::Assets));
     let options = Options {
@@ -20,14 +44,6 @@ fn opened() -> (tempfile::TempDir, HeadlessAppContext, WindowHandle<Shell>) {
             cx.new(|cx| Shell::new(&options, window, cx))
         })
         .unwrap();
-    let started = Instant::now();
-    while active(&mut cx, shell) == 0 {
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "the made-up mods were not read"
-        );
-        crate::ui::made_up::step(&cx);
-    }
     (tmp, cx, shell)
 }
 
@@ -204,18 +220,323 @@ fn the_search_bar_fits_in_each_of_its_states() {
     }
 }
 
+/// A quarter of a second goes by in the window, and a moment for the jobs.
+fn passes(cx: &mut HeadlessAppContext) {
+    cx.advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(5));
+}
+
+fn until(
+    cx: &mut HeadlessAppContext,
+    shell: WindowHandle<Shell>,
+    what: &str,
+    done: impl Fn(&Shell, &gpui::App) -> bool,
+) {
+    let started = Instant::now();
+    while !cx.update(|cx| done(shell.read(cx).unwrap(), cx)) {
+        assert!(started.elapsed() < Duration::from_secs(20), "{what}");
+        passes(cx);
+    }
+}
+
+fn press(cx: &mut HeadlessAppContext, shell: WindowHandle<Shell>) {
+    shell
+        .update(cx, |shell, _, cx| shell.press_play(cx))
+        .unwrap();
+}
+
+/// The starts noted, the newest last: in a test no game runs.
+fn starts(cx: &gpui::App) -> Vec<rimstack_core::kept::launches::Launch> {
+    rimstack_core::kept::launches::read(&super::app(cx).launches_file())
+}
+
+/// The game was started with the made-up list before: what is wrong in it is known.
+fn started_once(app: &crate::App) {
+    let _list = crate::workspace::load_order::LoadOrder::read(app, true, None);
+    app.record_launch();
+}
+
+fn steam(app: &crate::App, at_work: bool) {
+    let steam = crate::workspace::fetch::StandIn {
+        at_work,
+        ..Default::default()
+    };
+    *app.steam_stand_in.lock().unwrap() = Some(steam);
+}
+
+/// The seventh of the made-up mods asks to load after the sixth, and comes before it at first.
+fn in_order(list: &[String]) -> bool {
+    let at = |id: &str| list.iter().position(|m| m == id);
+    at("fixture.mod006") < at("fixture.mod007")
+}
+
+/// The box below Play asks, and nothing is waited for.
+fn asks(shell: &Shell) -> bool {
+    shell.before_play && shell.readying.is_none()
+}
+
+fn drawn(
+    cx: &mut HeadlessAppContext,
+    shell: WindowHandle<Shell>,
+) -> Vec<super::widgets::watch::Seen> {
+    super::widgets::watch::start();
+    cx.update_window(shell.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx)
+    })
+    .unwrap();
+    super::widgets::watch::take()
+}
+
+/// Clicks where `text` is drawn.
+fn click(cx: &mut HeadlessAppContext, shell: WindowHandle<Shell>, text: &str) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    let drawn = drawn(cx, shell);
+    let Some(on) = drawn.iter().rfind(|s| s.text == text) else {
+        panic!("{text} is not drawn");
+    };
+    let at = on.bounds.center();
+    cx.update_window(shell.into(), |_, window, cx| {
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Play was started with the load order sorted and saved, and says nothing any more.
+fn played_in_order(cx: &mut HeadlessAppContext, shell: WindowHandle<Shell>) -> Vec<String> {
+    until(cx, shell, "the game was not started", |_, cx| {
+        starts(cx).len() == 2
+    });
+    let app = cx.update(|cx| super::app(cx));
+    let last = cx.update(|cx| starts(cx)).pop().unwrap().ids;
+    assert!(in_order(&last), "the load order was not sorted");
+    assert!(!app.session().is_dirty());
+    assert_eq!(app.session().saved(), last);
+    assert!(in_order(&app.mods_config_list().unwrap()));
+    let shut = cx.update(|cx| {
+        let shell = shell.read(cx).unwrap();
+        !shell.before_play && shell.readying.is_none()
+    });
+    assert!(shut, "Play's box is still open");
+    last
+}
+
 #[test]
 fn play_shows_what_is_in_its_way_before_starting() {
     let (_tmp, mut cx, shell) = opened();
-    shell
-        .update(&mut cx, |shell, _, cx| shell.press_play(cx))
-        .unwrap();
-    let (open, ways) = cx.update(|cx| {
-        let shell = shell.read(cx).unwrap();
-        (shell.before_play, crate::ui::around::read(cx).in_the_way)
+    press(&mut cx, shell);
+    until(&mut cx, shell, "Play's box did not open", |shell, _| {
+        asks(shell)
     });
+    let ways = cx.update(|cx| crate::ui::around::read(cx).in_the_way);
     assert!(!ways.is_empty(), "the made-up load order has an error");
-    assert!(open);
+    assert!(cx.update(|cx| starts(cx)).is_empty());
+}
+
+#[test]
+fn one_press_of_play_sorts_the_load_order_saves_it_and_starts_the_game() {
+    let (_tmp, mut cx, shell) = opened_with(started_once);
+    let app = cx.update(|cx| super::app(cx));
+    assert!(!in_order(app.session().saved()));
+    press(&mut cx, shell);
+    played_in_order(&mut cx, shell);
+}
+
+#[test]
+fn play_pressed_before_the_mods_are_read_waits_for_them() {
+    let (_tmp, mut cx, shell) = just_opened(started_once);
+    assert_eq!(active(&mut cx, shell), 0);
+    press(&mut cx, shell);
+    played_in_order(&mut cx, shell);
+}
+
+#[test]
+fn with_sorting_left_to_the_player_play_says_what_it_would_move() {
+    let (_tmp, mut cx, shell) = opened_with(|app| {
+        started_once(app);
+        app.keep_setting("sortBeforePlay", "off").unwrap();
+    });
+    until(&mut cx, shell, "the moves were not counted", |_, cx| {
+        crate::ui::around::read(cx).sort_pending
+    });
+    press(&mut cx, shell);
+    until(&mut cx, shell, "Play's box did not open", |shell, _| {
+        asks(shell)
+    });
+    assert!(drawn(&mut cx, shell).iter().any(|s| s.text == "Sort first"));
+    let app = cx.update(|cx| super::app(cx));
+    assert!(!in_order(app.session().saved()));
+    assert_eq!(cx.update(|cx| starts(cx)).len(), 1);
+
+    // On again, the same press sorts.
+    app.keep_setting("sortBeforePlay", "on").unwrap();
+    until(&mut cx, shell, "the setting was not followed", |_, cx| {
+        !crate::ui::around::read(cx).sort_pending
+    });
+    shell
+        .update(&mut cx, |shell, _, cx| shell.stop_waiting(cx))
+        .unwrap();
+    press(&mut cx, shell);
+    played_in_order(&mut cx, shell);
+}
+
+/// Play pressed while Steam is at work, and its box open.
+fn waiting_for_steam() -> (tempfile::TempDir, HeadlessAppContext, WindowHandle<Shell>) {
+    let (tmp, mut cx, shell) = opened_with(|app| {
+        started_once(app);
+        steam(app, true);
+    });
+    press(&mut cx, shell);
+    until(&mut cx, shell, "Play's box did not open", |shell, _| {
+        shell.before_play
+    });
+    for _ in 0..40 {
+        passes(&mut cx);
+    }
+    assert_eq!(cx.update(|cx| starts(cx)).len(), 1);
+    (tmp, cx, shell)
+}
+
+#[test]
+fn play_waits_while_steam_is_at_work_and_then_starts_the_game_by_itself() {
+    let (_tmp, mut cx, shell) = waiting_for_steam();
+    let drawn = drawn(&mut cx, shell);
+    for text in ["Waiting", "Steam is downloading for RimWorld…"] {
+        assert!(drawn.iter().any(|s| s.text == text), "{text} is not drawn");
+    }
+    steam(&cx.update(|cx| super::app(cx)), false);
+    played_in_order(&mut cx, shell);
+}
+
+#[test]
+fn play_now_does_not_wait_for_steam_and_still_sorts() {
+    let (_tmp, mut cx, shell) = waiting_for_steam();
+    click(&mut cx, shell, "Play now");
+    played_in_order(&mut cx, shell);
+}
+
+#[test]
+fn play_told_to_stop_waiting_starts_nothing() {
+    let (_tmp, mut cx, shell) = waiting_for_steam();
+    click(&mut cx, shell, "Stop waiting");
+    steam(&cx.update(|cx| super::app(cx)), false);
+    for _ in 0..60 {
+        passes(&mut cx);
+    }
+    assert_eq!(cx.update(|cx| starts(cx)).len(), 1);
+    let app = cx.update(|cx| super::app(cx));
+    assert!(!in_order(app.session().saved()));
+}
+
+#[test]
+fn changes_not_saved_are_asked_about_before_they_are_sorted_saved_and_played() {
+    let (_tmp, mut cx, shell) = opened_with(started_once);
+    let app = cx.update(|cx| super::app(cx));
+    let fewer: Vec<String> = {
+        let session = app.session();
+        let kept = session.saved().iter().filter(|id| *id != "fixture.mod030");
+        kept.cloned().collect()
+    };
+    shell
+        .update(&mut cx, |shell, _, cx| {
+            let mods = shell.sections.mods.clone();
+            mods.update(cx, |mods, cx| mods.use_list(fewer.clone(), cx));
+        })
+        .unwrap();
+    until(&mut cx, shell, "the change was not noticed", |_, cx| {
+        crate::ui::around::read(cx).dirty
+    });
+    press(&mut cx, shell);
+    for _ in 0..20 {
+        passes(&mut cx);
+    }
+    assert!(cx.update(|cx| asks(shell.read(cx).unwrap())));
+    assert_eq!(cx.update(|cx| starts(cx)).len(), 1);
+    click(&mut cx, shell, "Save and play");
+    let last = played_in_order(&mut cx, shell);
+    assert_eq!(last.len(), fewer.len());
+}
+
+#[test]
+fn a_list_the_game_emptied_is_not_played_unasked() {
+    let (_tmp, mut cx, shell) = opened_with(|app| {
+        let file = app.paths().mods_config().unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let active = text.split("</activeMods>").next().unwrap().lines();
+        let ids = active.filter_map(|line| line.trim().strip_prefix("<li>")?.strip_suffix("</li>"));
+        let ids: Vec<String> = ids.map(String::from).collect();
+        rimstack_core::kept::launches::record(&app.launches_file(), &ids, None, 1).unwrap();
+        let left = text.lines().filter(|line| !line.contains("<li>fixture."));
+        let left: Vec<&str> = left.collect();
+        std::fs::write(&file, left.join("\n")).unwrap();
+    });
+    press(&mut cx, shell);
+    until(&mut cx, shell, "Play's box did not open", |shell, _| {
+        asks(shell)
+    });
+    assert!(cx.update(|cx| shell.read(cx).unwrap().emptied.is_some()));
+    assert_eq!(cx.update(|cx| starts(cx)).len(), 1);
+}
+
+#[test]
+fn what_play_waits_for_fits_at_every_text_size() {
+    use super::layout_checks::check_scene;
+    use super::theme::Theme;
+    use super::widgets::watch::{self, Seen};
+    use gpui::{Pixels, Size};
+    let scene = |open: Option<&str>, text_scale: f32, window: &dyn Fn(&Theme) -> Size<Pixels>| {
+        let (_tmp, app) = made_up();
+        let text = crate::ui::made_up::text_system();
+        let mut cx = HeadlessAppContext::with_asset_source(text, Arc::new(super::assets::Assets));
+        let options = Options {
+            demo: true,
+            still: true,
+            text_scale: Some(text_scale),
+            open: open.map(String::from),
+            ..Options::default()
+        };
+        cx.update(|cx| install(Arc::new(app), &options, cx));
+        let shape = cx.update(|cx| window(cx.global::<Theme>()));
+        watch::start();
+        let shell = cx
+            .open_window(shape, |window, cx| {
+                cx.new(|cx| Shell::new(&options, window, cx))
+            })
+            .unwrap();
+        cx.update_window(shell.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        watch::take()
+    };
+    let smallest = |theme: &Theme| size(theme.sized(1000.), theme.sized(560.));
+    check_scene("Play waits", 5, &smallest, |text_scale, window| {
+        // The box is drawn over the page: what is on that is left out.
+        let page = scene(None, text_scale, window);
+        let on_page = |seen: &Seen| {
+            let mut page = page.iter();
+            page.any(|other| other.text == seen.text && other.bounds == seen.bounds)
+        };
+        let seen = scene(Some("waiting"), text_scale, window).into_iter();
+        let seen: Vec<Seen> = seen.filter(|seen| !on_page(seen)).collect();
+        for text in ["Waiting", "Play now", "Stop waiting"] {
+            assert!(seen.iter().any(|s| s.text == text), "{text} is not drawn");
+        }
+        seen
+    });
 }
 
 #[test]
@@ -301,8 +622,6 @@ fn every_step_of_the_first_run_fits_at_every_text_size() {
 
 #[test]
 fn the_list_offered_after_the_game_emptied_its_own_is_taken_when_pressed() {
-    use super::widgets::watch;
-    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
     let (_tmp, mut cx, shell) = opened();
     let ids = vec!["ludeon.rimworld".to_string()];
     assert!(active(&mut cx, shell) > ids.len());
@@ -311,32 +630,6 @@ fn the_list_offered_after_the_game_emptied_its_own_is_taken_when_pressed() {
             shell.heard_game(&super::game::Told::ResetByGame(ids), cx)
         })
         .unwrap();
-    watch::start();
-    cx.update_window(shell.into(), |_, window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx)
-    })
-    .unwrap();
-    let drawn = watch::take();
-    let offer = drawn.iter().rfind(|s| s.text == "Restore last list");
-    let at = offer.expect("the offer is drawn").bounds.center();
-    cx.update_window(shell.into(), |_, window, cx| {
-        let down = MouseDownEvent {
-            button: MouseButton::Left,
-            position: at,
-            click_count: 1,
-            ..Default::default()
-        };
-        window.dispatch_event(PlatformInput::MouseDown(down), cx);
-        let up = MouseUpEvent {
-            button: MouseButton::Left,
-            position: at,
-            click_count: 1,
-            ..Default::default()
-        };
-        window.dispatch_event(PlatformInput::MouseUp(up), cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
+    click(&mut cx, shell, "Restore last list");
     assert_eq!(active(&mut cx, shell), 1);
 }

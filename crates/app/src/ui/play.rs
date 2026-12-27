@@ -25,7 +25,7 @@ const LOOK_WHILE_SAVING: Duration = Duration::from_millis(100);
 
 /// After a wait, how many looks in a row find nothing more to come before the game starts: Steam
 /// brings one mod after the other, and between two it is idle for a moment.
-const QUIET_LOOKS: u32 = 3;
+const QUIET_LOOKS: u32 = 5;
 
 /// How many looks Play waits for Steam where nothing is known to come from it: it may be at
 /// updates RimStack has not heard of, or at mods the load order does not have.
@@ -36,7 +36,9 @@ const STEAM_ALONE: u32 = 180;
 const LONG_IDLE: u32 = 180;
 const LONG_AT_WORK: u32 = 600;
 
-/// After how many looks that found the same still to come an idle Steam is asked again.
+/// After how many looks that found the same still to come an idle Steam is asked for it, and
+/// every how many it is asked again.
+const ASK_IDLE: u32 = 5;
 const ASK_AGAIN: u32 = 60;
 
 /// What a look off the window's thread found.
@@ -62,7 +64,7 @@ pub(crate) struct Readying {
     step: Step,
     /// The player's own unsaved changes are saved as well.
     saves: bool,
-    /// The player saw what is in Play's way and plays all the same.
+    /// The player saw that mods will cause errors, and plays all the same.
     warned: bool,
     looks: u32,
     /// Looks in a row that found the same still to come, and that found nothing.
@@ -157,7 +159,7 @@ impl Shell {
     }
 
     /// Steam is asked for what it has, and Play waits until it is there. `saves` the player's
-    /// own changes as well; `warned` starts the game whatever the box would say.
+    /// own changes as well; `warned` starts the game with mods that will cause errors.
     fn get_ready(&mut self, saves: bool, warned: bool, cx: &mut Context<Self>) {
         self.close_box(cx);
         self.downloads(cx).update(cx, |d, cx| d.hurry(cx));
@@ -169,10 +171,15 @@ impl Shell {
         let looking = cx.spawn(async move |shell, cx| {
             loop {
                 let app = app.clone();
-                let looked = crate::jobs::off_thread("before play", move || Looked {
-                    running: app.game_running(),
-                    steam_at_work: app.steam_at_work(),
-                    emptied: app.list_reset_by_game().filter(|_| !saves),
+                let looked = crate::jobs::off_thread("before play", move || {
+                    // Asked for the list, it would wait until the mods are read.
+                    let read = app.library_if_read().is_some() && !app.reading_mods();
+                    let emptied = (read && !saves).then(|| app.list_reset_by_game());
+                    Looked {
+                        running: app.game_running(),
+                        steam_at_work: app.steam_at_work(),
+                        emptied: emptied.flatten(),
+                    }
                 });
                 let looked = looked.await.unwrap_or_default();
                 let next = shell.update(cx, |shell, cx| shell.look_if_ready(looked, cx));
@@ -257,22 +264,23 @@ impl Shell {
     fn waits(&mut self, readying: &mut Readying, looked: &Looked, cx: &mut Context<Self>) -> bool {
         let downloads = self.downloads(cx);
         let coming = downloads.update(cx, |d, cx| d.coming(cx));
+        let steam = looked.steam_at_work && readying.steam_alone < STEAM_ALONE;
         let mut for_what = coming.said();
         {
             let list = self.sections.mods.read(cx).list.read(cx);
             for_what.extend(list.work_said());
             // While a sort is on show the changes on the disk wait, and Play does not.
             let changed = self.game.read(cx).mods_changed() && !list.previewing();
-            let reads = changed || list.saving() || super::app(cx).reading_mods();
-            if for_what.is_empty() && reads {
+            let reads = changed || !list.is_read() || super::app(cx).reading_mods();
+            if for_what.is_empty() && (reads || list.saving()) {
                 for_what.push(put(&say!("Reading the mod folders…")));
             }
         }
-        if for_what.is_empty() && looked.steam_at_work && readying.steam_alone < STEAM_ALONE {
+        if for_what.is_empty() && steam {
             readying.steam_alone += 1;
             for_what.push(put(&say!("Steam is downloading for RimWorld…")));
         }
-        readying.brought |= coming.brings() || looked.steam_at_work;
+        readying.brought |= coming.brings() || steam;
         if for_what.is_empty() {
             return false;
         }
@@ -296,7 +304,8 @@ impl Shell {
         if readying.looks.is_multiple_of(5) {
             downloads.update(cx, |d, cx| d.look_again(cx));
         }
-        if idle && readying.same > 0 && readying.same.is_multiple_of(ASK_AGAIN) {
+        let asks = readying.same == ASK_IDLE || readying.same.is_multiple_of(ASK_AGAIN);
+        if idle && coming.brings() && readying.same > 0 && asks {
             downloads.update(cx, |d, cx| d.hurry(cx));
         }
         true
@@ -329,7 +338,7 @@ impl Shell {
         let (_, _, unsaved, _) = list.standing();
         if sorts && free && !unsaved {
             mods.update(cx, |mods, cx| mods.sort_and_save(sorts, cx));
-            self.keep_looking(Step::Saves, true, true, cx);
+            self.keep_looking(Step::Saves, true, false, cx);
         } else {
             self.play(cx);
         }
@@ -342,7 +351,8 @@ impl Shell {
 
     fn save_and_play(&mut self, cx: &mut Context<Self>) {
         if !self.hunt.active {
-            return self.get_ready(true, true, cx);
+            let warned = super::around::read(cx).errors;
+            return self.get_ready(true, warned, cx);
         }
         self.close_box(cx);
         let game = self.game.downgrade();

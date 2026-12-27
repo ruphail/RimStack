@@ -436,6 +436,63 @@ fn a_mod_row_keeps_its_key_over_a_rescan_shown_or_not_and_each_copy_has_its_own(
     assert_eq!(keys(&LoadOrder::read(&app, true, None)), before);
 }
 
+/// Ann.Roads as its About.xml has `more`, and Ann.Rails beside it.
+fn roads_and_rails(tmp: &tempfile::TempDir, more: &str) -> Vec<String> {
+    for (folder, id, more) in [("roads", "Ann.Roads", more), ("rails", "Ann.Rails", "")] {
+        let about = tmp.path().join("game/Mods").join(folder).join("About");
+        std::fs::create_dir_all(&about).unwrap();
+        let xml = format!(
+            "<ModMetaData><packageId>{id}</packageId><name>{id}</name>{more}</ModMetaData>"
+        );
+        std::fs::write(about.join("About.xml"), xml).unwrap();
+    }
+    ["ludeon.rimworld", "ann.roads", "ann.rails"]
+        .map(String::from)
+        .to_vec()
+}
+
+#[test]
+fn play_s_sort_is_one_step_and_a_second_one_moves_nothing() {
+    let (tmp, app) = installed();
+    let after = "<loadAfter><li>Ann.Rails</li></loadAfter>";
+    let unsorted = roads_and_rails(&tmp, after);
+    let mut order = LoadOrder::read(&app, true, None);
+    order.use_list(&app, unsorted.clone());
+    let told = order.sort_through(&app).expect("Roads asks to load last");
+    assert_eq!(told.to_string(), "Sorted: 1 mod moved");
+    assert_eq!(
+        app.session().current(),
+        ["ludeon.rimworld", "ann.rails", "ann.roads"]
+    );
+    assert!(!order.previewing());
+    assert!(order.sort_through(&app).is_none(), "in order now");
+    assert!(order.undo(&app));
+    assert_eq!(app.session().current(), unsorted);
+}
+
+#[test]
+fn what_was_wrong_at_the_last_start_is_known_and_what_came_since_is_new() {
+    let (tmp, app) = installed();
+    let against = "<incompatibleWith><li>Ann.Rails</li></incompatibleWith>";
+    let list = roads_and_rails(&tmp, against);
+    let mut order = LoadOrder::read(&app, true, None);
+    order.use_list(&app, list.clone());
+    let wrong = order.errors_and_warnings().0;
+    assert!(wrong > 0, "they do not go together");
+    let new = |order: &LoadOrder| order.new_errors(&app.errors_known());
+    assert_eq!(new(&order), wrong, "never started from here");
+    let start = |ids: &[String], known: Option<Vec<String>>, at: u64| {
+        launches::record(&app.launches_file(), ids, known, at).unwrap()
+    };
+    // An earlier RimStack noted the list alone.
+    start(&list, None, 1);
+    assert_eq!(new(&order), 0);
+    start(&list[..2], Some(app.errors_in(&list[..2])), 2);
+    assert_eq!(new(&order), wrong, "Rails came since");
+    start(&list, Some(app.errors_in(&list)), 3);
+    assert_eq!(new(&order), 0);
+}
+
 #[test]
 fn a_sort_of_a_list_in_order_moves_nothing_and_says_so() {
     let (_tmp, app) = installed();

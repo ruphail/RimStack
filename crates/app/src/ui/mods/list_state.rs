@@ -85,6 +85,11 @@ impl ListState {
         self.files_read
     }
 
+    /// The mods are read, with their files, or could not be: the list then says why.
+    pub fn is_read(&self) -> bool {
+        self.files_read || !self.order.problem.is_empty()
+    }
+
     pub fn to_get(&self) -> Vec<ProblemSaid> {
         self.overview
             .as_ref()

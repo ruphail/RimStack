@@ -512,6 +512,37 @@ fn wait(cx: &mut HeadlessAppContext, what: &str, done: &dyn Fn(&gpui::App) -> bo
     }
 }
 
+#[cfg(target_os = "linux")]
+fn coming(cx: &mut HeadlessAppContext, downloads: &Entity<Downloads>) -> super::coming::Coming {
+    cx.update(|cx| downloads.update(cx, |d, cx| d.coming(cx)))
+}
+
+/// Play waits for the active mods Steam was asked to update, until it goes on without them.
+#[cfg(target_os = "linux")]
+#[test]
+fn play_waits_for_the_updates_asked_for_and_for_no_others() {
+    let first = |_: &Theme| size(crate::ui::WINDOW.0, crate::ui::WINDOW.1);
+    let (_tmp, mut cx, _shell, downloads) = opened(1.0, &first);
+    wait(&mut cx, "the kept updates were not read", &|cx| {
+        downloads.read(cx).updates_restored
+    });
+    assert!(!coming(&mut cx, &downloads).brings(), "none was asked for");
+    let active: Vec<String> = cx.update(|cx| {
+        downloads.update(cx, |d, _| {
+            let all: Vec<String> = d.updates.by_steam().map(|row| row.id.clone()).collect();
+            d.asked_of_steam.extend(all);
+            let active = d.updates.by_steam().filter(|row| row.active);
+            active.map(|row| row.id.clone()).collect()
+        })
+    });
+    assert!(!active.is_empty());
+    let found = coming(&mut cx, &downloads);
+    assert_eq!(found.updates, active);
+    assert_eq!(found.said().len(), 1);
+    cx.update(|cx| downloads.update(cx, |d, cx| d.go_without(cx)));
+    assert!(!coming(&mut cx, &downloads).brings());
+}
+
 /// RimStack closed and opened again: the card starts anew from what is on the disk.
 #[cfg(target_os = "linux")]
 fn started_again(cx: &mut HeadlessAppContext, downloads: &Entity<Downloads>) {
@@ -636,6 +667,25 @@ fn asked_by_now(cx: &mut HeadlessAppContext, downloads: &Entity<Downloads>) -> V
     let app = cx.update(|cx| crate::ui::app(cx));
     let steam = app.steam_stand_in.lock().unwrap();
     steam.as_ref().unwrap().asked.clone()
+}
+
+/// Play waits for a new mod of the pack that Steam has yet to bring, and says why where Steam
+/// refused it.
+#[cfg(target_os = "linux")]
+#[test]
+fn play_waits_for_a_new_mod_of_the_pack_until_it_goes_on_without_it() {
+    for refuses in [false, true] {
+        let (_tmp, mut cx, _shell, downloads) = followed_with_steam(refuses, |kept, _| {
+            kept.fresh.insert(MISSING.to_string());
+            kept.awaited.insert(MISSING.to_string());
+        });
+        assert!(!asked_by_now(&mut cx, &downloads).is_empty());
+        let found = coming(&mut cx, &downloads);
+        assert_eq!(found.new, [MISSING]);
+        assert_eq!(found.problem.is_some(), refuses);
+        cx.update(|cx| downloads.update(cx, |d, cx| d.go_without(cx)));
+        assert!(coming(&mut cx, &downloads).new.is_empty());
+    }
 }
 
 /// An earlier run of RimStack could not ask Steam for a new mod of the pack, and was closed. The
