@@ -126,7 +126,7 @@ impl Downloads {
                 let every = put(&self.report.update_every_said);
                 d.child(Chip::new(every).tone(c.ok).icon("refresh-cw").tip(put(&say!("Update automatically in Settings under Updates"))))
             })
-            .when(self.steam_waits, |d| {
+            .when(self.steam_refused.is_some(), |d| {
                 d.child(
                     Chip::new(put(&say!("Updates will start when Steam opens")))
                         .tone(c.warn)

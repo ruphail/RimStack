@@ -62,6 +62,11 @@ impl Game {
         self.starting
     }
 
+    /// Mods changed on the disk, and are read once Steam has paused.
+    pub fn mods_changed(&self) -> bool {
+        self.watcher.mods_pending()
+    }
+
     pub fn shown(&mut self, visible: bool) {
         self.hidden = !visible;
     }

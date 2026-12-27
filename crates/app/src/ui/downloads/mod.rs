@@ -1,4 +1,5 @@
 mod changed;
+mod coming;
 mod commits;
 mod copies;
 pub mod list;
@@ -19,8 +20,10 @@ use crate::reports::SettingsReport;
 use crate::workspace::changed::{NotesState, Only, SinceLaunch};
 use crate::workspace::download_list::ListShown;
 use crate::workspace::downloads::{Queue, Updates};
+use crate::workspace::fetch::Asker;
 use gpui::{AppContext, Context, Entity};
 use rimstack_core::base::error::Error;
+use rimstack_core::base::sentence::Sentence;
 use rimstack_core::kept::settings::Switch;
 use rimstack_core::mods::library::ModId;
 use rimstack_core::sources::downloads::Replaceable;
@@ -71,10 +74,18 @@ pub struct Downloads {
     report: Rc<SettingsReport>,
     updates: Updates,
     updates_busy: bool,
+    /// The updates kept from the last check were read since RimStack started.
+    updates_restored: bool,
     asked_of_steam: HashSet<String>,
+    /// Workshop ids that have not come and that Play went on without: it does not wait for them
+    /// again.
+    let_go: HashSet<String>,
     /// Seconds since 1970 of the last time RimStack asked Steam for updates by itself.
     steam_asked_at: u64,
-    steam_waits: bool,
+    /// Steam is being asked for updates by RimStack itself, and brings them.
+    steam_asking: bool,
+    /// Why Steam did not take RimStack's own last ask for updates.
+    steam_refused: Option<Sentence>,
     tried: u64,
     looked_up: Result<Queue, Error>,
     queue_busy: bool,
@@ -178,9 +189,12 @@ impl Downloads {
             report: Rc::default(),
             updates: Updates::default(),
             updates_busy: false,
+            updates_restored: false,
             asked_of_steam: HashSet::new(),
+            let_go: HashSet::new(),
             steam_asked_at: 0,
-            steam_waits: false,
+            steam_asking: false,
+            steam_refused: None,
             tried: 0,
             looked_up: Ok(Queue::default()),
             queue_busy: false,
@@ -318,6 +332,7 @@ impl Downloads {
             cx,
             move || app.kept_updates(),
             |downloads, kept, cx| {
+                downloads.updates_restored = true;
                 let Some(mut kept) = kept.filter(|_| !downloads.updates_busy) else {
                     return;
                 };
@@ -332,6 +347,9 @@ impl Downloads {
     fn show_updates(&mut self, updates: Updates, cx: &mut Context<Self>) {
         let behind: HashSet<&String> = updates.items.iter().map(|row| &row.id).collect();
         self.asked_of_steam.retain(|id| behind.contains(id));
+        let missing = self.pack_missing();
+        self.let_go
+            .retain(|id| behind.contains(id) || missing.contains(id));
         let active = updates.items.iter().filter(|row| row.active).count();
         self.updates = updates;
         super::counts::change(cx, |counts| counts.behind = active);
@@ -358,7 +376,7 @@ impl Downloads {
                     Ok(updates) => {
                         downloads.show_updates(updates, cx);
                         if downloads.by_itself(cx) {
-                            downloads.apply(cx);
+                            downloads.apply(Asker::RimStack, cx);
                         }
                     }
                     Err(problem) => {

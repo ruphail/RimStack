@@ -12,6 +12,8 @@ pub struct Around {
     pub in_the_way: Vec<String>,
     pub errors: bool,
     pub sort_pending: bool,
+    /// Play sorts the load order itself.
+    pub sorts_itself: bool,
     pub dirty: bool,
     pub unsaved: Option<String>,
     /// The kept list the load order came from, empty when none: read at the start, then told
@@ -65,10 +67,12 @@ pub fn from_list(list: &Entity<ListState>, cx: &mut Cx) {
     let (errors, sort_pending, dirty, unsaved) = list.standing();
     let in_the_way = list.in_the_way_said(errors, sort_pending, dirty);
     let work = list.work_said();
+    let sorts_itself = list.sorts_itself();
     change(cx, |around| {
         around.in_the_way = in_the_way;
         around.errors = errors;
         around.sort_pending = sort_pending;
+        around.sorts_itself = sorts_itself;
         around.dirty = dirty;
         around.unsaved = unsaved;
         around.mods_work = work;

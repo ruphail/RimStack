@@ -35,7 +35,12 @@ pub struct Shell {
     pub(crate) closing_commands: Option<Entity<super::commands::Commands>>,
     pub(crate) keys_open: bool,
     pub(crate) keys_focus: gpui::FocusHandle,
+    /// The box below Play is open.
     pub(crate) before_play: bool,
+    /// Play was pressed and waits for what is to come before the game starts.
+    pub(crate) readying: Option<super::play::Readying>,
+    /// The list of the last start, while the box says that the game emptied the saved one.
+    pub(crate) emptied: Option<Vec<String>>,
     /// The status bar's note, drawn again alone as the hint changes.
     pub(crate) note: Entity<super::status_note::StatusNote>,
     prompt: Entity<super::prompt::Prompt>,
@@ -103,6 +108,8 @@ impl Shell {
             },
             hunt_busy: false,
             before_play: false,
+            readying: None,
+            emptied: None,
             note: cx.new(|_| super::status_note::StatusNote { demo }),
             prompt: super::prompt::install(cx),
             menu: super::menu::install(cx),
@@ -316,6 +323,7 @@ impl Render for Shell {
         let around = super::around::around(cx).read(cx);
         let in_the_way = (around.in_the_way.len(), around.errors);
         let (list_name, dirty) = (around.list_name.clone(), around.dirty);
+        let sorts = around.sorts_itself;
         let theme = cx.global::<Theme>();
         let (win, ink, family, body) = (
             theme.colours.win,
@@ -417,6 +425,8 @@ impl Render for Shell {
                         counts.behind + counts.pack
                     },
                     running: self.game.read(cx).running(),
+                    waits: self.readying.as_ref().is_some_and(|r| r.shown()),
+                    sorts,
                     lists_view: self.lists.clone(),
                     keys: self.bar_keys.clone(),
                 },

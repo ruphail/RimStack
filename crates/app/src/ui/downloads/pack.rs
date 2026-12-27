@@ -52,6 +52,18 @@ const UNSUBSCRIBE_AGAIN: u64 = 10 * 60;
 /// Seconds until it is seen again whether Steam is done with what it was at.
 const STEAM_BUSY: u64 = 60;
 
+/// What is on its way for the pack.
+pub(super) struct PackComing {
+    /// The pack, or what came of it, is being looked at.
+    pub looking: bool,
+    /// Steam is being asked to bring its mods, or to drop some.
+    pub asking: bool,
+    /// Its new mods, by their Workshop id.
+    pub new: Vec<String>,
+    /// Why they do not come, where that is known.
+    pub problem: Option<Sentence>,
+}
+
 pub(super) struct PackCard {
     busy: bool,
     /// A look asked for while one ran: taken once that one is done.
@@ -557,13 +569,23 @@ impl Downloads {
     /// Steam is asked for the mods chosen from the pack that have not come: once RimStack has
     /// started, and again for as long as some are missing. It is let finish what it is at.
     pub(super) fn ask_for_missing(&mut self, cx: &mut Context<Self>) {
+        self.ask_missing(Asker::RimStack, cx);
+    }
+
+    /// Play waits for them: Steam is asked now, not at its next turn.
+    pub(super) fn hurry_pack(&mut self, cx: &mut Context<Self>) {
+        self.pack.subscribe_again_at = 0;
+        self.ask_missing(Asker::Player, cx);
+    }
+
+    fn ask_missing(&mut self, asker: Asker, cx: &mut Context<Self>) {
         let holds = |look: &Look| look.game_running || look.short;
         let held = !matches!(&self.pack.look, Some(Ok(look)) if !holds(look));
         let early = crate::workspace::now_secs() < self.pack.subscribe_again_at;
         if held || early || !self.list.action.subscribe {
             return;
         }
-        self.subscribe_from_pack(Asker::RimStack, true, cx);
+        self.subscribe_from_pack(asker, true, cx);
     }
 
     /// The pack's mods chosen that are not installed are subscribed to in Steam, in one visit
@@ -938,6 +960,38 @@ impl Downloads {
         let shown = rows.iter().take(shown);
         body.extend(shown.map(|(at, p)| self.pack_row(theme, *at, p, cx)));
         body
+    }
+
+    pub(super) fn pack_missing(&self) -> Vec<String> {
+        self.pack.missing()
+    }
+
+    /// What Play waits for of the pack.
+    pub(super) fn pack_coming(&self) -> PackComing {
+        let pack = &self.pack;
+        let look = match &pack.look {
+            Some(Ok(look)) if !look.short && pack.problem.is_none() => Some(look),
+            _ => None,
+        };
+        let gone = |id: &String| {
+            let mut proposals = look.iter().flat_map(|look| &look.proposals);
+            proposals.any(|p| p.workshop_id == *id && p.gone)
+        };
+        let comes = look.is_some() && self.list.action.subscribe;
+        let new = pack.missing().into_iter();
+        let new: Vec<String> = new.filter(|id| comes && !gone(id)).collect();
+        let stuck = pack.stuck.clone().map(|why| {
+            say!(
+                "Steam's last download came to nothing: {}. RimStack asks it again.",
+                why
+            )
+        });
+        PackComing {
+            looking: pack.busy || pack.linking,
+            asking: pack.subscribing || pack.unsubscribing,
+            problem: pack.refused.clone().or(stuck).filter(|_| !pack.subscribing),
+            new,
+        }
     }
 
     /// What the card says of the mods that wait for Steam: that they come by themselves, or why

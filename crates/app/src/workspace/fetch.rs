@@ -108,6 +108,7 @@ pub enum Asker {
 #[derive(Default)]
 pub(crate) struct StandIn {
     pub refuses: bool,
+    pub at_work: bool,
     pub asked: Vec<String>,
 }
 
@@ -125,6 +126,10 @@ impl App {
     /// something now it would stop that for a while: what can wait, waits.
     pub fn steam_at_work(&self) -> bool {
         use rimstack_core::{rimworld::steam_log, sources::maintenance};
+        #[cfg(test)]
+        if let Some(steam) = &*self.steam_stand_in.held() {
+            return steam.at_work;
+        }
         steam_log::downloads(&self.home).at_work && maintenance::steam_running()
     }
 
@@ -159,21 +164,22 @@ impl App {
         }
     }
 
-    /// RimStack asks Steam by itself to update `ids`. Steam looks for updates as it opens, and
-    /// every so often while it runs: found at work, or closed and opened now, it is left to
-    /// that. Whether Steam is there for them.
-    pub fn update_by_itself(&self, ids: &[String]) -> bool {
+    /// Steam is asked to update `ids`, by RimStack itself or as the player waits to play. Steam
+    /// looks for updates as it opens, and every so often while it runs: found at work, or closed
+    /// and opened now, it is left to that. An error where Steam is not there for them.
+    pub fn update_by_itself(&self, ids: &[String], asker: Asker) -> Result<()> {
         let running = rimstack_core::sources::maintenance::steam_running();
-        let opens = || !running && !self.have_steam_open(Asker::RimStack).is_zero();
+        let opens = || !running && !self.have_steam_open(asker).is_zero();
         if self.steam_at_work() || opens() {
             rimstack_core::note!(
                 "Steam is at its own updates: not asked for {}",
                 ids.join(",")
             );
-            return true;
+            return Ok(());
         }
-        let asked = self.ask_steam(SteamAsk::Download, ids, Asker::RimStack);
-        asked.note.is_ok()
+        self.ask_steam(SteamAsk::Download, ids, asker)
+            .note
+            .map(drop)
     }
 
     /// Through the program started again: Steam shows the game as running

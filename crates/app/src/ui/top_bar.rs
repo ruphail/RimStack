@@ -73,6 +73,10 @@ pub struct TopState {
     pub dirty: bool,
     pub waiting: usize,
     pub running: bool,
+    /// Play was pressed and waits for what is to come.
+    pub waits: bool,
+    /// Play sorts the load order itself.
+    pub sorts: bool,
     pub lists_view: gpui::Entity<super::lists::Lists>,
     pub keys: [gpui::FocusHandle; 2],
 }
@@ -86,6 +90,8 @@ pub fn top_bar(state: TopState, window: &Window, cx: &mut Context<Shell>) -> imp
         dirty,
         waiting,
         running,
+        waits,
+        sorts,
         lists_view,
         keys,
     } = state;
@@ -124,18 +130,22 @@ pub fn top_bar(state: TopState, window: &Window, cx: &mut Context<Shell>) -> imp
         true => put(&say!("Lists")),
         false => put(&say!("List: {}", list_name)),
     };
-    let play = match running {
-        true => put(&say!("Running")),
-        false => put(&say!("Play")),
+    let play = match (running, waits) {
+        (true, _) => put(&say!("Running")),
+        (false, true) => put(&say!("Waiting")),
+        (false, false) => put(&say!("Play")),
     };
-    let play_tip = match (running, in_the_way.0) {
-        (true, _) => put(&say!(
+    let play_tip = match (running, waits || in_the_way.0 > 0, sorts) {
+        (true, _, _) => put(&say!(
             "RimWorld is running. It loads the mod list only at startup."
         )),
-        (false, 0) => put(&say!(
-            "Backs up the latest save, then starts RimWorld through Steam."
+        (false, true, _) => String::new(),
+        (false, false, true) => put(&say!(
+            "Waits for the mods Steam is bringing, sorts the load order and saves it, backs up the latest save, then starts RimWorld."
         )),
-        (false, _) => String::new(),
+        (false, false, false) => put(&say!(
+            "Waits for the mods Steam is bringing, backs up the latest save, then starts RimWorld."
+        )),
     };
     let left_end = theme::GAP_LARGE
         + theme.sized(20.)
@@ -475,7 +485,7 @@ pub fn top_bar(state: TopState, window: &Window, cx: &mut Context<Shell>) -> imp
                         .relative()
                         .child(
                             Btn::new("play", play)
-                                .icon("play")
+                                .icon(if waits { "clock" } else { "play" })
                                 .primary()
                                 .large()
                                 .enabled(!running)

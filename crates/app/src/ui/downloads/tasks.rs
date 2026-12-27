@@ -119,7 +119,9 @@ impl Downloads {
         self.ask_steam(SteamAsk::Download, ids, cx);
     }
 
-    pub(super) fn apply(&mut self, cx: &mut Context<Self>) {
+    /// What is behind is updated, each from where it came. By RimStack itself, or as the player
+    /// waits to play: then Steam is opened wherever it is closed.
+    pub(super) fn apply(&mut self, asker: Asker, cx: &mut Context<Self>) {
         // What is still behind then is asked for again.
         let due = now_secs().saturating_sub(self.steam_asked_at) >= ASK_FOR_UPDATES_EVERY;
         let behind = self.updates.by_steam().filter(|_| due);
@@ -142,6 +144,8 @@ impl Downloads {
         if ids.is_empty() && checkouts.is_empty() && copies.is_empty() {
             return;
         }
+        let asks = !ids.is_empty();
+        self.steam_asking |= asks;
         let app = crate::ui::app(cx);
         crate::jobs::run(
             "updates applied",
@@ -151,20 +155,21 @@ impl Downloads {
                 // Nothing is fetched while the game runs: it would slow the game down, and the
                 // next check after it closes asks again.
                 if running {
+                    downloads.steam_asking &= !asks;
                     return;
                 }
                 for id in checkouts {
                     downloads.update_from_git(id, cx);
                 }
                 downloads.update_copies(copies, cx);
-                downloads.ask_for_updates(ids, cx);
+                downloads.ask_for_updates(ids, asker, cx);
             },
         );
     }
 
-    /// RimStack asks Steam by itself for the mods that are behind, in a job of its own: it may
-    /// last minutes, and nothing else has to wait for it.
-    fn ask_for_updates(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+    /// RimStack asks Steam for the mods that are behind, in a job of its own: it may last
+    /// minutes, and nothing else has to wait for it.
+    fn ask_for_updates(&mut self, ids: Vec<String>, asker: Asker, cx: &mut Context<Self>) {
         if ids.is_empty() {
             return;
         }
@@ -173,14 +178,16 @@ impl Downloads {
         crate::jobs::run(
             "updates asked of Steam",
             cx,
-            move || (app.update_by_itself(&ids), ids),
+            move || (app.update_by_itself(&ids, asker), ids),
             |downloads, (took, ids), cx| {
-                downloads.steam_waits = !took;
-                match took {
-                    true => downloads.asked_of_steam.extend(ids),
+                downloads.steam_asking = false;
+                if took.is_ok() {
+                    downloads.asked_of_steam.extend(ids);
+                } else {
                     // The next check asks again.
-                    false => downloads.steam_asked_at = 0,
+                    downloads.steam_asked_at = 0;
                 }
+                downloads.steam_refused = took.err().map(|why| why.sentence().clone());
                 cx.notify();
             },
         );

@@ -29,7 +29,7 @@ impl Shell {
         if self.demo || self.hunt.active || self.hunt_busy {
             return;
         }
-        self.before_play = false;
+        self.stop_waiting(cx);
         self.go(crate::ui::section::Section::Mods, cx);
         let app = super::app(cx);
         self.hunt_busy = true;
