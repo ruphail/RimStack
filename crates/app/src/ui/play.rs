@@ -8,7 +8,7 @@ use super::notices;
 use super::section::Section;
 use super::shell::Shell;
 use super::theme::{self, Theme};
-use super::widgets::{TextSized, label};
+use super::widgets::{TextSized, label, watched};
 use crate::words::put;
 use gpui::{
     AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Stateful,
@@ -442,9 +442,7 @@ impl Shell {
             .child(
                 Btn::new("play-now", put(&say!("Play now")))
                     .fill()
-                    .tip(put(&say!(
-                        "Starts RimWorld without what has not come yet."
-                    )))
+                    .tip(put(&say!("Starts RimWorld without what has not come yet.")))
                     .on_click(cx.listener(|shell, _, _, cx| shell.play_now(cx))),
             )
             .child(
@@ -582,12 +580,14 @@ fn way(theme: &Theme, dot: Hsla, said: &str) -> Div {
                 .h(theme.line(theme.body()))
                 .child(div().size(theme.dot()).rounded_full().bg(dot)),
         )
-        .child(
+        .child(watched(
             div()
                 .flex_1()
                 .min_w_0()
                 .sized_text(theme, theme.body())
-                .text_color(theme.colours.ink2)
-                .child(said.to_string()),
-        )
+                .text_color(theme.colours.ink2),
+            said.to_string().into(),
+            said.to_string(),
+            true,
+        ))
 }

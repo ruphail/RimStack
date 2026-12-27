@@ -142,8 +142,7 @@ impl LoadOrder {
         let mut order: Vec<usize> = (0..mods.len()).collect();
         let mut rounds = 0;
         loop {
-            let (filed, sorted) =
-                rules::sorted_by_category(app, &mut self.detected, library, mods);
+            let (filed, sorted) = rules::sorted_by_category(app, &mut self.detected, library, mods);
             rounds += 1;
             mods = sorted.order.iter().map(|&i| filed[i].clone()).collect();
             order = sorted.order.iter().map(|&i| order[i]).collect();

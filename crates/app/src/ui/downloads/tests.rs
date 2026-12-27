@@ -165,7 +165,7 @@ fn opened_with(
     Entity<Downloads>,
 ) {
     let (tmp, app) = made_up();
-    prepare(tmp.path(), &app);
+    crate::jobs::waiting_here(|| prepare(tmp.path(), &app));
     let text = crate::ui::made_up::text_system();
     let mut cx = HeadlessAppContext::with_asset_source(text, Arc::new(crate::ui::assets::Assets));
     let options = Options {
