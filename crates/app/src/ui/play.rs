@@ -14,6 +14,7 @@ use gpui::{
     AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Stateful,
     Styled, Task, div, prelude::FluentBuilder,
 };
+use rimstack_core::base::sentence::Sentence;
 use rimstack_core::{say, say_n};
 use std::time::Duration;
 
@@ -95,11 +96,19 @@ impl Readying {
         self.looks > 1
     }
 
-    /// As a picture shows it.
-    pub(crate) fn made_up(for_what: Vec<String>, why: Vec<String>) -> Self {
+    /// For a picture: twelve updates and two mods to come, and Steam slow with them.
+    pub(crate) fn made_up() -> Self {
+        let coming = super::downloads::coming::Coming {
+            looking: false,
+            asking: false,
+            updates: vec![String::new(); 12],
+            new: vec![String::new(); 2],
+            task: None,
+            problem: None,
+        };
         Self {
-            for_what,
-            why,
+            for_what: coming.said(),
+            why: vec![put(&slow(3))],
             looks: 2,
             ..Self::new(Step::Waits, false, false, Task::ready(()))
         }
@@ -157,15 +166,13 @@ impl Shell {
 
     fn keep_looking(&mut self, step: Step, saves: bool, warned: bool, cx: &mut Context<Self>) {
         let app = super::app(cx);
-        let mut asks_for_list = step == Step::Waits && !saves;
         let looking = cx.spawn(async move |shell, cx| {
             loop {
                 let app = app.clone();
-                let asks = std::mem::take(&mut asks_for_list);
                 let looked = crate::jobs::off_thread("before play", move || Looked {
                     running: app.game_running(),
                     steam_at_work: app.steam_at_work(),
-                    emptied: asks.then(|| app.list_reset_by_game()).flatten(),
+                    emptied: app.list_reset_by_game().filter(|_| !saves),
                 });
                 let looked = looked.await.unwrap_or_default();
                 let next = shell.update(cx, |shell, cx| shell.look_if_ready(looked, cx));
@@ -279,12 +286,7 @@ impl Shell {
         let mut why: Vec<String> = coming.problem.iter().map(put).collect();
         let long = if idle { LONG_IDLE } else { LONG_AT_WORK };
         if coming.brings() && readying.same >= long {
-            let minutes = (readying.same / 60) as usize;
-            why.push(put(&say_n!(
-                minutes,
-                "Steam has brought nothing for {} minute",
-                "Steam has brought nothing for {} minutes"
-            )));
+            why.push(put(&slow((readying.same / 60) as usize)));
         }
         let stuck = readying.why.is_empty() && !why.is_empty();
         readying.why = why;
@@ -519,7 +521,15 @@ impl Shell {
     }
 }
 
-fn cleared_said(mods: usize) -> rimstack_core::base::sentence::Sentence {
+fn slow(minutes: usize) -> Sentence {
+    say_n!(
+        minutes,
+        "Steam has brought nothing for {} minute",
+        "Steam has brought nothing for {} minutes"
+    )
+}
+
+fn cleared_said(mods: usize) -> Sentence {
     say_n!(
         mods,
         "RimWorld cleared the mod list. The last launch from RimStack used {} mod.",

@@ -21,6 +21,7 @@ icons![
     "chevron-right",
     "chevron-up",
     "circle-alert",
+    "clock",
     "cloud",
     "copy",
     "corner-down-right",

@@ -1,5 +1,5 @@
 mod changed;
-mod coming;
+pub(super) mod coming;
 mod commits;
 mod copies;
 pub mod list;

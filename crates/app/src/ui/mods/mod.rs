@@ -285,10 +285,12 @@ impl Mods {
         }
         if changes.contains(Changes::LAUNCHES) {
             let app = app.clone();
-            let read = move |_: &_| app.errors_known();
-            self.knowing.run("known errors", cx, read, |mods, known, cx| {
-                mods.edit_list(cx, |list, _| list.errors_known = known)
-            });
+            self.knowing.run(
+                "known errors",
+                cx,
+                move |_| app.errors_known(),
+                |mods, known, cx| mods.edit_list(cx, |list, _| list.errors_known = known),
+            );
         }
         if changes == Changes::FACTS {
             self.facts_quiet.after(FACTS_QUIET, cx, |mods, cx| {

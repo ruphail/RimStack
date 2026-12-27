@@ -158,6 +158,10 @@ fn show_notices(cx: &mut Context<Shell>) {
 fn open(shell: &mut Shell, open: Option<&str>, window: &mut Window, cx: &mut Context<Shell>) {
     match open {
         Some("play") => shell.before_play = true,
+        Some("waiting") => {
+            shell.before_play = true;
+            shell.readying = Some(super::play::Readying::made_up());
+        }
         Some("problems") => shell
             .sections
             .mods

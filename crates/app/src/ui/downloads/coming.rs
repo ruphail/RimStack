@@ -2,10 +2,10 @@
 
 use super::Downloads;
 use crate::words::put;
-use crate::workspace::downloads::Behind;
 use crate::workspace::fetch::Asker;
 use gpui::Context;
 use rimstack_core::base::sentence::Sentence;
+use rimstack_core::sources::downloads::Behind;
 use rimstack_core::{say, say_n};
 
 pub(crate) struct Coming {

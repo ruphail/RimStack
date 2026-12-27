@@ -119,6 +119,14 @@ impl Settings {
                 })
                 .held(div().flex_1().min_w_0().child(launch.render(theme, window, cx))),
         ));
+        let sorts = report.sort_before_play;
+        rows.push(Row::Line(
+            Line::new(Part::Game, "sort-before-play", put(&say!("Sort before playing")))
+                .tip(put(&say!("Play sorts the load order and saves it before it starts RimWorld. With this off, Play tells you when sorting would move mods, and leaves it to you.")))
+                .changed(!sorts, |s, _, cx| s.keep("sortBeforePlay", "", cx))
+                .held(Toggle::new("sort-before-play-toggle", sorts, put(&say!("Sort before playing"))).on_flip(act(cx, |s, on: bool, _, cx| s.keep("sortBeforePlay", if on { "on" } else { "off" }, cx))))
+                .filled(),
+        ));
 
         rows.push(Row::Group(Part::Game, put(&say!("Load order"))));
         let file = report.mods_config.clone();
