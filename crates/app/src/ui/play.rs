@@ -247,7 +247,7 @@ impl Shell {
                     // Asked for the list, it would wait until the mods are read.
                     let mods = app.library_if_read().filter(|_| !app.reading_mods());
                     let read = mods.is_some_and(|mods| mods.is_ok());
-                    let emptied = (read && !saves).then(|| app.list_reset_by_game());
+                    let emptied = read.then(|| app.list_reset_by_game());
                     Looked {
                         running: app.game_running(),
                         steam_at_work: app.steam_at_work(),
@@ -324,29 +324,29 @@ impl Shell {
             return Some(LOOK_EVERY);
         }
         let (_, _, unsaved, _) = list.read(cx).standing();
-        // Of a damaged ModsConfig.xml the list tells once it is read again, and the save where
-        // one is due.
-        let damaged = looked.damaged && !(unsaved && readying.saves);
-        if std::mem::take(&mut readying.brought) || damaged {
-            // What came last is read as well.
+        // A save that is due says by itself what became of the file since.
+        let saves = unsaved && readying.saves;
+        if std::mem::take(&mut readying.brought) || (looked.damaged && !saves) {
+            // What came last is read as well. Of a damaged file the list tells then.
             readying.quiet = 0;
             super::app(cx).rescan_soon();
             return Some(LOOK_EVERY);
         }
         let seen = &readying.seen;
-        let emptied = looked.emptied.is_some() && !seen.emptied;
+        let emptied = looked.emptied.is_some() && !seen.emptied && !saves;
         let lost = emptied || (list.read(cx).unreadable() && !seen.unreadable);
         if readying.as_saved && !looked.outside && !lost {
             self.play(cx);
             return None;
         }
-        if looked.outside && !readying.saves {
+        if looked.outside && !saves {
             // From here on the file's list is the saved one, and the one shown here a change of
             // it: the next look asks. Where none is shown the file's is taken.
             let none = list.read(cx).count(Side::Active) == 0;
             mods.update(cx, |mods, cx| mods.keep_file(none, cx));
             readying.outside = true;
             readying.as_saved = false;
+            readying.saves = false;
             readying.quiet = QUIET_LOOKS;
             return Some(LOOK_EVERY);
         }
@@ -488,9 +488,10 @@ impl Shell {
     /// The list in ModsConfig.xml, the saved one by now, in place of the one shown here: sorted
     /// and played as any other.
     fn play_file(&mut self, cx: &mut Context<Self>) {
+        let seen = self.seen(cx);
         let mods = self.sections.mods.clone();
         mods.update(cx, |mods, cx| mods.discard_changes(cx));
-        self.get_ready(false, Seen::default(), cx);
+        self.get_ready(false, seen, cx);
     }
 
     /// Goes on with what the box says; what came up since is waited for and asked about all the
@@ -623,12 +624,13 @@ impl Shell {
         let (errors, sort_pending, dirty) = (around.errors, around.sort_pending, around.dirty);
         let emptied = self.emptied.clone();
         let cleared = emptied.as_ref().map(|ids| put(&cleared_said(ids.len())));
-        let offers_file = self.written_outside && dirty && emptied.is_none();
+        let demo = self.demo;
+        let by_hand = demo || self.hunt.active;
+        // A round of the search is played with its own list.
+        let offers_file = self.written_outside && dirty && emptied.is_none() && !by_hand;
         let changed = offers_file.then(|| crate::words::said_of(&modsconfig::changed_outside()));
         let asked = cleared.into_iter().chain(changed);
         let ways: Vec<String> = asked.chain(around.in_the_way).collect();
-        let demo = self.demo;
-        let by_hand = demo || self.hunt.active;
         popup(&theme, put(&say!("Before you play")))
             .children(ways.iter().map(|said| way(&theme, c.warn, said)))
             .when_some(emptied, |d, ids| {

@@ -555,7 +555,7 @@ fn play_waits_for_the_updates_asked_for_and_for_no_others() {
     cx.update(|cx| downloads.update(cx, |d, cx| d.go_without(cx)));
     assert!(!coming(&mut cx, &downloads).brings());
     let app = cx.update(|cx| crate::ui::app(cx));
-    let let_go: std::collections::HashSet<String> = active.into_iter().collect();
+    let mut let_go: std::collections::HashSet<String> = active.into_iter().collect();
     assert_eq!(app.played_without(), let_go, "forgotten at the next start");
 
     // Steam asked for mods Play does not wait for keeps only a game it is to start itself.
@@ -568,16 +568,24 @@ fn play_waits_for_the_updates_asked_for_and_for_no_others() {
     }
 
     // Brought since, they are waited for again at their next update, with no pack to ask about.
+    let none_due = || crate::workspace::downloads::Updates {
+        checked: Some(1),
+        ..Default::default()
+    };
+    cx.update(|cx| downloads.update(cx, |d, cx| d.show_updates(none_due(), cx)));
+    assert!(app.played_without().is_empty());
+
+    // So are those brought while RimStack was closed. A mod that is not here may still be missing
+    // from the pack.
+    let absent = "3999999999".to_string();
+    let_go.insert(absent.clone());
     cx.update(|cx| {
         downloads.update(cx, |d, cx| {
-            let none_due = crate::workspace::downloads::Updates {
-                checked: d.updates.checked,
-                ..Default::default()
-            };
-            d.show_updates(none_due, cx);
+            d.let_go = let_go;
+            d.show_updates(none_due(), cx);
         })
     });
-    assert!(app.played_without().is_empty());
+    assert_eq!(app.played_without(), [absent].into_iter().collect());
 }
 
 /// Where the last check for updates reached nobody Play waits for none, and Steam is not asked

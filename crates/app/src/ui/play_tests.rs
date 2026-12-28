@@ -325,6 +325,14 @@ fn shut(cx: &mut HeadlessAppContext, shell: WindowHandle<Shell>) -> bool {
     })
 }
 
+/// The box below Play says that the file was changed outside RimStack, and offers its list.
+fn offers_file(cx: &mut HeadlessAppContext, shell: WindowHandle<Shell>) -> bool {
+    let said = rimstack_core::rimworld::modsconfig::changed_outside();
+    let said = crate::words::said_of(&said);
+    let drawn = drawn(cx, shell);
+    drawn.iter().any(|s| s.text == said.as_str())
+}
+
 /// The load order without one of its mods, not saved yet.
 fn taken_out(cx: &mut HeadlessAppContext, shell: WindowHandle<Shell>, id: &str) -> Vec<String> {
     let app = cx.update(|cx| super::app(cx));
@@ -648,24 +656,20 @@ fn a_saved_list_changed_outside_is_told_of_before_it_is_played_as_it_is() {
     let app = cx.update(|cx| super::app(cx));
     let fewer = taken_out(&mut cx, shell, "fixture.mod030");
     written_outside(&app, "<li>fixture.mod031<");
-    let offered = |cx: &mut HeadlessAppContext| {
-        let drawn = drawn(cx, shell);
-        drawn.iter().any(|s| s.text == "Use file version")
-    };
     press(&mut cx, shell);
-    assert!(!offered(&mut cx), "nobody has looked at the file yet");
+    assert!(!offers_file(&mut cx, shell), "nobody has looked at it yet");
     click(&mut cx, shell, "Play with the saved list");
     until(&mut cx, shell, "Play's box did not open", |shell, _| {
         asks(shell)
     });
-    assert!(offered(&mut cx));
+    assert!(offers_file(&mut cx, shell));
     assert_eq!(cx.update(|cx| starts(cx)).len(), 1);
 
     // Closed and opened again, it still says so.
     press(&mut cx, shell);
     assert!(shut(&mut cx, shell));
     press(&mut cx, shell);
-    assert!(offered(&mut cx));
+    assert!(offers_file(&mut cx, shell));
     click(&mut cx, shell, "Play with the saved list");
     until(&mut cx, shell, "the game was not started", |_, cx| {
         starts(cx).len() == 2
@@ -674,6 +678,72 @@ fn a_saved_list_changed_outside_is_told_of_before_it_is_played_as_it_is() {
     assert_eq!(app.mods_config_list().unwrap(), last);
     assert!(!last.iter().any(|id| id == "fixture.mod031"));
     assert_eq!(app.session().current(), fewer, "the change is still there");
+}
+
+#[test]
+fn a_change_taken_back_while_play_waits_leaves_the_file_to_be_asked_about() {
+    let (_tmp, mut cx, shell) = opened_with(|app| {
+        started_once(app);
+        steam(app, true);
+    });
+    let app = cx.update(|cx| super::app(cx));
+    taken_out(&mut cx, shell, "fixture.mod030");
+    press(&mut cx, shell);
+    click(&mut cx, shell, "Save and play");
+    for _ in 0..8 {
+        passes(&mut cx);
+    }
+    written_outside(&app, "<li>fixture.mod031<");
+    shell
+        .update(&mut cx, |shell, _, cx| {
+            let mods = shell.sections.mods.clone();
+            mods.update(cx, |mods, cx| mods.undo(cx));
+        })
+        .unwrap();
+    assert!(!app.session().is_dirty(), "the change was not taken back");
+    steam(&app, false);
+    until(&mut cx, shell, "Play's box did not open", |shell, _| {
+        asks(shell)
+    });
+    assert!(offers_file(&mut cx, shell));
+    assert_eq!(cx.update(|cx| starts(cx)).len(), 1);
+}
+
+#[test]
+fn use_file_version_does_not_ask_again_about_the_errors_its_box_told_of() {
+    let (_tmp, mut cx, shell) = opened();
+    let app = cx.update(|cx| super::app(cx));
+    written_outside(&app, "<li>fixture.mod030<");
+    press(&mut cx, shell);
+    until(&mut cx, shell, "Play's box did not open", |shell, _| {
+        asks(shell)
+    });
+    assert!(cx.update(|cx| crate::ui::around::read(cx).errors));
+    click(&mut cx, shell, "Use file version");
+    until(&mut cx, shell, "the game was not started", |_, cx| {
+        starts(cx).len() == 1
+    });
+    let last = cx.update(|cx| starts(cx)).pop().unwrap().ids;
+    assert!(!last.iter().any(|id| id == "fixture.mod030"));
+}
+
+#[test]
+fn a_round_of_the_search_is_not_traded_for_a_list_changed_outside() {
+    let (_tmp, mut cx, shell) = opened_with(started_once);
+    let app = cx.update(|cx| super::app(cx));
+    written_outside(&app, "<li>fixture.mod030<");
+    press(&mut cx, shell);
+    until(&mut cx, shell, "Play's box did not open", |shell, _| {
+        asks(shell)
+    });
+    assert!(offers_file(&mut cx, shell));
+    click(&mut cx, shell, "Find the broken mod");
+    until(&mut cx, shell, "the search did not begin", |shell, cx| {
+        shell.hunt.asking && crate::ui::around::read(cx).dirty
+    });
+    press(&mut cx, shell);
+    assert!(cx.update(|cx| asks(shell.read(cx).unwrap())));
+    assert!(!offers_file(&mut cx, shell));
 }
 
 #[test]

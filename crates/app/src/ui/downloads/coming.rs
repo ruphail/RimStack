@@ -134,6 +134,7 @@ impl Downloads {
     pub(crate) fn hear_of_updates(&mut self, cx: &mut Context<Self>) {
         if self.by_itself(cx) {
             self.check_updates(cx);
+            self.hurried |= self.updates_busy;
         }
     }
 

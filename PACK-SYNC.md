@@ -80,7 +80,7 @@ An update or a mod that Play went on without is not waited for again until Steam
 
 Play asks first only where something needs your word:
 
-- **Your own changes are not saved.** **Save and play** sorts and saves them with the rest; **Play with the saved list** leaves the saved list as it is. Both wait for Steam first.
+- **Your own changes are not saved.** **Save and play** sorts and saves them with the rest; **Play with the saved list** starts the saved list as it is, with whatever is wrong in it. Both wait for Steam first.
 - **Mods will cause errors that were not there at the last start.** What was wrong in the list the game was last started with is known, and does not stop Play again. The Mods tab still shows it.
 - **The game emptied its list,** as it does on a new version, whether RimStack was open or not: **Restore last list** brings yours back.
 - **The list was changed outside RimStack** while it was open, as on the game's own mods page. **Save and play** keeps the one RimStack shows, **Use file version** takes the other.

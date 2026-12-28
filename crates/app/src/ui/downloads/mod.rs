@@ -359,16 +359,22 @@ impl Downloads {
     fn show_updates(&mut self, updates: Updates, cx: &mut Context<Self>) {
         let behind: HashSet<&String> = updates.items.iter().map(|row| &row.id).collect();
         self.asked_of_steam.retain(|id| behind.contains(id));
-        // Until the pack was looked at nobody knows which of its mods are missing: only an update
-        // that was due and is no more has come for sure.
+        // Until the pack was looked at nobody knows which of its mods are missing: only a mod that
+        // is here, or was behind until now, has come for sure.
         if updates.checked.is_some() {
+            let app = super::app(cx);
             let (missing, known) = (self.pack_missing(), self.pack_known());
             let was: HashSet<&String> = self.updates.items.iter().map(|row| &row.id).collect();
+            let read = app.library_if_read();
+            let here = |id: &String| match read.as_deref() {
+                Some(Ok((library, _))) => library.installed.iter().any(|m| m.folder == *id),
+                _ => false,
+            };
             self.let_go.retain(|id| {
-                let may_miss = !known && !was.contains(id);
+                let may_miss = !known && !was.contains(id) && !here(id);
                 behind.contains(id) || missing.contains(id) || may_miss
             });
-            super::app(cx).keep_played_without(&self.let_go);
+            app.keep_played_without(&self.let_go);
         }
         let active = updates.items.iter().filter(|row| row.active).count();
         self.updates = updates;
