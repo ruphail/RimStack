@@ -41,6 +41,8 @@ pub struct Shell {
     pub(crate) readying: Option<super::play::Readying>,
     /// The list of the last start, while the box says that the game emptied the saved one.
     pub(crate) emptied: Option<Vec<String>>,
+    /// The box says that ModsConfig.xml was changed outside RimStack, and offers its list.
+    pub(crate) written_outside: bool,
     /// The status bar's note, drawn again alone as the hint changes.
     pub(crate) note: Entity<super::status_note::StatusNote>,
     prompt: Entity<super::prompt::Prompt>,
@@ -78,6 +80,10 @@ impl Shell {
         });
         cx.subscribe(&game, |shell, _, told, cx| shell.heard_game(told, cx))
             .detach();
+        cx.observe(&super::around::around(cx), |shell, _, cx| {
+            shell.settle_box(cx)
+        })
+        .detach();
         let watched = game.downgrade();
         window
             .observe_window_visibility(move |visibility, _, cx| {
@@ -110,6 +116,7 @@ impl Shell {
             before_play: false,
             readying: None,
             emptied: None,
+            written_outside: false,
             note: cx.new(|_| super::status_note::StatusNote { demo }),
             prompt: super::prompt::install(cx),
             menu: super::menu::install(cx),

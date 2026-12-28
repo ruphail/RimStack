@@ -18,6 +18,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The setting that keeps the Workshop ids of what Play went on without.
+const PLAYED_WITHOUT: &str = "playWithout";
+
 /// The first id of a reading of the mods, and those of that reading that are links into Steam's
 /// Workshop folder.
 pub(super) type Linked = (ModId, Arc<HashMap<ModId, String>>);
@@ -108,6 +111,8 @@ pub struct Updates {
     pub unanswered: Vec<Named>,
     pub checkouts: Vec<Checkout>,
     pub problem: Option<Sentence>,
+    /// Not one request of the last check was answered.
+    pub unreached: bool,
 }
 
 impl Updates {
@@ -296,6 +301,7 @@ impl App {
                 }
             }
         }
+        let unreached = asked.is_empty() && !unasked.is_empty();
         if !asked.is_empty() {
             kept.answered(&asked, &now, &unasked, super::now_secs());
         }
@@ -309,6 +315,7 @@ impl App {
         self.keep_check(&kept);
         let mut report = self.updates_of(library, &kept);
         report.problem = problem;
+        report.unreached = unreached;
         Ok(report)
     }
 
@@ -321,6 +328,24 @@ impl App {
         let loaded = self.library();
         let (library, _) = loaded.as_ref().as_ref().ok()?;
         Some(self.updates_of(library, &kept))
+    }
+
+    /// What Play went on without, by Workshop id: it is not waited for again until Steam has
+    /// brought it.
+    pub fn played_without(&self) -> HashSet<String> {
+        let settings = self.settings();
+        settings.listed(PLAYED_WITHOUT).map(String::from).collect()
+    }
+
+    pub fn keep_played_without(&self, ids: &HashSet<String>) {
+        if *ids == self.played_without() {
+            return;
+        }
+        let mut ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        ids.sort_unstable();
+        if let Err(problem) = self.set_setting(PLAYED_WITHOUT, &ids.join(",")) {
+            rimstack_core::problem!("mods played without not kept: {problem}");
+        }
     }
 
     pub fn checkout_updated(&self, folder: &Path) {
@@ -410,6 +435,7 @@ impl App {
             unanswered: downloads::unanswered([&items, &copies], &kept.unanswered),
             checkouts: self.checkouts_of(library, &kept.checkouts, &linked),
             problem: None,
+            unreached: false,
         }
     }
 

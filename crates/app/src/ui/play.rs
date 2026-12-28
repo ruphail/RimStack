@@ -10,11 +10,13 @@ use super::shell::Shell;
 use super::theme::{self, Theme};
 use super::widgets::{TextSized, label, watched};
 use crate::words::put;
+use crate::workspace::load_order::Side;
 use gpui::{
     AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Stateful,
     Styled, Task, div, prelude::FluentBuilder,
 };
 use rimstack_core::base::sentence::Sentence;
+use rimstack_core::rimworld::modsconfig;
 use rimstack_core::{say, say_n};
 use std::time::Duration;
 
@@ -37,7 +39,7 @@ const LONG_IDLE: u32 = 180;
 const LONG_AT_WORK: u32 = 600;
 
 /// After how many looks that found the same still to come an idle Steam is asked for it, and
-/// every how many it is asked again.
+/// after how many more it is asked again: twice as many each time.
 const ASK_IDLE: u32 = 5;
 const ASK_AGAIN: u32 = 60;
 
@@ -48,6 +50,15 @@ struct Looked {
     steam_at_work: bool,
     /// The list of the last start, where the game emptied the saved one since.
     emptied: Option<Vec<String>>,
+    /// ModsConfig.xml holds another list than the one last read or saved here.
+    outside: bool,
+}
+
+/// What the box said as the player chose Save and play: the same is not asked once more.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    errors: usize,
+    sort: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -64,12 +75,26 @@ pub(crate) struct Readying {
     step: Step,
     /// The player's own unsaved changes are saved as well.
     saves: bool,
-    /// The player saw that mods will cause errors, and plays all the same.
-    warned: bool,
+    seen: Seen,
+    /// The saved list is played as it is: nothing is sorted, saved or asked.
+    as_saved: bool,
+    /// ModsConfig.xml was found changed outside RimStack: what is asked then says so.
+    outside: bool,
+    /// Play now was pressed: what has not come is let go. What is here is still read, sorted,
+    /// saved and asked about.
+    now: bool,
     looks: u32,
-    /// Looks in a row that found the same still to come, and that found nothing.
+    /// Those that found something still to come.
+    waited: u32,
+    /// Looks in a row that found the same still to come, those of them with Steam idle, and
+    /// looks in a row that found nothing.
     same: u32,
+    still: u32,
     quiet: u32,
+    /// How many looks an idle Steam has until it is asked again.
+    ask_at: u32,
+    /// The box has opened to say what keeps it: once closed, it stays closed.
+    told: bool,
     steam_alone: u32,
     /// Mods came while it waited: they are read once more before the game starts.
     brought: bool,
@@ -77,16 +102,23 @@ pub(crate) struct Readying {
 }
 
 impl Readying {
-    fn new(step: Step, saves: bool, warned: bool, looking: Task<()>) -> Self {
+    fn new(saves: bool, seen: Seen, looking: Task<()>) -> Self {
         Self {
             for_what: Vec::new(),
             why: Vec::new(),
-            step,
+            step: Step::Waits,
             saves,
-            warned,
+            seen,
+            as_saved: false,
+            outside: false,
+            now: false,
             looks: 0,
+            waited: 0,
             same: 0,
+            still: 0,
             quiet: 0,
+            ask_at: ASK_IDLE,
+            told: false,
             steam_alone: 0,
             brought: false,
             _looking: looking,
@@ -103,6 +135,7 @@ impl Readying {
         let coming = super::downloads::coming::Coming {
             looking: false,
             asking: false,
+            held: false,
             updates: vec![String::new(); 12],
             new: vec![String::new(); 2],
             task: None,
@@ -112,7 +145,7 @@ impl Readying {
             for_what: coming.said(),
             why: vec![put(&slow(3))],
             looks: 2,
-            ..Self::new(Step::Waits, false, false, Task::ready(()))
+            ..Self::new(false, Seen::default(), Task::ready(()))
         }
     }
 }
@@ -132,53 +165,70 @@ impl Shell {
             }
             return;
         }
+        let open = self.before_play && self.box_asks(cx);
+        // What is just being saved is waited for: it is asked about where it stays unsaved.
+        let saving = self.sections.mods.read(cx).list.read(cx).saving();
         let around = super::around::around(cx).read(cx);
         let by_hand = self.demo || self.hunt.active;
-        if self.before_play || around.dirty || (by_hand && !around.in_the_way.is_empty()) {
-            self.before_play = !self.before_play;
-            self.emptied = None;
-            cx.notify();
+        let asks = (around.dirty && !saving) || (by_hand && !around.in_the_way.is_empty());
+        if open || asks {
+            self.close_box(cx);
+            self.before_play = !open;
         } else if by_hand {
             self.play(cx);
         } else {
-            self.get_ready(false, false, cx);
+            self.get_ready(false, Seen::default(), cx);
+        }
+    }
+
+    /// There is something for the box to ask: what it opened for may be settled since.
+    fn box_asks(&self, cx: &gpui::App) -> bool {
+        let around = super::around::around(cx).read(cx);
+        self.demo || self.emptied.is_some() || !around.in_the_way.is_empty()
+    }
+
+    /// What the box asked about may be settled elsewhere, as by a save: it closes then, and does
+    /// not open by itself at the next change.
+    pub(crate) fn settle_box(&mut self, cx: &mut Context<Self>) {
+        if self.before_play && self.readying.is_none() && !self.box_asks(cx) {
+            self.close_box(cx);
         }
     }
 
     fn play(&mut self, cx: &mut Context<Self>) {
         self.close_box(cx);
         self.readying = None;
-        self.game.update(cx, |game, cx| game.play(false, cx));
+        let round = self.hunt.active;
+        self.game.update(cx, |game, cx| game.play(round, cx));
         cx.notify();
     }
 
     fn close_box(&mut self, cx: &mut Context<Self>) {
         self.before_play = false;
         self.emptied = None;
+        self.written_outside = false;
         cx.notify();
     }
 
     /// Steam is asked for what it has, and Play waits until it is there. `saves` the player's
-    /// own changes as well; `warned` starts the game with mods that will cause errors.
-    fn get_ready(&mut self, saves: bool, warned: bool, cx: &mut Context<Self>) {
+    /// own changes as well; what they have `seen` in the box is not asked again.
+    fn get_ready(&mut self, saves: bool, seen: Seen, cx: &mut Context<Self>) {
         self.close_box(cx);
         self.downloads(cx).update(cx, |d, cx| d.hurry(cx));
-        self.keep_looking(Step::Waits, saves, warned, cx);
-    }
-
-    fn keep_looking(&mut self, step: Step, saves: bool, warned: bool, cx: &mut Context<Self>) {
         let app = super::app(cx);
         let looking = cx.spawn(async move |shell, cx| {
             loop {
                 let app = app.clone();
                 let looked = crate::jobs::off_thread("before play", move || {
                     // Asked for the list, it would wait until the mods are read.
-                    let read = app.library_if_read().is_some() && !app.reading_mods();
+                    let mods = app.library_if_read().filter(|_| !app.reading_mods());
+                    let read = mods.is_some_and(|mods| mods.is_ok());
                     let emptied = (read && !saves).then(|| app.list_reset_by_game());
                     Looked {
                         running: app.game_running(),
                         steam_at_work: app.steam_at_work(),
                         emptied: emptied.flatten(),
+                        outside: read && app.list_changed_outside() != 0,
                     }
                 });
                 let looked = looked.await.unwrap_or_default();
@@ -189,7 +239,7 @@ impl Shell {
                 cx.background_executor().timer(wait).await;
             }
         });
-        self.readying = Some(Readying::new(step, saves, warned, looking));
+        self.readying = Some(Readying::new(saves, seen, looking));
         cx.notify();
     }
 
@@ -221,21 +271,28 @@ impl Shell {
             if list.read(cx).saving() {
                 return Some(LOOK_WHILE_SAVING);
             }
-            self.start_saved(readying.warned, cx);
+            self.start_saved(readying.seen, cx);
             return None;
         }
         let sorts = list.read(cx).sorts_itself();
-        if sorts && list.read(cx).previewing() {
-            // Taken as it stands, as Save takes it.
-            mods.update(cx, |mods, cx| mods.keep_sort_shown(cx));
-            readying.saves = true;
+        let takes_sort = (sorts || readying.saves) && !readying.as_saved;
+        if takes_sort && list.read(cx).previewing() {
+            // Taken as it stands and saved, as Save does it. Changes the player made before are
+            // still asked about.
+            let own = super::app(cx).session().is_dirty();
+            mods.update(cx, |mods, cx| {
+                mods.keep_sort_shown(cx);
+                if !own {
+                    mods.save(None, cx);
+                }
+            });
         }
         readying.looks += 1;
         if self.waits(readying, &looked, cx) {
             return Some(LOOK_EVERY);
         }
         readying.quiet += 1;
-        if readying.looks > 1 && readying.quiet < QUIET_LOOKS {
+        if readying.looks > 1 && readying.quiet < QUIET_LOOKS && !readying.now {
             return Some(LOOK_EVERY);
         }
         if std::mem::take(&mut readying.brought) {
@@ -244,18 +301,39 @@ impl Shell {
             super::app(cx).rescan_soon();
             return Some(LOOK_EVERY);
         }
+        if readying.as_saved {
+            self.play(cx);
+            return None;
+        }
+        if looked.outside && !readying.saves {
+            // From here on the file's list is the saved one, and the one shown here a change of
+            // it: the next look asks. Where none is shown the file's is taken.
+            let none = list.read(cx).count(Side::Active) == 0;
+            mods.update(cx, |mods, cx| mods.keep_file(none, cx));
+            readying.outside = true;
+            readying.quiet = QUIET_LOOKS;
+            return Some(LOOK_EVERY);
+        }
         let (_, _, unsaved, _) = list.read(cx).standing();
         if looked.emptied.is_some() || (unsaved && !readying.saves) {
             self.emptied = looked.emptied;
+            self.written_outside = readying.outside;
             self.before_play = true;
             return None;
+        }
+        if sorts {
+            // Mods that joined since the files were read: theirs give rules as well.
+            mods.update(cx, |mods, cx| mods.read_files(cx));
+            if !list.read(cx).is_read() {
+                return Some(LOOK_EVERY);
+            }
         }
         readying.step = Step::Saves;
         mods.update(cx, |mods, cx| mods.sort_and_save(sorts, cx));
         if list.read(cx).saving() {
             return Some(LOOK_WHILE_SAVING);
         }
-        self.start_saved(readying.warned, cx);
+        self.start_saved(readying.seen, cx);
         None
     }
 
@@ -263,14 +341,20 @@ impl Shell {
     /// where that lasts, and again where something keeps it.
     fn waits(&mut self, readying: &mut Readying, looked: &Looked, cx: &mut Context<Self>) -> bool {
         let downloads = self.downloads(cx);
-        let coming = downloads.update(cx, |d, cx| d.coming(cx));
-        let steam = looked.steam_at_work && readying.steam_alone < STEAM_ALONE;
-        let mut for_what = coming.said();
+        let now = readying.now;
+        let mut coming = downloads.update(cx, |d, cx| d.coming(cx));
+        // A look that does not end keeps nobody.
+        coming.looking &= readying.same < LONG_IDLE;
+        let steam = looked.steam_at_work && !now && readying.steam_alone < STEAM_ALONE;
+        let mut for_what = match now {
+            true => coming.held_said(),
+            false => coming.said(),
+        };
         {
             let list = self.sections.mods.read(cx).list.read(cx);
             for_what.extend(list.work_said());
             // While a sort is on show the changes on the disk wait, and Play does not.
-            let changed = self.game.read(cx).mods_changed() && !list.previewing();
+            let changed = !now && self.game.read(cx).mods_changed() && !list.previewing();
             let reads = changed || !list.is_read() || super::app(cx).reading_mods();
             if for_what.is_empty() && (reads || list.saving()) {
                 for_what.push(put(&say!("Reading the mod folders…")));
@@ -278,34 +362,53 @@ impl Shell {
         }
         if for_what.is_empty() && steam {
             readying.steam_alone += 1;
+            if readying.steam_alone == 1 {
+                // An update RimStack has not heard of yet is waited for by name once it has.
+                downloads.update(cx, |d, cx| d.hear_of_updates(cx));
+            }
             for_what.push(put(&say!("Steam is downloading for RimWorld…")));
         }
-        readying.brought |= coming.brings() || steam;
+        readying.brought = !now && (readying.brought || coming.brings() || steam);
         if for_what.is_empty() {
             return false;
         }
         readying.quiet = 0;
+        readying.waited += 1;
         readying.same = match readying.for_what == for_what {
             true => readying.same + 1,
             false => 0,
         };
+        readying.still = match readying.same == 0 || looked.steam_at_work {
+            true => 0,
+            false => readying.still + 1,
+        };
         readying.for_what = for_what;
-        let idle = !(looked.steam_at_work || coming.looking || coming.asking);
-        let mut why: Vec<String> = coming.problem.iter().map(put).collect();
-        let long = if idle { LONG_IDLE } else { LONG_AT_WORK };
-        if coming.brings() && readying.same >= long {
-            why.push(put(&slow((readying.same / 60) as usize)));
+        let from_steam = !now && !(coming.updates.is_empty() && coming.new.is_empty());
+        let mut why: Vec<String> = Vec::new();
+        if from_steam {
+            why.extend(coming.problem.iter().map(put));
+            let nothing = match readying.still >= LONG_IDLE {
+                true => Some(readying.still),
+                false => (readying.same >= LONG_AT_WORK).then_some(readying.same),
+            };
+            why.extend(nothing.map(|looks| put(&slow((looks / 60) as usize))));
         }
-        let stuck = readying.why.is_empty() && !why.is_empty();
+        let stuck = !readying.told && !why.is_empty();
+        readying.told |= stuck;
         readying.why = why;
-        if readying.looks == 2 || stuck {
+        if readying.waited == 2 || stuck {
             self.before_play = true;
         }
         if readying.looks.is_multiple_of(5) {
             downloads.update(cx, |d, cx| d.look_again(cx));
         }
-        let asks = readying.same == ASK_IDLE || readying.same.is_multiple_of(ASK_AGAIN);
-        if idle && coming.brings() && readying.same > 0 && asks {
+        if readying.same == 0 {
+            readying.ask_at = ASK_IDLE;
+        }
+        let at_it = looked.steam_at_work || coming.looking || coming.asking;
+        let idle = !at_it && coming.task.is_none();
+        if from_steam && idle && readying.still >= readying.ask_at {
+            readying.ask_at = (readying.still * 2).max(ASK_AGAIN);
             downloads.update(cx, |d, cx| d.hurry(cx));
         }
         true
@@ -313,34 +416,49 @@ impl Shell {
 
     /// The load order is as the game is to have it, or could not be saved: the Mods tab then says
     /// why.
-    fn start_saved(&mut self, warned: bool, cx: &mut Context<Self>) {
+    fn start_saved(&mut self, seen: Seen, cx: &mut Context<Self>) {
         let unsaved = super::app(cx).session().is_dirty();
         let list = self.sections.mods.read(cx).list.read(cx);
-        let (errors, sort_pending, _, _) = list.standing();
+        let (_, sort_pending, _, _) = list.standing();
+        let asks =
+            list.unreadable() || list.new_errors() > seen.errors || (sort_pending && !seen.sort);
         if unsaved {
             self.close_box(cx);
             self.go(Section::Mods, cx);
-        } else if warned || !(errors || sort_pending) {
-            self.play(cx);
-        } else {
+        } else if asks {
             self.before_play = true;
+        } else {
+            self.play(cx);
         }
     }
 
-    /// Goes on without what has not come. A list that is just being read, or that has changes of
-    /// the player's own, is played as it is saved.
+    /// Goes on without what has not come: mods that are being read are still waited for. Pressed
+    /// once more it starts the game at once, with the list as it is saved.
     fn play_now(&mut self, cx: &mut Context<Self>) {
         self.downloads(cx).update(cx, |d, cx| d.go_without(cx));
+        if self.readying.as_ref().is_none_or(|readying| readying.now) {
+            return self.play(cx);
+        }
         self.close_box(cx);
+        if let Some(readying) = &mut self.readying {
+            readying.now = true;
+        }
+    }
+
+    /// The list in ModsConfig.xml, the saved one by now, in place of the one shown here: sorted
+    /// and played as any other.
+    fn play_file(&mut self, cx: &mut Context<Self>) {
         let mods = self.sections.mods.clone();
-        let list = mods.read(cx).list.read(cx);
-        let (sorts, free) = (list.sorts_itself(), !list.held() && list.files_read());
-        let (_, _, unsaved, _) = list.standing();
-        if sorts && free && !unsaved {
-            mods.update(cx, |mods, cx| mods.sort_and_save(sorts, cx));
-            self.keep_looking(Step::Saves, true, false, cx);
-        } else {
-            self.play(cx);
+        mods.update(cx, |mods, cx| mods.discard_changes(cx));
+        self.get_ready(false, Seen::default(), cx);
+    }
+
+    /// The saved list, whatever the player changed since: what Steam is bringing is waited for
+    /// all the same.
+    fn play_as_saved(&mut self, cx: &mut Context<Self>) {
+        self.get_ready(false, Seen::default(), cx);
+        if let Some(readying) = &mut self.readying {
+            readying.as_saved = true;
         }
     }
 
@@ -351,15 +469,20 @@ impl Shell {
 
     fn save_and_play(&mut self, cx: &mut Context<Self>) {
         if !self.hunt.active {
-            let warned = super::around::read(cx).errors;
-            return self.get_ready(true, warned, cx);
+            let list = self.sections.mods.read(cx).list.read(cx);
+            let (_, sort, _, _) = list.standing();
+            let seen = Seen {
+                errors: list.new_errors(),
+                sort,
+            };
+            return self.get_ready(true, seen, cx);
         }
         self.close_box(cx);
         let game = self.game.downgrade();
         self.sections.mods.update(cx, |mods, cx| {
             mods.save(
                 Some(Box::new(move |_, cx| {
-                    let _ = game.update(cx, |game, cx| game.play(false, cx));
+                    let _ = game.update(cx, |game, cx| game.play(true, cx));
                 })),
                 cx,
             )
@@ -388,7 +511,7 @@ impl Shell {
                     .read(cx)
                     .list
                     .read(cx)
-                    .count(crate::workspace::load_order::Side::Active);
+                    .count(Side::Active);
                 let said = say_n!(
                     ids.len(),
                     "ModsConfig.xml changed outside RimStack. It now lists {} mod. Your list has {}.",
@@ -416,6 +539,7 @@ impl Shell {
         }
         let popup = match &self.readying {
             Some(readying) => Self::waiting_box(readying, cx),
+            None if !self.box_asks(cx) => return None,
             None => self.warning_box(cx),
         };
         Some(
@@ -425,7 +549,11 @@ impl Shell {
                 .inset_0()
                 .on_mouse_down(
                     gpui::MouseButton::Left,
-                    cx.listener(|shell, _, _, cx| shell.close_box(cx)),
+                    cx.listener(|shell, _, _, cx| {
+                        // Play's button lies below: the same press is not to open the box again.
+                        cx.stop_propagation();
+                        shell.close_box(cx);
+                    }),
                 )
                 .child(popup)
                 .into_any_element(),
@@ -459,8 +587,12 @@ impl Shell {
         let (errors, sort_pending, dirty) = (around.errors, around.sort_pending, around.dirty);
         let emptied = self.emptied.clone();
         let cleared = emptied.as_ref().map(|ids| put(&cleared_said(ids.len())));
-        let ways: Vec<String> = cleared.into_iter().chain(around.in_the_way).collect();
+        let offers_file = self.written_outside && dirty && emptied.is_none();
+        let changed = offers_file.then(|| crate::words::said_of(&modsconfig::changed_outside()));
+        let asked = cleared.into_iter().chain(changed);
+        let ways: Vec<String> = asked.chain(around.in_the_way).collect();
         let demo = self.demo;
+        let waits = dirty && !demo && !self.hunt.active;
         popup(&theme, put(&say!("Before you play")))
             .children(ways.iter().map(|said| way(&theme, c.warn, said)))
             .when_some(emptied, |d, ids| {
@@ -481,6 +613,13 @@ impl Shell {
                         .primary()
                         .fill()
                         .on_click(cx.listener(|shell, _, _, cx| shell.save_and_play(cx))),
+                )
+            })
+            .when(offers_file, |d| {
+                d.child(
+                    Btn::new("play-file", put(&say!("Use file version")))
+                        .fill()
+                        .on_click(cx.listener(|shell, _, _, cx| shell.play_file(cx))),
                 )
             })
             .when(sort_pending && !demo, |d| {
@@ -524,7 +663,10 @@ impl Shell {
                     },
                 )
                 .fill()
-                .on_click(cx.listener(|shell, _, _, cx| shell.play(cx))),
+                .on_click(cx.listener(move |shell, _, _, cx| match waits {
+                    true => shell.play_as_saved(cx),
+                    false => shell.play(cx),
+                })),
             )
     }
 }

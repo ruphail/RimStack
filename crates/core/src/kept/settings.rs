@@ -117,7 +117,7 @@ const SWITCH: Holds = Holds::Choice(&["on", "off"]);
 pub const UPDATE_EVERY: [&str; 6] = ["1", "5", "10", "15", "30", "60"];
 const UPDATE_EVERY_AT_FIRST: u64 = 10;
 
-const KNOWN: [(&str, Holds); 20] = [
+const KNOWN: [(&str, Holds); 21] = [
     ("game", Holds::Text),
     ("config", Holds::Text),
     ("workshop", Holds::Text),
@@ -133,6 +133,7 @@ const KNOWN: [(&str, Holds); 20] = [
     ("databasesOff", Holds::List),
     ("replacementsIgnored", Holds::List),
     ("packUnticked", Holds::List),
+    ("playWithout", Holds::List),
     ("textureSkip", Holds::List),
     ("updates", Holds::Choice(&["stable", "nightly"])),
     ("updateEvery", Holds::Choice(&UPDATE_EVERY)),

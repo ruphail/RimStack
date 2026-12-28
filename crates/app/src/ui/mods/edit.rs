@@ -249,7 +249,7 @@ impl Mods {
         }
     }
 
-    pub(super) fn discard_changes(&mut self, cx: &mut Context<Self>) {
+    pub fn discard_changes(&mut self, cx: &mut Context<Self>) {
         let app = super::super::app(cx);
         self.edit_list(cx, |list, _| list.order.discard_changes(&app));
         self.changed(cx);
@@ -373,10 +373,11 @@ impl Mods {
     }
 
     /// The list the game is about to read: sorted, if it `sorts`, and saved where the file has
-    /// another. Nothing while the list is held or its mods' files are not read yet.
+    /// another. Nothing while the list is held or its mods' files are not read yet, nor where
+    /// the mods could not be read: the list here is not the player's then.
     pub fn sort_and_save(&mut self, sorts: bool, cx: &mut Context<Self>) {
         let list = self.list.read(cx);
-        if self.demo || list.held() {
+        if self.demo || list.held() || list.unreadable() {
             return;
         }
         let app = super::super::app(cx);

@@ -50,13 +50,17 @@ impl App {
         }
     }
 
-    /// With what is wrong in the list, so that Play warns of it once.
+    /// The saved list, which the game reads, whatever was changed here since; with what is
+    /// wrong in it, so that Play warns of that once.
     pub fn record_launch(&self) {
-        let list = self.session().current().to_vec();
-        let known = Some(self.errors_in(&list));
-        let now = super::now_secs();
-        if let Err(problem) = launches::record(&self.launches_file(), &list, known, now) {
-            rimstack_core::problem!("{problem}");
+        let list = self.session().saved().to_vec();
+        // Empty where it could not be read: the start before tells more.
+        if !list.is_empty() {
+            let known = Some(self.errors_in(&list));
+            let now = super::now_secs();
+            if let Err(problem) = launches::record(&self.launches_file(), &list, known, now) {
+                rimstack_core::problem!("{problem}");
+            }
         }
         self.mark_all_seen();
         self.record_versions();
@@ -72,6 +76,12 @@ impl App {
             self.record_launch();
         }
         Ok(started)
+    }
+
+    /// Steam starts the game, and not RimStack itself.
+    pub fn steam_starts_game(&self) -> bool {
+        let directly = self.settings().launch_directly();
+        through_steam(rimstack_core::base::sandbox::sandboxed(), directly)
     }
 
     /// Only the game is left to run. Gives its Steam address, or nothing when started here.

@@ -363,7 +363,8 @@ impl Mods {
         self.show(cx);
     }
 
-    fn read_files(&mut self, cx: &mut Context<Self>) {
+    /// The files of the active mods, where those of others were read last.
+    pub fn read_files(&mut self, cx: &mut Context<Self>) {
         let app = super::app(cx);
         let members = self.edit_list(cx, |list, _| {
             let members = list.order.files_to_read(&app);

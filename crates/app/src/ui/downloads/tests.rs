@@ -539,8 +539,33 @@ fn play_waits_for_the_updates_asked_for_and_for_no_others() {
     let found = coming(&mut cx, &downloads);
     assert_eq!(found.updates, active);
     assert_eq!(found.said().len(), 1);
+
+    // A check that failed for a part leaves the rest to come; one that reached nobody does not.
+    for (unreached, waits) in [(false, true), (true, false)] {
+        cx.update(|cx| {
+            downloads.update(cx, |d, _| {
+                d.updates.problem = Some("Steam did not answer".into());
+                d.updates.unreached = unreached;
+            })
+        });
+        assert_eq!(coming(&mut cx, &downloads).brings(), waits);
+    }
+    cx.update(|cx| downloads.update(cx, |d, _| d.updates.unreached = false));
+
     cx.update(|cx| downloads.update(cx, |d, cx| d.go_without(cx)));
     assert!(!coming(&mut cx, &downloads).brings());
+    let app = cx.update(|cx| crate::ui::app(cx));
+    let let_go: std::collections::HashSet<String> = active.into_iter().collect();
+    assert_eq!(app.played_without(), let_go, "forgotten at the next start");
+
+    // Steam asked for mods Play does not wait for keeps only a game it is to start itself.
+    cx.update(|cx| downloads.update(cx, |d, _| d.steam_asking = true));
+    for (launch, waits) in [("direct", false), ("steam", true)] {
+        app.keep_setting("launch", launch).unwrap();
+        let found = coming(&mut cx, &downloads);
+        assert!(!found.asking);
+        assert_eq!(!found.held_said().is_empty(), waits, "{launch}");
+    }
 }
 
 /// RimStack closed and opened again: the card starts anew from what is on the disk.

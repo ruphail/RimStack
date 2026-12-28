@@ -572,8 +572,17 @@ impl Downloads {
         self.ask_missing(Asker::RimStack, cx);
     }
 
-    /// Play waits for them: Steam is asked now, not at its next turn.
+    /// Play waits for them: Steam is asked now, not at its next turn. Not for what Play went on
+    /// without.
     pub(super) fn hurry_pack(&mut self, cx: &mut Context<Self>) {
+        if matches!(&self.pack.look, Some(Ok(look)) if look.game_running) {
+            // It may have been closed since: the look that follows tells, and asks.
+            self.check_pack(From::Kept, cx);
+        }
+        let missing = self.pack.missing();
+        if missing.iter().all(|id| self.let_go.contains(id)) {
+            return;
+        }
         self.pack.subscribe_again_at = 0;
         self.ask_missing(Asker::Player, cx);
     }
@@ -966,11 +975,18 @@ impl Downloads {
         self.pack.missing()
     }
 
+    /// Whether `pack_missing` tells anything yet.
+    pub(super) fn pack_known(&self) -> bool {
+        matches!(self.pack.look, Some(Ok(_)))
+    }
+
     /// What Play waits for of the pack.
     pub(super) fn pack_coming(&self) -> PackComing {
         let pack = &self.pack;
+        // A look that failed calls nothing off, unless Steam cannot be reached at all.
+        let offline = pack.problem.is_some() && self.updates.unreached;
         let look = match &pack.look {
-            Some(Ok(look)) if !look.short && pack.problem.is_none() => Some(look),
+            Some(Ok(look)) if !look.short && !offline => Some(look),
             _ => None,
         };
         let gone = |id: &String| {
@@ -980,14 +996,9 @@ impl Downloads {
         let comes = look.is_some() && self.list.action.subscribe;
         let new = pack.missing().into_iter();
         let new: Vec<String> = new.filter(|id| comes && !gone(id)).collect();
-        let stuck = pack.stuck.clone().map(|why| {
-            say!(
-                "Steam's last download came to nothing: {}. RimStack asks it again.",
-                why
-            )
-        });
+        let stuck = pack.stuck.as_deref().map(super::coming::came_to_nothing);
         PackComing {
-            looking: pack.busy || pack.linking,
+            looking: pack.busy,
             asking: pack.subscribing || pack.unsubscribing,
             problem: pack.refused.clone().or(stuck).filter(|_| !pack.subscribing),
             new,
@@ -1010,10 +1021,7 @@ impl Downloads {
             "{} mods are on their way from Steam: they join your list by themselves, with nothing to press."
         )];
         if let (Some(why), false) = (&self.pack.stuck, self.pack.subscribing) {
-            said.push(say!(
-                "Steam's last download came to nothing: {}. RimStack asks it again.",
-                why.clone()
-            ));
+            said.push(super::coming::came_to_nothing(why));
         }
         said
     }

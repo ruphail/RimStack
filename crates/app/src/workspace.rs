@@ -732,7 +732,7 @@ impl App {
     }
 
     /// `0` while it holds that one.
-    fn list_changed_outside(&self) -> u64 {
+    pub(crate) fn list_changed_outside(&self) -> u64 {
         let Some(file) = self.paths().mods_config() else {
             return 0;
         };

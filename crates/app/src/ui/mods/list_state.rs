@@ -87,7 +87,12 @@ impl ListState {
 
     /// The mods are read, with their files, or could not be: the list then says why.
     pub fn is_read(&self) -> bool {
-        self.files_read || !self.order.problem.is_empty()
+        self.files_read || self.unreadable()
+    }
+
+    /// The mods or the list could not be read.
+    pub fn unreadable(&self) -> bool {
+        !self.order.problem.is_empty()
     }
 
     pub fn to_get(&self) -> Vec<ProblemSaid> {
@@ -145,12 +150,16 @@ impl ListState {
         self.sorts_itself
     }
 
-    fn new_errors(&self) -> usize {
+    /// How many mods will cause errors that were not there at the last start.
+    pub fn new_errors(&self) -> usize {
         self.order.new_errors(&self.errors_known)
     }
 
     pub fn in_the_way_said(&self, errors: bool, sort_pending: bool, dirty: bool) -> Vec<String> {
         let mut said = Vec::new();
+        if self.unreadable() {
+            said.push(put(&self.order.problem));
+        }
         if errors {
             let (new, all) = (self.new_errors(), self.order.errors_and_warnings().0);
             said.push(put(&match new == all {

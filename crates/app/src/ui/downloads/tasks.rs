@@ -11,6 +11,7 @@ use gpui::{Context, Window};
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::mods::library::ModId;
 use rimstack_core::sources::changes::{self, Fetching};
+use rimstack_core::sources::downloads::Behind;
 use rimstack_core::{say, say_n};
 
 /// Seconds between RimStack's own asks for updates. Steam updates its mods by itself about every
@@ -120,27 +121,28 @@ impl Downloads {
     }
 
     /// What is behind is updated, each from where it came. By RimStack itself, or as the player
-    /// waits to play: then Steam is opened wherever it is closed.
+    /// waits to play: then Steam is opened wherever it is closed, and asked only for what Play
+    /// waits for.
     pub(super) fn apply(&mut self, asker: Asker, cx: &mut Context<Self>) {
         // What is still behind then is asked for again.
         let due = now_secs().saturating_sub(self.steam_asked_at) >= ASK_FOR_UPDATES_EVERY;
-        let behind = self.updates.by_steam().filter(|_| due);
+        let awaited = |row: &&Behind| row.active && !self.let_go.contains(&row.id);
+        let wanted = |row: &&Behind| due && (asker == Asker::RimStack || awaited(row));
+        let behind = self.updates.by_steam().filter(wanted);
         let ids: Vec<String> = behind.map(|row| row.id.clone()).collect();
-        let copies: Vec<String> = match self.tasks.running {
-            true => Vec::new(),
-            false => self
-                .updates
-                .copies_by_itself()
-                .map(|row| row.id.clone())
-                .collect(),
+        // What waits its turn already is not put in the queue once more.
+        let (copies, checkouts): (Vec<String>, Vec<ModId>) = match self.tasks.running {
+            true => Default::default(),
+            false => {
+                let copies = self.updates.copies_by_itself();
+                let checkouts = self.updates.checkouts.iter();
+                let checkouts = checkouts.filter(|c| c.due() && !c.workshop);
+                (
+                    copies.map(|row| row.id.clone()).collect(),
+                    checkouts.map(|c| c.mod_id).collect(),
+                )
+            }
         };
-        let checkouts: Vec<ModId> = self
-            .updates
-            .checkouts
-            .iter()
-            .filter(|c| c.due() && !c.workshop)
-            .map(|c| c.mod_id)
-            .collect();
         if ids.is_empty() && checkouts.is_empty() && copies.is_empty() {
             return;
         }

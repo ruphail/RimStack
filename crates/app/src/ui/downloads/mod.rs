@@ -78,14 +78,19 @@ pub struct Downloads {
     updates_restored: bool,
     asked_of_steam: HashSet<String>,
     /// Workshop ids that have not come and that Play went on without: it does not wait for them
-    /// again.
+    /// again. Kept from one start of RimStack to the next.
     let_go: HashSet<String>,
+    /// Play was pressed while updates were being looked for: Steam is asked for them as for the
+    /// player.
+    hurried: bool,
     /// Seconds since 1970 of the last time RimStack asked Steam for updates by itself.
     steam_asked_at: u64,
     /// Steam is being asked for updates by RimStack itself, and brings them.
     steam_asking: bool,
     /// Why Steam did not take RimStack's own last ask for updates.
     steam_refused: Option<Sentence>,
+    /// Why Steam's last download came to nothing, in its own words.
+    steam_stuck: Option<String>,
     tried: u64,
     looked_up: Result<Queue, Error>,
     queue_busy: bool,
@@ -191,10 +196,12 @@ impl Downloads {
             updates_busy: false,
             updates_restored: false,
             asked_of_steam: HashSet::new(),
-            let_go: HashSet::new(),
+            let_go: super::app(cx).played_without(),
+            hurried: false,
             steam_asked_at: 0,
             steam_asking: false,
             steam_refused: None,
+            steam_stuck: None,
             tried: 0,
             looked_up: Ok(Queue::default()),
             queue_busy: false,
@@ -330,14 +337,16 @@ impl Downloads {
         crate::jobs::run(
             "updates restore",
             cx,
-            move || app.kept_updates(),
-            |downloads, kept, cx| {
+            move || (app.kept_updates(), app.steam_problem()),
+            |downloads, (kept, stuck), cx| {
                 downloads.updates_restored = true;
+                downloads.steam_stuck = stuck;
                 let Some(mut kept) = kept.filter(|_| !downloads.updates_busy) else {
                     return;
                 };
                 if kept.checked == downloads.updates.checked {
                     kept.problem = downloads.updates.problem.clone();
+                    kept.unreached = downloads.updates.unreached;
                 }
                 downloads.show_updates(kept, cx);
             },
@@ -347,9 +356,13 @@ impl Downloads {
     fn show_updates(&mut self, updates: Updates, cx: &mut Context<Self>) {
         let behind: HashSet<&String> = updates.items.iter().map(|row| &row.id).collect();
         self.asked_of_steam.retain(|id| behind.contains(id));
-        let missing = self.pack_missing();
-        self.let_go
-            .retain(|id| behind.contains(id) || missing.contains(id));
+        // Until the pack was looked at nobody knows which of its mods are missing.
+        if updates.checked.is_some() {
+            let (missing, known) = (self.pack_missing(), self.pack_known());
+            self.let_go
+                .retain(|id| behind.contains(id) || !known || missing.contains(id));
+            super::app(cx).keep_played_without(&self.let_go);
+        }
         let active = updates.items.iter().filter(|row| row.active).count();
         self.updates = updates;
         super::counts::change(cx, |counts| counts.behind = active);
@@ -372,11 +385,15 @@ impl Downloads {
             },
             |downloads, checked, cx| {
                 downloads.updates_busy = false;
+                let asker = match std::mem::take(&mut downloads.hurried) {
+                    true => Asker::Player,
+                    false => Asker::RimStack,
+                };
                 match checked {
                     Ok(updates) => {
                         downloads.show_updates(updates, cx);
                         if downloads.by_itself(cx) {
-                            downloads.apply(Asker::RimStack, cx);
+                            downloads.apply(asker, cx);
                         }
                     }
                     Err(problem) => {

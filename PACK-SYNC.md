@@ -71,13 +71,20 @@ One press of **Play** starts the game once everything is ready for it:
 3. **The load order is sorted and saved.** One **Undo** takes the sort back. Of several orders as good as each other the sort picks one by the order it is given, so it is repeated until nothing moves any more. A line in `diagnostics.log` says how it went: `sorted before play: … moved, … rounds, … us`.
 4. **The game starts.**
 
-While it waits, the button says **Waiting**, and the box below it what for. **Play now** goes on without what has not come, still sorted; **Stop waiting** starts nothing. An update or a mod that Play went on without is not waited for again, unless Steam brings it. Where Steam brings nothing for three minutes, or refuses, the box says so. Without Steam, or with no connection, nothing is waited for.
+While it waits, the button says **Waiting**, and the box below it what for:
+
+- **Play now** goes on without what has not come. The mods that are here are still read, sorted and saved, and Play still asks where something needs your word. Pressed once more, it starts the game at once with the list as it is saved.
+- **Stop waiting** starts nothing.
+
+An update or a mod that Play went on without is not waited for again until Steam has brought it, also after RimStack was closed. Where Steam brings nothing for three minutes, or refuses, the box says so. Without Steam, or with no connection, nothing is waited for.
 
 Play asks first only where something needs your word:
 
-- **Your own changes are not saved.** **Save and play** sorts and saves them with the rest.
+- **Your own changes are not saved.** **Save and play** sorts and saves them with the rest; **Play with the saved list** leaves the saved list as it is. Both wait for Steam first.
 - **Mods will cause errors that were not there at the last start.** What was wrong in the list the game was last started with is known, and does not stop Play again. The Mods tab still shows it.
-- **The game emptied its list,** as it does on a new version: **Restore last list** brings yours back.
+- **The game emptied its list,** as it does on a new version, whether RimStack was open or not: **Restore last list** brings yours back.
+- **The list was changed outside RimStack** while it was open, as on the game's own mods page. **Save and play** keeps the one RimStack shows, **Use file version** takes the other.
+- **The mods or the list cannot be read.** The box says why.
 
 Settings → **Sort before playing** is on at first. With it off, Play sorts nothing: where sorting would move mods, its box says so and offers **Sort first**, which shows the new order for you to apply and save, as RimStack does without this fork.
 

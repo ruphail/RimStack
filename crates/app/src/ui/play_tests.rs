@@ -317,6 +317,47 @@ fn click(cx: &mut HeadlessAppContext, shell: WindowHandle<Shell>, text: &str) {
     cx.run_until_parked();
 }
 
+/// Play's box is closed, and nothing is waited for.
+fn shut(cx: &mut HeadlessAppContext, shell: WindowHandle<Shell>) -> bool {
+    cx.update(|cx| {
+        let shell = shell.read(cx).unwrap();
+        !shell.before_play && shell.readying.is_none()
+    })
+}
+
+/// The load order without one of its mods, not saved yet.
+fn taken_out(cx: &mut HeadlessAppContext, shell: WindowHandle<Shell>, id: &str) -> Vec<String> {
+    let app = cx.update(|cx| super::app(cx));
+    let (all, fewer) = {
+        let session = app.session();
+        let all = session.current();
+        let kept: Vec<String> = all.iter().filter(|other| *other != id).cloned().collect();
+        (all.len(), kept)
+    };
+    assert_eq!(fewer.len() + 1, all, "{id} is not in the load order");
+    shell
+        .update(cx, |shell, _, cx| {
+            let mods = shell.sections.mods.clone();
+            mods.update(cx, |mods, cx| mods.use_list(fewer.clone(), cx));
+        })
+        .unwrap();
+    until(cx, shell, "the change was not noticed", |_, cx| {
+        crate::ui::around::read(cx).dirty
+    });
+    fewer
+}
+
+/// ModsConfig.xml as something outside RimStack leaves it: without the lines that hold `gone`.
+fn written_outside(app: &crate::App, gone: &str) {
+    // The times of files are told apart by the millisecond.
+    std::thread::sleep(Duration::from_millis(20));
+    let file = app.paths().mods_config().unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let left: Vec<&str> = text.lines().filter(|line| !line.contains(gone)).collect();
+    assert!(left.len() < text.lines().count());
+    std::fs::write(&file, left.join("\n")).unwrap();
+}
+
 /// Play was started with the load order sorted and saved, and says nothing any more.
 fn played_in_order(cx: &mut HeadlessAppContext, shell: WindowHandle<Shell>) -> Vec<String> {
     until(cx, shell, "the game was not started", |_, cx| {
@@ -328,11 +369,7 @@ fn played_in_order(cx: &mut HeadlessAppContext, shell: WindowHandle<Shell>) -> V
     assert!(!app.session().is_dirty());
     assert_eq!(app.session().saved(), last);
     assert!(in_order(&app.mods_config_list().unwrap()));
-    let shut = cx.update(|cx| {
-        let shell = shell.read(cx).unwrap();
-        !shell.before_play && shell.readying.is_none()
-    });
-    assert!(shut, "Play's box is still open");
+    assert!(shut(cx, shell), "Play's box is still open");
     last
 }
 
@@ -428,12 +465,59 @@ fn play_now_does_not_wait_for_steam_and_still_sorts() {
     let (_tmp, mut cx, shell) = waiting_for_steam();
     click(&mut cx, shell, "Play now");
     played_in_order(&mut cx, shell);
+    for _ in 0..20 {
+        passes(&mut cx);
+    }
+    assert_eq!(cx.update(|cx| starts(cx)).len(), 2, "started twice");
+}
+
+#[test]
+fn play_now_saves_what_the_player_chose_to_save() {
+    let (_tmp, mut cx, shell) = opened_with(|app| {
+        started_once(app);
+        steam(app, true);
+    });
+    let fewer = taken_out(&mut cx, shell, "fixture.mod030");
+    press(&mut cx, shell);
+    click(&mut cx, shell, "Save and play");
+    until(&mut cx, shell, "Play does not wait", |shell, _| {
+        shell.before_play && shell.readying.is_some()
+    });
+    click(&mut cx, shell, "Play now");
+    let last = played_in_order(&mut cx, shell);
+    assert_eq!(last.len(), fewer.len());
+}
+
+#[test]
+fn the_saved_list_is_played_as_it_is_once_steam_is_done() {
+    let (_tmp, mut cx, shell) = opened_with(|app| {
+        started_once(app);
+        steam(app, true);
+    });
+    let app = cx.update(|cx| super::app(cx));
+    let saved = app.session().saved().to_vec();
+    let fewer = taken_out(&mut cx, shell, "fixture.mod030");
+    press(&mut cx, shell);
+    click(&mut cx, shell, "Play with the saved list");
+    for _ in 0..40 {
+        passes(&mut cx);
+    }
+    assert_eq!(cx.update(|cx| starts(cx)).len(), 1, "Steam is at work");
+    steam(&app, false);
+    until(&mut cx, shell, "the game was not started", |_, cx| {
+        starts(cx).len() == 2
+    });
+    assert_eq!(cx.update(|cx| starts(cx)).pop().unwrap().ids, saved);
+    assert_eq!(app.mods_config_list().unwrap(), saved);
+    assert_eq!(app.session().current(), fewer, "the change is still there");
 }
 
 #[test]
 fn play_told_to_stop_waiting_starts_nothing() {
     let (_tmp, mut cx, shell) = waiting_for_steam();
     click(&mut cx, shell, "Stop waiting");
+    assert!(shut(&mut cx, shell), "Play still waits");
+    assert!(drawn(&mut cx, shell).iter().any(|s| s.text == "Play"));
     steam(&cx.update(|cx| super::app(cx)), false);
     for _ in 0..60 {
         passes(&mut cx);
@@ -441,26 +525,16 @@ fn play_told_to_stop_waiting_starts_nothing() {
     assert_eq!(cx.update(|cx| starts(cx)).len(), 1);
     let app = cx.update(|cx| super::app(cx));
     assert!(!in_order(app.session().saved()));
+
+    // Pressed again, it plays.
+    press(&mut cx, shell);
+    played_in_order(&mut cx, shell);
 }
 
 #[test]
 fn changes_not_saved_are_asked_about_before_they_are_sorted_saved_and_played() {
     let (_tmp, mut cx, shell) = opened_with(started_once);
-    let app = cx.update(|cx| super::app(cx));
-    let fewer: Vec<String> = {
-        let session = app.session();
-        let kept = session.saved().iter().filter(|id| *id != "fixture.mod030");
-        kept.cloned().collect()
-    };
-    shell
-        .update(&mut cx, |shell, _, cx| {
-            let mods = shell.sections.mods.clone();
-            mods.update(cx, |mods, cx| mods.use_list(fewer.clone(), cx));
-        })
-        .unwrap();
-    until(&mut cx, shell, "the change was not noticed", |_, cx| {
-        crate::ui::around::read(cx).dirty
-    });
+    let fewer = taken_out(&mut cx, shell, "fixture.mod030");
     press(&mut cx, shell);
     for _ in 0..20 {
         passes(&mut cx);
@@ -481,9 +555,7 @@ fn a_list_the_game_emptied_is_not_played_unasked() {
         let ids = active.filter_map(|line| line.trim().strip_prefix("<li>")?.strip_suffix("</li>"));
         let ids: Vec<String> = ids.map(String::from).collect();
         rimstack_core::kept::launches::record(&app.launches_file(), &ids, None, 1).unwrap();
-        let left = text.lines().filter(|line| !line.contains("<li>fixture."));
-        let left: Vec<&str> = left.collect();
-        std::fs::write(&file, left.join("\n")).unwrap();
+        written_outside(app, "<li>fixture.");
     });
     press(&mut cx, shell);
     until(&mut cx, shell, "Play's box did not open", |shell, _| {
@@ -491,6 +563,80 @@ fn a_list_the_game_emptied_is_not_played_unasked() {
     });
     assert!(cx.update(|cx| shell.read(cx).unwrap().emptied.is_some()));
     assert_eq!(cx.update(|cx| starts(cx)).len(), 1);
+}
+
+#[test]
+fn a_list_the_game_emptied_while_rimstack_is_open_is_not_played_unasked() {
+    let (_tmp, mut cx, shell) = opened_with(started_once);
+    press(&mut cx, shell);
+    let last = played_in_order(&mut cx, shell);
+    let app = cx.update(|cx| super::app(cx));
+    written_outside(&app, "<li>fixture.");
+    press(&mut cx, shell);
+    until(&mut cx, shell, "Play's box did not open", |shell, _| {
+        asks(shell)
+    });
+    assert!(cx.update(|cx| shell.read(cx).unwrap().emptied.is_some()));
+    assert_eq!(cx.update(|cx| starts(cx)).len(), 2);
+
+    // The list RimStack still shows is the whole one.
+    click(&mut cx, shell, "Save and play");
+    until(&mut cx, shell, "the game was not started", |_, cx| {
+        starts(cx).len() == 3
+    });
+    assert_eq!(cx.update(|cx| starts(cx)).pop().unwrap().ids, last);
+    assert_eq!(app.mods_config_list().unwrap(), last);
+}
+
+#[test]
+fn a_list_changed_outside_rimstack_is_asked_about_and_played_when_chosen() {
+    let (_tmp, mut cx, shell) = opened_with(started_once);
+    let app = cx.update(|cx| super::app(cx));
+    let all = app.session().saved().len();
+    written_outside(&app, "<li>fixture.mod030<");
+    press(&mut cx, shell);
+    until(&mut cx, shell, "Play's box did not open", |shell, _| {
+        asks(shell)
+    });
+    assert_eq!(cx.update(|cx| starts(cx)).len(), 1);
+    click(&mut cx, shell, "Use file version");
+    let last = played_in_order(&mut cx, shell);
+    assert_eq!(last.len() + 1, all);
+    assert!(!last.iter().any(|id| id == "fixture.mod030"));
+}
+
+#[test]
+fn a_list_that_cannot_be_read_is_told_of_before_it_is_played() {
+    let (_tmp, mut cx, shell) = just_opened(|app| {
+        let file = app.paths().mods_config().unwrap();
+        std::fs::write(file, "<ModsConfigData>").unwrap();
+    });
+    press(&mut cx, shell);
+    until(&mut cx, shell, "Play's box did not open", |shell, _| {
+        asks(shell)
+    });
+    let around = cx.update(|cx| crate::ui::around::read(cx));
+    assert_eq!(around.in_the_way.len(), 1, "{:?}", around.in_the_way);
+    assert!(cx.update(|cx| starts(cx)).is_empty());
+}
+
+#[test]
+fn the_box_closes_once_what_it_asked_about_is_settled() {
+    let (_tmp, mut cx, shell) = opened_with(started_once);
+    taken_out(&mut cx, shell, "fixture.mod030");
+    press(&mut cx, shell);
+    assert!(cx.update(|cx| asks(shell.read(cx).unwrap())));
+    shell
+        .update(&mut cx, |shell, _, cx| {
+            let mods = shell.sections.mods.clone();
+            mods.update(cx, |mods, cx| mods.save(None, cx));
+        })
+        .unwrap();
+    until(&mut cx, shell, "the box is still open", |shell, _| {
+        !shell.before_play
+    });
+    taken_out(&mut cx, shell, "fixture.mod031");
+    assert!(shut(&mut cx, shell), "the box opened by itself");
 }
 
 #[test]

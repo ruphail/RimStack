@@ -11,8 +11,11 @@ use rimstack_core::{say, say_n};
 pub(crate) struct Coming {
     /// RimStack is still finding out what there is to bring.
     pub looking: bool,
-    /// Steam is being asked for it: until that ends it holds the game for running.
+    /// Steam is being asked for it.
     pub asking: bool,
+    /// Steam is being asked for something, and is to start the game: until that ends it holds
+    /// the game for running already.
+    pub held: bool,
     /// Active mods with a newer version, and new mods of the pack, by their Workshop id.
     pub updates: Vec<String>,
     pub new: Vec<String>,
@@ -46,11 +49,28 @@ impl Coming {
             )));
         }
         said.extend(self.task.clone());
-        if said.is_empty() && (self.looking || self.asking) {
-            said.push(put(&say!("Looking for new and updated mods…")));
+        if said.is_empty() && (self.looking || self.asking || self.held) {
+            said.push(looks());
         }
         said
     }
+
+    /// Of that, what is waited for even with Play now.
+    pub fn held_said(&self) -> Vec<String> {
+        self.held.then(looks).into_iter().collect()
+    }
+}
+
+fn looks() -> String {
+    put(&say!("Looking for new and updated mods…"))
+}
+
+/// `why`, in Steam's own words.
+pub(super) fn came_to_nothing(why: &str) -> Sentence {
+    say!(
+        "Steam's last download came to nothing: {}. RimStack asks it again.",
+        why
+    )
 }
 
 impl Downloads {
@@ -62,23 +82,28 @@ impl Downloads {
             let asked = by_itself || self.asked_of_steam.contains(&row.id);
             row.active && asked && !self.let_go.contains(&row.id)
         };
-        let updates: Vec<String> = match &self.updates.problem {
-            Some(_) => Vec::new(),
-            None => {
+        let updates: Vec<String> = match self.updates.unreached {
+            true => Vec::new(),
+            false => {
                 let updates = self.updates.by_steam().filter(waited);
                 updates.map(|row| row.id.clone()).collect()
             }
         };
         let mut pack = self.pack_coming();
         pack.new.retain(|id| !self.let_go.contains(id));
-        let refused = self.steam_refused.clone();
-        let refused = refused.filter(|_| !updates.is_empty() && !self.steam_asking);
+        // An ask for mods nothing here waits for keeps only a Steam that is to start the game.
+        let asking = self.steam_asking || pack.asking;
+        let awaits = !(updates.is_empty() && pack.new.is_empty());
+        let of_updates = !updates.is_empty() && !self.steam_asking;
+        let refused = self.steam_refused.clone().filter(|_| of_updates);
         let of_pack = pack.problem.filter(|_| !pack.new.is_empty());
+        let stuck = self.steam_stuck.as_deref().filter(|_| of_updates);
         Coming {
             looking: self.updates_busy || !self.updates_restored || pack.looking,
-            asking: self.steam_asking || pack.asking,
+            asking: asking && awaits,
+            held: asking && crate::ui::app(cx).steam_starts_game(),
             task: self.tasks.running.then(|| self.tasks.note.clone()),
-            problem: refused.or(of_pack),
+            problem: refused.or(of_pack).or(stuck.map(came_to_nothing)),
             new: pack.new,
             updates,
         }
@@ -90,11 +115,21 @@ impl Downloads {
         if self.demo {
             return;
         }
-        self.tick(cx);
+        // Before what is due anyway: that would be asked as RimStack's own, and Steam stay
+        // closed.
         self.hurry_pack(cx);
+        self.tick(cx);
+        self.hurried = self.updates_busy;
         if self.by_itself(cx) && !self.updates_busy && !self.steam_asking {
             self.steam_asked_at = 0;
             self.apply(Asker::Player, cx);
+        }
+    }
+
+    /// Steam is at work on something RimStack does not know of: it may be an update.
+    pub(crate) fn hear_of_updates(&mut self, cx: &mut Context<Self>) {
+        if self.by_itself(cx) {
+            self.check_updates(cx);
         }
     }
 
@@ -103,10 +138,12 @@ impl Downloads {
         self.restore_updates(cx);
     }
 
-    /// Play goes on without what has not come, now and at its next press.
+    /// Play goes on without what has not come, now and at its next press, also once RimStack was
+    /// closed.
     pub(crate) fn go_without(&mut self, cx: &mut Context<Self>) {
         let coming = self.coming(cx);
         self.let_go.extend(coming.updates);
         self.let_go.extend(coming.new);
+        crate::ui::app(cx).keep_played_without(&self.let_go);
     }
 }
