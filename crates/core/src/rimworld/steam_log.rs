@@ -57,9 +57,12 @@ fn downloads_in(text: &str) -> Downloads {
             None
         }
     });
+    // Only what Steam wrote since it started tells why nothing comes now.
+    let started = text.rfind("] Client version: ");
+    let since = started.map_or(text, |at| &text[at..]);
     // `… : removed from schedule (result File locked, state 0x606)`. One that was only
     // interrupted goes on later, and tells nothing.
-    let results = newest(text, &finished).filter_map(|line| {
+    let results = newest(since, &finished).filter_map(|line| {
         let (_, result) = line.split_once("(result ")?;
         Some(result.split_once(',')?.0.trim())
     });
@@ -68,7 +71,7 @@ fn downloads_in(text: &str) -> Downloads {
         .next()
         .filter(|result| !matches!(*result, "No Error" | "OK"));
     let problem = result.map(|result| {
-        let line = newest(text, &canceled).next();
+        let line = newest(since, &canceled).next();
         let line = line.filter(|line| line.contains(result));
         let file = line.and_then(|line| line.split('"').nth(1));
         match file {
@@ -152,7 +155,7 @@ mod tests {
 
     /// As from Dec 16 to 22, while another program held a file of the game's.
     #[test]
-    fn why_a_download_came_to_nothing_is_told_until_one_is_done() {
+    fn why_a_download_came_to_nothing_is_told_until_one_is_done_or_steam_starts_again() {
         let locked = "[2026-12-21 17:03:11] AppID 294100 update canceled : File commit failed: failed to move out file (File locked) \"C:\\Steam\\steamapps\\common\\RimWorld\\Assets.zip\"
 [2026-12-21 17:03:11] AppID 294100 scheduler finished : removed from schedule (result File locked, state 0x606) \n";
         let interrupted = "[2026-12-21 17:03:20] AppID 294100 update canceled : Disabled (Suspended)
@@ -167,6 +170,9 @@ mod tests {
         assert_eq!(problem(&format!("{after}{done}")), None);
         let offline = problem(&format!("{after}{done}{offline}"));
         assert_eq!(offline.as_deref(), Some("No connection"));
+        let anew = "[2026-12-23 08:00:00] Client version: 1797911173\n";
+        assert_eq!(problem(&format!("{locked}{anew}")), None);
+        assert_eq!(problem(&format!("{anew}{locked}")).as_deref(), Some(named));
     }
 
     #[cfg(target_os = "linux")]

@@ -41,7 +41,8 @@ pub struct Shell {
     pub(crate) readying: Option<super::play::Readying>,
     /// The list of the last start, while the box says that the game emptied the saved one.
     pub(crate) emptied: Option<Vec<String>>,
-    /// The box says that ModsConfig.xml was changed outside RimStack, and offers its list.
+    /// ModsConfig.xml was changed outside RimStack, and the list shown is not its own yet: the
+    /// box says so and offers the file's.
     pub(crate) written_outside: bool,
     /// The status bar's note, drawn again alone as the hint changes.
     pub(crate) note: Entity<super::status_note::StatusNote>,

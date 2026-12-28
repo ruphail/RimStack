@@ -126,12 +126,15 @@ impl Downloads {
     pub(super) fn apply(&mut self, asker: Asker, cx: &mut Context<Self>) {
         // What is still behind then is asked for again.
         let due = now_secs().saturating_sub(self.steam_asked_at) >= ASK_FOR_UPDATES_EVERY;
-        let awaited = |row: &&Behind| row.active && !self.let_go.contains(&row.id);
+        // With Steam out of reach at the last check Play waits for none.
+        let reached = !self.updates.unreached;
+        let awaited = |row: &&Behind| row.active && reached && !self.let_go.contains(&row.id);
         let wanted = |row: &&Behind| due && (asker == Asker::RimStack || awaited(row));
         let behind = self.updates.by_steam().filter(wanted);
         let ids: Vec<String> = behind.map(|row| row.id.clone()).collect();
         // What waits its turn already is not put in the queue once more.
-        let (copies, checkouts): (Vec<String>, Vec<ModId>) = match self.tasks.running {
+        let queued = self.tasks.running || self.applying;
+        let (copies, checkouts): (Vec<String>, Vec<ModId>) = match queued {
             true => Default::default(),
             false => {
                 let copies = self.updates.copies_by_itself();
@@ -148,12 +151,15 @@ impl Downloads {
         }
         let asks = !ids.is_empty();
         self.steam_asking |= asks;
+        let fetches = !(checkouts.is_empty() && copies.is_empty());
+        self.applying |= fetches;
         let app = crate::ui::app(cx);
         crate::jobs::run(
             "updates applied",
             cx,
             move || app.game_running(),
             move |downloads, running, cx| {
+                downloads.applying &= !fetches;
                 // Nothing is fetched while the game runs: it would slow the game down, and the
                 // next check after it closes asks again.
                 if running {

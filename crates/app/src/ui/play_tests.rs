@@ -621,6 +621,124 @@ fn a_list_that_cannot_be_read_is_told_of_before_it_is_played() {
 }
 
 #[test]
+fn a_list_damaged_while_rimstack_is_open_is_told_of_and_played_once_it_is_whole() {
+    let (_tmp, mut cx, shell) = opened_with(started_once);
+    let app = cx.update(|cx| super::app(cx));
+    let file = app.paths().mods_config().unwrap();
+    let whole = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, "<ModsConfigData>").unwrap();
+    press(&mut cx, shell);
+    until(&mut cx, shell, "Play's box did not open", |shell, _| {
+        asks(shell)
+    });
+    let around = cx.update(|cx| crate::ui::around::read(cx));
+    assert_eq!(around.in_the_way.len(), 1, "{:?}", around.in_the_way);
+    assert_eq!(cx.update(|cx| starts(cx)).len(), 1);
+
+    std::fs::write(&file, whole).unwrap();
+    press(&mut cx, shell);
+    assert!(shut(&mut cx, shell));
+    press(&mut cx, shell);
+    played_in_order(&mut cx, shell);
+}
+
+#[test]
+fn a_saved_list_changed_outside_is_told_of_before_it_is_played_as_it_is() {
+    let (_tmp, mut cx, shell) = opened_with(started_once);
+    let app = cx.update(|cx| super::app(cx));
+    let fewer = taken_out(&mut cx, shell, "fixture.mod030");
+    written_outside(&app, "<li>fixture.mod031<");
+    let offered = |cx: &mut HeadlessAppContext| {
+        let drawn = drawn(cx, shell);
+        drawn.iter().any(|s| s.text == "Use file version")
+    };
+    press(&mut cx, shell);
+    assert!(!offered(&mut cx), "nobody has looked at the file yet");
+    click(&mut cx, shell, "Play with the saved list");
+    until(&mut cx, shell, "Play's box did not open", |shell, _| {
+        asks(shell)
+    });
+    assert!(offered(&mut cx));
+    assert_eq!(cx.update(|cx| starts(cx)).len(), 1);
+
+    // Closed and opened again, it still says so.
+    press(&mut cx, shell);
+    assert!(shut(&mut cx, shell));
+    press(&mut cx, shell);
+    assert!(offered(&mut cx));
+    click(&mut cx, shell, "Play with the saved list");
+    until(&mut cx, shell, "the game was not started", |_, cx| {
+        starts(cx).len() == 2
+    });
+    let last = cx.update(|cx| starts(cx)).pop().unwrap().ids;
+    assert_eq!(app.mods_config_list().unwrap(), last);
+    assert!(!last.iter().any(|id| id == "fixture.mod031"));
+    assert_eq!(app.session().current(), fewer, "the change is still there");
+}
+
+#[test]
+fn play_anyway_waits_for_steam_and_does_not_ask_the_same_again() {
+    let (_tmp, mut cx, shell) = opened();
+    press(&mut cx, shell);
+    until(&mut cx, shell, "Play's box did not open", |shell, _| {
+        asks(shell)
+    });
+    let app = cx.update(|cx| super::app(cx));
+    steam(&app, true);
+    click(&mut cx, shell, "Play anyway");
+    for _ in 0..40 {
+        passes(&mut cx);
+    }
+    assert!(cx.update(|cx| starts(cx)).is_empty(), "Steam is at work");
+    steam(&app, false);
+    until(&mut cx, shell, "the game was not started", |_, cx| {
+        starts(cx).len() == 1
+    });
+    assert!(shut(&mut cx, shell));
+}
+
+#[test]
+fn what_came_before_play_now_is_read() {
+    let (tmp, mut cx, shell) = waiting_for_steam();
+    let about = tmp.path().join("fx/game/Mods/came-late/About");
+    std::fs::create_dir_all(&about).unwrap();
+    let said = "<ModMetaData><packageId>Came.Late</packageId><name>Came Late</name></ModMetaData>";
+    std::fs::write(about.join("About.xml"), said).unwrap();
+    click(&mut cx, shell, "Play now");
+    played_in_order(&mut cx, shell);
+    let app = cx.update(|cx| super::app(cx));
+    let read = crate::jobs::waiting_here(|| match &*app.library() {
+        Ok((library, _)) => {
+            let mut installed = library.installed.iter();
+            installed.any(|m| m.path.ends_with("came-late"))
+        }
+        Err(_) => false,
+    });
+    assert!(read, "the mods were not read again");
+}
+
+#[test]
+fn a_steam_that_may_be_at_what_play_went_on_without_is_waited_for_only_shortly() {
+    let (_tmp, mut cx, shell) = opened_with(|app| {
+        started_once(app);
+        steam(app, true);
+        app.keep_played_without(&["3999999999".to_string()].into());
+    });
+    press(&mut cx, shell);
+    // Quarters of a second, those in which mods are read left out.
+    let mut waited = 0;
+    while cx.update(|cx| starts(cx)).len() < 2 {
+        let reads = cx.update(|cx| {
+            let work = crate::ui::around::read(cx).mods_work;
+            super::app(cx).reading_mods() || !work.is_empty()
+        });
+        waited += u32::from(!reads);
+        assert!(waited < 4 * 170, "it had the three minutes of any other");
+        passes(&mut cx);
+    }
+}
+
+#[test]
 fn the_box_closes_once_what_it_asked_about_is_settled() {
     let (_tmp, mut cx, shell) = opened_with(started_once);
     taken_out(&mut cx, shell, "fixture.mod030");

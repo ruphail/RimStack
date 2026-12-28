@@ -18,6 +18,7 @@ use gpui::{
 use rimstack_core::base::sentence::Sentence;
 use rimstack_core::rimworld::modsconfig;
 use rimstack_core::{say, say_n};
+use std::collections::HashSet;
 use std::time::Duration;
 
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -52,13 +53,20 @@ struct Looked {
     emptied: Option<Vec<String>>,
     /// ModsConfig.xml holds another list than the one last read or saved here.
     outside: bool,
+    /// It was read with the mods, and cannot be read now.
+    damaged: bool,
 }
 
-/// What the box said as the player chose Save and play: the same is not asked once more.
-#[derive(Clone, Copy, Default)]
+/// What the box said as the player chose to go on: the same is not asked once more.
+#[derive(Default)]
 struct Seen {
-    errors: usize,
+    /// The new errors, each by its own name.
+    errors: HashSet<String>,
     sort: bool,
+    /// The game emptied the saved list.
+    emptied: bool,
+    /// The mods or the list cannot be read.
+    unreadable: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -76,7 +84,8 @@ pub(crate) struct Readying {
     /// The player's own unsaved changes are saved as well.
     saves: bool,
     seen: Seen,
-    /// The saved list is played as it is: nothing is sorted, saved or asked.
+    /// The saved list is played as it is: nothing is sorted or saved, and asked only where the
+    /// file is not as the player was told.
     as_saved: bool,
     /// ModsConfig.xml was found changed outside RimStack: what is asked then says so.
     outside: bool,
@@ -190,6 +199,9 @@ impl Shell {
     /// What the box asked about may be settled elsewhere, as by a save: it closes then, and does
     /// not open by itself at the next change.
     pub(crate) fn settle_box(&mut self, cx: &mut Context<Self>) {
+        if !super::around::around(cx).read(cx).dirty {
+            self.written_outside = false;
+        }
         if self.before_play && self.readying.is_none() && !self.box_asks(cx) {
             self.close_box(cx);
         }
@@ -197,6 +209,7 @@ impl Shell {
 
     fn play(&mut self, cx: &mut Context<Self>) {
         self.close_box(cx);
+        self.written_outside = false;
         self.readying = None;
         let round = self.hunt.active;
         self.game.update(cx, |game, cx| game.play(round, cx));
@@ -206,8 +219,19 @@ impl Shell {
     fn close_box(&mut self, cx: &mut Context<Self>) {
         self.before_play = false;
         self.emptied = None;
-        self.written_outside = false;
         cx.notify();
+    }
+
+    /// What the box says as it stands.
+    fn seen(&self, cx: &gpui::App) -> Seen {
+        let list = self.sections.mods.read(cx).list.read(cx);
+        let (_, sort, _, _) = list.standing();
+        Seen {
+            errors: list.new_error_names(),
+            sort,
+            emptied: self.emptied.is_some(),
+            unreadable: list.unreadable(),
+        }
     }
 
     /// Steam is asked for what it has, and Play waits until it is there. `saves` the player's
@@ -229,6 +253,7 @@ impl Shell {
                         steam_at_work: app.steam_at_work(),
                         emptied: emptied.flatten(),
                         outside: read && app.list_changed_outside() != 0,
+                        damaged: read && app.mods_config_list().is_none(),
                     }
                 });
                 let looked = looked.await.unwrap_or_default();
@@ -239,7 +264,10 @@ impl Shell {
                 cx.background_executor().timer(wait).await;
             }
         });
-        self.readying = Some(Readying::new(saves, seen, looking));
+        let mut readying = Readying::new(saves, seen, looking);
+        // What could not be read may have been put right since.
+        readying.brought = self.sections.mods.read(cx).list.read(cx).unreadable();
+        self.readying = Some(readying);
         cx.notify();
     }
 
@@ -271,7 +299,7 @@ impl Shell {
             if list.read(cx).saving() {
                 return Some(LOOK_WHILE_SAVING);
             }
-            self.start_saved(readying.seen, cx);
+            self.start_saved(&readying.seen, cx);
             return None;
         }
         let sorts = list.read(cx).sorts_itself();
@@ -295,13 +323,20 @@ impl Shell {
         if readying.looks > 1 && readying.quiet < QUIET_LOOKS && !readying.now {
             return Some(LOOK_EVERY);
         }
-        if std::mem::take(&mut readying.brought) {
+        let (_, _, unsaved, _) = list.read(cx).standing();
+        // Of a damaged ModsConfig.xml the list tells once it is read again, and the save where
+        // one is due.
+        let damaged = looked.damaged && !(unsaved && readying.saves);
+        if std::mem::take(&mut readying.brought) || damaged {
             // What came last is read as well.
             readying.quiet = 0;
             super::app(cx).rescan_soon();
             return Some(LOOK_EVERY);
         }
-        if readying.as_saved {
+        let seen = &readying.seen;
+        let emptied = looked.emptied.is_some() && !seen.emptied;
+        let lost = emptied || (list.read(cx).unreadable() && !seen.unreadable);
+        if readying.as_saved && !looked.outside && !lost {
             self.play(cx);
             return None;
         }
@@ -311,13 +346,13 @@ impl Shell {
             let none = list.read(cx).count(Side::Active) == 0;
             mods.update(cx, |mods, cx| mods.keep_file(none, cx));
             readying.outside = true;
+            readying.as_saved = false;
             readying.quiet = QUIET_LOOKS;
             return Some(LOOK_EVERY);
         }
-        let (_, _, unsaved, _) = list.read(cx).standing();
-        if looked.emptied.is_some() || (unsaved && !readying.saves) {
+        if lost || (unsaved && !readying.saves) {
             self.emptied = looked.emptied;
-            self.written_outside = readying.outside;
+            self.written_outside |= readying.outside;
             self.before_play = true;
             return None;
         }
@@ -333,7 +368,7 @@ impl Shell {
         if list.read(cx).saving() {
             return Some(LOOK_WHILE_SAVING);
         }
-        self.start_saved(readying.seen, cx);
+        self.start_saved(&readying.seen, cx);
         None
     }
 
@@ -345,7 +380,12 @@ impl Shell {
         let mut coming = downloads.update(cx, |d, cx| d.coming(cx));
         // A look that does not end keeps nobody.
         coming.looking &= readying.same < LONG_IDLE;
-        let steam = looked.steam_at_work && !now && readying.steam_alone < STEAM_ALONE;
+        // Steam may be at what Play went on without: others are waited for once heard of.
+        let most = match downloads.read(cx).goes_without() {
+            true => QUIET_LOOKS,
+            false => STEAM_ALONE,
+        };
+        let steam = looked.steam_at_work && !now && readying.steam_alone < most;
         let mut for_what = match now {
             true => coming.held_said(),
             false => coming.said(),
@@ -368,7 +408,7 @@ impl Shell {
             }
             for_what.push(put(&say!("Steam is downloading for RimWorld…")));
         }
-        readying.brought = !now && (readying.brought || coming.brings() || steam);
+        readying.brought |= !now && (coming.brings() || steam);
         if for_what.is_empty() {
             return false;
         }
@@ -415,17 +455,17 @@ impl Shell {
     }
 
     /// The load order is as the game is to have it, or could not be saved: the Mods tab then says
-    /// why.
-    fn start_saved(&mut self, seen: Seen, cx: &mut Context<Self>) {
-        let unsaved = super::app(cx).session().is_dirty();
-        let list = self.sections.mods.read(cx).list.read(cx);
-        let (_, sort_pending, _, _) = list.standing();
-        let asks =
-            list.unreadable() || list.new_errors() > seen.errors || (sort_pending && !seen.sort);
-        if unsaved {
+    /// why. Changed again while it was written, it is asked about as any change.
+    fn start_saved(&mut self, seen: &Seen, cx: &mut Context<Self>) {
+        let mods = self.sections.mods.read(cx);
+        let list = mods.list.read(cx);
+        let (_, sort_pending, unsaved, _) = list.standing();
+        let failed = unsaved && mods.save_failed();
+        let new = !list.new_error_names().is_subset(&seen.errors);
+        if failed {
             self.close_box(cx);
             self.go(Section::Mods, cx);
-        } else if asks {
+        } else if unsaved || new || (sort_pending && !seen.sort) {
             self.before_play = true;
         } else {
             self.play(cx);
@@ -453,12 +493,13 @@ impl Shell {
         self.get_ready(false, Seen::default(), cx);
     }
 
-    /// The saved list, whatever the player changed since: what Steam is bringing is waited for
-    /// all the same.
-    fn play_as_saved(&mut self, cx: &mut Context<Self>) {
-        self.get_ready(false, Seen::default(), cx);
+    /// Goes on with what the box says; what came up since is waited for and asked about all the
+    /// same. `as_saved` plays the saved list, whatever the player changed since.
+    fn play_anyway(&mut self, as_saved: bool, cx: &mut Context<Self>) {
+        let seen = self.seen(cx);
+        self.get_ready(false, seen, cx);
         if let Some(readying) = &mut self.readying {
-            readying.as_saved = true;
+            readying.as_saved = as_saved;
         }
     }
 
@@ -469,12 +510,7 @@ impl Shell {
 
     fn save_and_play(&mut self, cx: &mut Context<Self>) {
         if !self.hunt.active {
-            let list = self.sections.mods.read(cx).list.read(cx);
-            let (_, sort, _, _) = list.standing();
-            let seen = Seen {
-                errors: list.new_errors(),
-                sort,
-            };
+            let seen = self.seen(cx);
             return self.get_ready(true, seen, cx);
         }
         self.close_box(cx);
@@ -592,7 +628,7 @@ impl Shell {
         let asked = cleared.into_iter().chain(changed);
         let ways: Vec<String> = asked.chain(around.in_the_way).collect();
         let demo = self.demo;
-        let waits = dirty && !demo && !self.hunt.active;
+        let by_hand = demo || self.hunt.active;
         popup(&theme, put(&say!("Before you play")))
             .children(ways.iter().map(|said| way(&theme, c.warn, said)))
             .when_some(emptied, |d, ids| {
@@ -663,9 +699,9 @@ impl Shell {
                     },
                 )
                 .fill()
-                .on_click(cx.listener(move |shell, _, _, cx| match waits {
-                    true => shell.play_as_saved(cx),
-                    false => shell.play(cx),
+                .on_click(cx.listener(move |shell, _, _, cx| match by_hand {
+                    true => shell.play(cx),
+                    false => shell.play_anyway(dirty, cx),
                 })),
             )
     }

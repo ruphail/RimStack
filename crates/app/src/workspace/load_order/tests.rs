@@ -489,6 +489,10 @@ fn what_was_wrong_at_the_last_start_is_known_and_what_came_since_is_new() {
     assert_eq!(new(&order), 0);
     start(&list[..2], Some(app.errors_in(&list[..2])), 2);
     assert_eq!(new(&order), wrong, "Rails came since");
+    let names = order.new_error_names(&app.errors_known());
+    let theirs = |name: &String| name.starts_with("ann.");
+    assert!(!names.is_empty() && names.iter().all(theirs), "{names:?}");
+    assert!(order.new_error_names(&names).is_empty());
     start(&list, Some(app.errors_in(&list)), 3);
     assert_eq!(new(&order), 0);
 }

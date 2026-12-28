@@ -155,6 +155,11 @@ impl ListState {
         self.order.new_errors(&self.errors_known)
     }
 
+    /// Those errors, each by its own name.
+    pub fn new_error_names(&self) -> HashSet<String> {
+        self.order.new_error_names(&self.errors_known)
+    }
+
     pub fn in_the_way_said(&self, errors: bool, sort_pending: bool, dirty: bool) -> Vec<String> {
         let mut said = Vec::new();
         if self.unreadable() {

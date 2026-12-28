@@ -291,6 +291,13 @@ impl LoadOrder {
         each.filter(new).count()
     }
 
+    /// Those errors themselves, each by the name it is known by at the next start.
+    pub fn new_error_names(&self, known: &HashSet<String>) -> HashSet<String> {
+        let each = self.active.mods().iter().zip(&self.troubles);
+        let errors = each.flat_map(|(m, own)| errors_of(m, own));
+        errors.filter(|error| !known.contains(error)).collect()
+    }
+
     /// `None` when what was read still holds.
     pub fn files_to_read(&self, app: &App) -> Option<Vec<ModId>> {
         if !self.is_installed() {

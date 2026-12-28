@@ -566,6 +566,53 @@ fn play_waits_for_the_updates_asked_for_and_for_no_others() {
         assert!(!found.asking);
         assert_eq!(!found.held_said().is_empty(), waits, "{launch}");
     }
+
+    // Brought since, they are waited for again at their next update, with no pack to ask about.
+    cx.update(|cx| {
+        downloads.update(cx, |d, cx| {
+            let none_due = crate::workspace::downloads::Updates {
+                checked: d.updates.checked,
+                ..Default::default()
+            };
+            d.show_updates(none_due, cx);
+        })
+    });
+    assert!(app.played_without().is_empty());
+}
+
+/// Where the last check for updates reached nobody Play waits for none, and Steam is not asked
+/// for any: it would bring them while the game starts.
+#[cfg(target_os = "linux")]
+#[test]
+fn steam_is_asked_only_for_updates_play_waits_for() {
+    let first = |_: &Theme| size(crate::ui::WINDOW.0, crate::ui::WINDOW.1);
+    let (_tmp, mut cx, _shell, downloads) = opened(1.0, &first);
+    wait(&mut cx, "the kept updates were not read", &|cx| {
+        downloads.read(cx).updates_restored
+    });
+    let app = cx.update(|cx| crate::ui::app(cx));
+    *app.steam_stand_in.lock().unwrap() = Some(Default::default());
+    let asked = || {
+        let steam = app.steam_stand_in.lock().unwrap();
+        steam.as_ref().unwrap().asked.clone()
+    };
+    let play_asks = |cx: &mut HeadlessAppContext, unreached: bool| {
+        cx.update(|cx| {
+            downloads.update(cx, |d, cx| {
+                // Git's and SteamCMD's mods wait for the task before them.
+                d.tasks.running = true;
+                d.updates.unreached = unreached;
+                d.apply(crate::workspace::fetch::Asker::Player, cx);
+            })
+        });
+    };
+    play_asks(&mut cx, true);
+    for _ in 0..50 {
+        crate::ui::made_up::step(&cx);
+    }
+    assert!(asked().is_empty(), "{:?}", asked());
+    play_asks(&mut cx, false);
+    wait(&mut cx, "Steam was not asked", &|_| !asked().is_empty());
 }
 
 /// RimStack closed and opened again: the card starts anew from what is on the disk.

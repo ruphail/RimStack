@@ -99,7 +99,7 @@ impl Downloads {
         let of_pack = pack.problem.filter(|_| !pack.new.is_empty());
         let stuck = self.steam_stuck.as_deref().filter(|_| of_updates);
         Coming {
-            looking: self.updates_busy || !self.updates_restored || pack.looking,
+            looking: self.updates_busy || self.applying || !self.updates_restored || pack.looking,
             asking: asking && awaits,
             held: asking && crate::ui::app(cx).steam_starts_game(),
             task: self.tasks.running.then(|| self.tasks.note.clone()),
@@ -119,6 +119,10 @@ impl Downloads {
         // closed.
         self.hurry_pack(cx);
         self.tick(cx);
+        if self.by_itself(cx) && self.updates.unreached {
+            // The last check reached nobody: what there is to wait for is found out now.
+            self.check_updates(cx);
+        }
         self.hurried = self.updates_busy;
         if self.by_itself(cx) && !self.updates_busy && !self.steam_asking {
             self.steam_asked_at = 0;
@@ -136,6 +140,11 @@ impl Downloads {
     /// What Steam has brought since is taken off what it still has to bring.
     pub(crate) fn look_again(&mut self, cx: &mut Context<Self>) {
         self.restore_updates(cx);
+    }
+
+    /// Play went on without something that has not come yet.
+    pub(crate) fn goes_without(&self) -> bool {
+        !self.let_go.is_empty()
     }
 
     /// Play goes on without what has not come, now and at its next press, also once RimStack was

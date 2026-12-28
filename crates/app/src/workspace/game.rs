@@ -56,7 +56,8 @@ impl App {
         let list = self.session().saved().to_vec();
         // Empty where it could not be read: the start before tells more.
         if !list.is_empty() {
-            let known = Some(self.errors_in(&list));
+            // Where the mods cannot be read, the next start works it out from the list.
+            let known = self.library().is_ok().then(|| self.errors_in(&list));
             let now = super::now_secs();
             if let Err(problem) = launches::record(&self.launches_file(), &list, known, now) {
                 rimstack_core::problem!("{problem}");

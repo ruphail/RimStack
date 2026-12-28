@@ -343,6 +343,11 @@ impl Mods {
         cx.notify();
     }
 
+    /// The last save came to nothing: the Mods tab says why.
+    pub fn save_failed(&self) -> bool {
+        !self.status.save_problem.is_empty()
+    }
+
     pub fn preview_sort(&mut self, cx: &mut Context<Self>) {
         let state = self.list.read(cx);
         if state.previewing() || !state.files_read || self.demo {
